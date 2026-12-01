@@ -11,6 +11,21 @@ enum LaunchTrace { static func mark(_ text: String) {} }
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
         return url
     }
+    // NSWindow.isVisible can be true for a window stranded on another desktop.
+    @MainActor static func onscreenPanelID() -> Int? {
+        let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
+        let numbers = Set(windows.compactMap { $0[kCGWindowNumber as String] as? Int })
+        return NSApp.windows.first { $0 is RecordingPanel && numbers.contains($0.windowNumber) }?.windowNumber
+    }
+
+    @MainActor static func waitForOnscreenPanel() async throws -> Int? {
+        for _ in 0..<50 {
+            if let id = onscreenPanelID() { return id }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        return nil
+    }
+
     @MainActor static func main() async throws {
         precondition(focusDisposition(role: "AXTextField", subrole: "AXSecureTextField", secureInput: false) == .secure)
         precondition(focusDisposition(role: "AXSecureTextField", subrole: nil, secureInput: false) == .secure)
@@ -111,6 +126,23 @@ enum LaunchTrace { static func mark(_ text: String) {} }
         UserDefaults.standard.set("Classic", forKey: "recordingWindow")
         let controller = AppController()
         precondition(UserDefaults.standard.string(forKey: "recordingWindow") == "Mini", "Classic must migrate to Mini")
+        NSApplication.shared.setActivationPolicy(.accessory)
+        for style in ["Mini", "Island"] {
+            UserDefaults.standard.set(style, forKey: "recordingWindow")
+            controller.showPreviewState("recording")
+            guard let first = try await waitForOnscreenPanel() else { fatalError("\(style) must appear on the active Space") }
+            controller.cancel()
+            try await Task.sleep(nanoseconds: 400_000_000)
+            precondition(onscreenPanelID() == nil)
+            controller.showPreviewState("recording")
+            guard let next = try await waitForOnscreenPanel(), next != first else { fatalError("A new session must acquire its own panel") }
+            controller.cancel()
+            controller.showPreviewState("recording")
+            try await Task.sleep(nanoseconds: 400_000_000)
+            precondition(onscreenPanelID() != nil, "An earlier dismissal must not hide the next recording")
+            controller.cancel()
+        }
+        UserDefaults.standard.set("Mini", forKey: "recordingWindow")
         let savedCloseAfter = UserDefaults.standard.object(forKey: "closeAfterTranscription")
         defer {
             if let savedCloseAfter { UserDefaults.standard.set(savedCloseAfter, forKey: "closeAfterTranscription") }
