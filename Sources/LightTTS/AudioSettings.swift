@@ -199,13 +199,84 @@ private final class SystemMediaController: MediaControlling {
         guard apps.count == 1, let app = apps.first, let launch = app.launchDate else { return nil }
         return [bundle, String(app.processIdentifier), String(launch.timeIntervalSince1970)]
     }
+    // macOS 15.4+ hides MediaRemote state from non-Apple processes and ignores
+    // their commands. Apple's osascript can still read Now Playing, and the
+    // Play/Pause media key (what F8 sends) still reaches any player.
+    private static let keyMarker = "media-key"
+    private enum NowPlaying { case unavailable, idle, player(bundle: String, pid: String, playing: Bool) }
+    private static let nowPlayingScript = """
+        ObjC.import('Foundation');
+        $.NSBundle.bundleWithPath('/System/Library/PrivateFrameworks/MediaRemote.framework/').load;
+        const R = $.NSClassFromString('MRNowPlayingRequest');
+        const path = R.localNowPlayingPlayerPath;
+        const client = (!path || path.isNil()) ? null : path.client;
+        (!client || client.isNil()) ? '{}' : JSON.stringify({
+            playing: R.localIsPlaying === true,
+            bundle: ObjC.unwrap(client.parentApplicationBundleIdentifier) || ObjC.unwrap(client.bundleIdentifier) || '',
+            pid: client.processIdentifier
+        });
+        """
+    private func scriptedNowPlaying() -> NowPlaying {
+        let process = Process(), output = Pipe(), done = DispatchSemaphore(value: 0)
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        process.arguments = ["-l", "JavaScript", "-e", Self.nowPlayingScript]
+        process.standardOutput = output; process.standardError = FileHandle.nullDevice
+        process.terminationHandler = { _ in done.signal() }
+        do { try process.run() } catch { return .unavailable }
+        guard done.wait(timeout: .now() + 2) == .success else { process.terminate(); return .unavailable }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        guard process.terminationStatus == 0,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return .unavailable }
+        guard let bundle = json["bundle"] as? String, !bundle.isEmpty, let pid = json["pid"] as? NSNumber else { return .idle }
+        return .player(bundle: bundle, pid: pid.stringValue, playing: json["playing"] as? Bool == true)
+    }
+    private func pressPlayPause() -> Bool {
+        guard AXIsProcessTrusted() else { return false }
+        for down in [true, false] {
+            let data1 = (Int(NX_KEYTYPE_PLAY) << 16) | ((down ? 0xa : 0xb) << 8)
+            let event = NSEvent.otherEvent(with: .systemDefined, location: .zero, modifierFlags: NSEvent.ModifierFlags(rawValue: down ? 0xa00 : 0xb00), timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil, subtype: 8, data1: data1, data2: -1)
+            guard let cgEvent = event?.cgEvent else { return false }
+            cgEvent.post(tap: .cgSessionEventTap)
+            usleep(30_000)
+        }
+        return true
+    }
+    private func pauseWithMediaKey() throws -> [String] {
+        switch scriptedNowPlaying() {
+        case .unavailable: return try playerFallback.pausePlaying()
+        case .idle: trace("key pause skipped: nothing playing"); return []
+        case let .player(bundle, pid, playing):
+            trace("key pause target=\(bundle) pid=\(pid) playing=\(playing)")
+            guard playing else { return [] }
+            var pressed = false
+            guard gate.ifActive({ pressed = pressPlayPause(); return pressed }) else {
+                // Without Accessibility the key cannot be sent; let the caller mute instead.
+                if !pressed && gate.operationIsActive() { throw PlayerPauseError(paused: []) }
+                return []
+            }
+            trace("key pause sent")
+            return [bundle, pid, Self.keyMarker]
+        }
+    }
+    private func resumeWithMediaKey(_ players: [String]) -> [String] {
+        // Give the player a moment to publish its paused state.
+        Thread.sleep(forTimeInterval: 0.2)
+        guard gate.ifStopped({ true }) else { return players }
+        guard case let .player(bundle, pid, playing) = scriptedNowPlaying(), bundle == players[0], pid == players[1], !playing else {
+            trace("key resume skipped"); return []
+        }
+        var sent = false
+        _ = gate.ifStopped { sent = pressPlayPause(); return sent }
+        trace("key resume sent=\(sent)")
+        return !sent && !gate.operationIsStopped() ? players : []
+    }
+
     func pausePlaying() throws -> [String] {
-        let bundle = target()
-        if bundle == nil || !SystemPlayerController().runningPlayers().isEmpty { return try playerFallback.pausePlaying() }
+        guard let bundle = target() else { return try pauseWithMediaKey() }
         let playing = isPlaying()
-        let identity = bundle.flatMap { processIdentity($0) }
-        trace("pause target=\(bundle ?? "nil") identity=\(identity?.joined(separator: "/") ?? "nil") playing=\(String(describing: playing))")
-        guard let bundle, let identity, playing == true,
+        let identity = processIdentity(bundle)
+        trace("pause target=\(bundle) identity=\(identity?.joined(separator: "/") ?? "nil") playing=\(String(describing: playing))")
+        guard let identity, playing == true,
               target() == bundle, processIdentity(bundle) == identity else { trace("pause skipped"); return [] }
         intent.begin()
         guard gate.ifActive({ send(1) }) else { intent.cancel(); trace("pause skipped"); return [] }
@@ -215,6 +286,7 @@ private final class SystemMediaController: MediaControlling {
     func resume(_ players: [String]) -> [String] {
         guard !players.isEmpty else { return [] }
         if players[0].contains("|") { return playerFallback.resume(players) }
+        if players.count == 3, players[2] == Self.keyMarker { return resumeWithMediaKey(players) }
         guard players.count == 3, let identity = players.first else { intent.cancel(); return [] }
         // MediaRemote may report the old playing state briefly after a pause.
         Thread.sleep(forTimeInterval: 0.2)
