@@ -56,10 +56,9 @@ import IOKit.ps
     private let isTestAudio = !(ProcessInfo.processInfo.environment["LIGHTTTS_TEST_AUDIO"] ?? "").isEmpty
 
     private var panel: RecordingPanel?
-    private var hud: RecordingHUDView?
     private var panelHide: DispatchWorkItem?
     private var panelDeadline: Task<Void, Never>?
-    var recordingPanelVisible: Bool { panel?.isVisible == true && panelHide == nil }
+    var recordingPanelVisible: Bool { panel?.isPresentedOnActiveSpace == true && panelHide == nil }
     var recordingPanelTransparent: Bool { panel?.isOpaque == false && panel?.contentView?.layer?.isOpaque == false }
     private let hotkey = HotkeyMonitor()
     private var processing: Task<Void, Never>?
@@ -186,7 +185,7 @@ import IOKit.ps
             Task { @MainActor in controller.powerChanged() }
         }, Unmanaged.passUnretained(self).toOpaque())?.takeRetainedValue()
         if let powerSource { CFRunLoopAddSource(CFRunLoopGetMain(), powerSource, .defaultMode) }
-        preparePanel()
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(activeSpaceChanged), name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
         defaultsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.state == "idle", ProcessInfo.processInfo.environment["LIGHTTTS_UI_SHOT_STATE"] == nil else { return }
@@ -364,7 +363,7 @@ import IOKit.ps
     private func startCapture() throws {
         let deviceUID = UserDefaults.standard.string(forKey: "inputDeviceUID") ?? ""
         try captureService.start(deviceUID: deviceUID) { [weak self] value in
-            self?.hud?.setLevel(value)
+            self?.panel?.hud.setLevel(value)
         }
     }
 
@@ -476,7 +475,7 @@ import IOKit.ps
     // discard the transcript or its recording, even if another session starts.
     func commitDelivered(_ entry: HistoryEntry, samples: [Float]?, warning: String?, copied: Bool) {
         panelDeadline?.cancel()
-        hideImmediately()
+        dismissPanel()
         var item = entry
         if samples != nil { item.audioFile = item.id.uuidString + ".wav" }
         history.insert(item, at: history.firstIndex(where: { $0.date <= item.date }) ?? history.endIndex)
@@ -549,29 +548,29 @@ import IOKit.ps
         runPendingHistoryReprocess()
     }
 
-    private func hideImmediately() {
-        panel?.orderOut(nil)
-    }
-
     private func hide() {
         state = "idle"
         if onACPower { warmSelected() }
         scheduleEngineUnload()
-        if case .island = hud?.style, panel?.isVisible == true {
+        if case .island = panel?.hud.style, panel?.isPresentedOnActiveSpace == true {
+            guard panelHide == nil else { return }
             // Let the island retract into the notch before the panel goes away.
-            let work = DispatchWorkItem { [weak self] in self?.panelHide = nil; if self?.state == "idle" { self?.panel?.orderOut(nil) } }
+            let work = DispatchWorkItem { [weak self] in if self?.state == "idle" { self?.dismissPanel() } }
             panelHide = work
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
-        } else { panel?.orderOut(nil) }
+        } else { dismissPanel() }
     }
-    func refreshRecordingWindow() { if state != "idle" { showPanel() } else { panel?.orderOut(nil) } }
+    func refreshRecordingWindow() { showPanel() }
     func resetRecordingWindowPosition() {
         UserDefaults.standard.removeObject(forKey: RecordingPanelPlacement.key)
-        if let p = panel, p.isVisible, hud?.style == .mini, let origin = RecordingPanelPlacement.origin(for: p.frame.size) { p.setFrameOrigin(origin) }
+        if let panel, panel.hud.style == .mini { panel.positionMini() }
     }
     func showPreviewState(_ previewState: String) { state = previewState; message = "Microphone access is required."; showPanel() }
     private func dismissPanel() {
+        panelHide?.cancel()
+        panelHide = nil
         panel?.orderOut(nil)
+        panel = nil
     }
     private var keepModelLoaded: Bool {
         UserDefaults.standard.object(forKey: "keepModelLoaded") as? Bool ?? true
@@ -602,47 +601,31 @@ import IOKit.ps
             self.fail(message)
         }
     }
-    private func preparePanel() {
-        if panel == nil {
-            let p = RecordingPanel(contentRect: NSRect(x: 0, y: 0, width: 400, height: 160), styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: true)
-            p.isFloatingPanel = true; p.level = NSWindow.Level(rawValue: 27); p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]; p.backgroundColor = .clear; p.isOpaque = false; p.hasShadow = false
-            // AppKit otherwise animates panel ordering for ~0.5 s, so a cancelled popup lingers.
-            p.animationBehavior = .none
-            p.onMoved = { center in RecordingPanelPlacement.save(center: center) }
-            let view = RecordingHUDView(frame: NSRect(x: 0, y: 0, width: 400, height: 160))
-            view.autoresizingMask = [.width, .height]
-            view.onCancel = { [weak self] in self?.cancel() }
-            p.contentView = view; panel = p; hud = view
-        }
+    @objc private func activeSpaceChanged() {
+        guard state != "idle", let panel, !panel.isOnActiveSpace else { return }
+        showPanel()
     }
+
     private func refreshHUD() {
-        guard let hud, panel?.isVisible == true else { return }
-        hud.apply(state: state, message: message, copied: copiedToClipboard, appearing: false)
+        panel?.hud.apply(state: state, message: message, copied: copiedToClipboard, appearing: false)
     }
+
     private func showPanel() {
-        guard state != "idle" else { panel?.orderOut(nil); return }
-        let style = UserDefaults.standard.string(forKey: "recordingWindow") ?? "Mini"
-        if style == "None", state != "error" { panel?.orderOut(nil); return }
-        preparePanel()
-        guard let p = panel, let hud else { return }
-        let wasHiding = panelHide != nil
-        panelHide?.cancel(); panelHide = nil
-        let appearing = !p.isVisible || wasHiding
-        if style == "Island", let island = IslandMetrics.current() {
-            p.allowsDragging = false
-            if p.frame != island.panelFrame { p.setFrame(island.panelFrame, display: false) }
-            hud.setStyle(.island(island))
-        } else {
-            p.allowsDragging = true
-            let size = NSSize(width: 400, height: 160)
-            if !p.isVisible || hud.style != .mini || p.frame.size != size {
-                // Only position on appearance, so a window the user is dragging stays put.
-                if let origin = RecordingPanelPlacement.origin(for: size) { p.setFrame(NSRect(origin: origin, size: size), display: false) }
-            }
-            hud.setStyle(.mini)
-        }
-        hud.apply(state: state, message: message, copied: copiedToClipboard, appearing: appearing)
-        if !p.isVisible { p.alphaValue = 1; p.orderFrontRegardless(); LaunchTrace.mark("panel-ordered-front") }
+        let preference = UserDefaults.standard.string(forKey: "recordingWindow") ?? "Mini"
+        guard state != "idle", preference != "None" || state == "error" else { dismissPanel(); return }
+
+        // WindowServer can leave an ordered panel on a former desktop. A fresh panel
+        // acquires its Space membership where the recording is being presented.
+        if let panel, !panel.isOnActiveSpace { dismissPanel() }
+        let appearing = panel?.isVisible != true || panelHide != nil
+        panelHide?.cancel()
+        panelHide = nil
+        if panel == nil { panel = RecordingPanel { [weak self] in self?.cancel() } }
+
+        let style: RecordingHUDStyle
+        if preference == "Island", let island = IslandMetrics.current() { style = .island(island) }
+        else { style = .mini }
+        panel?.present(style: style, state: state, message: message, copied: copiedToClipboard, appearing: appearing)
     }
     func pruneHistory() { guard historyMigration == nil else { return }; let days = UserDefaults.standard.integer(forKey: "historyRetentionDays"); if days > 0, let cutoff = Calendar.current.date(byAdding: .day, value: -days, to: Date()) { let removed = history.filter { $0.date < cutoff }; deleteRecordings(removed); history.removeAll { $0.date < cutoff }; if !removed.isEmpty { saveHistory() } } }
     func refreshLoginStatus() { loginEnabled = SMAppService.mainApp.status == .enabled }

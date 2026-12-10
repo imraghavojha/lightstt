@@ -3,10 +3,57 @@ import AppKit
 /// The floating recording window. In the Mini style it can be dragged from anywhere on
 /// the capsule; a click that does not move still reaches the buttons inside it.
 final class RecordingPanel: NSPanel {
-    var allowsDragging = true
-    var onMoved: ((NSPoint) -> Void)?
+    private static let miniSize = NSSize(width: 400, height: 160)
+    let hud: RecordingHUDView
+    private var allowsDragging = true
     private var press: NSPoint?
     private var dragStart: (mouse: NSPoint, origin: NSPoint)?
+
+    init(onCancel: @escaping () -> Void) {
+        let rect = NSRect(origin: .zero, size: Self.miniSize)
+        hud = RecordingHUDView(frame: rect)
+        super.init(
+            contentRect: rect, styleMask: [.nonactivatingPanel, .borderless], backing: .buffered,
+            defer: false)
+        isFloatingPanel = true
+        level = NSWindow.Level(rawValue: 27)
+        collectionBehavior = [
+            .canJoinAllSpaces, .canJoinAllApplications, .stationary, .ignoresCycle,
+        ]
+        backgroundColor = .clear
+        isOpaque = false
+        hasShadow = false
+        animationBehavior = .none
+        hud.autoresizingMask = [.width, .height]
+        hud.onCancel = onCancel
+        contentView = hud
+    }
+
+    var isPresentedOnActiveSpace: Bool { isVisible && isOnActiveSpace }
+
+    func present(
+        style: RecordingHUDStyle, state: String, message: String, copied: Bool, appearing: Bool
+    ) {
+        switch style {
+        case .island(let island):
+            allowsDragging = false
+            if frame != island.panelFrame { setFrame(island.panelFrame, display: false) }
+        case .mini:
+            allowsDragging = true
+            if !isVisible || hud.style != .mini { positionMini() }
+        }
+        hud.setStyle(style)
+        hud.apply(state: state, message: message, copied: copied, appearing: appearing)
+        if !isVisible {
+            orderFrontRegardless()
+            LaunchTrace.mark("panel-ordered-front")
+        }
+    }
+
+    func positionMini() {
+        guard let origin = RecordingPanelPlacement.origin(for: Self.miniSize) else { return }
+        setFrame(NSRect(origin: origin, size: Self.miniSize), display: false)
+    }
 
     override func sendEvent(_ event: NSEvent) {
         switch event.type {
@@ -33,7 +80,7 @@ final class RecordingPanel: NSPanel {
                 dragStart = nil
             }
             guard dragStart != nil else { break }
-            onMoved?(NSPoint(x: frame.midX, y: frame.midY))
+            RecordingPanelPlacement.save(center: NSPoint(x: frame.midX, y: frame.midY))
             // Release the press far outside the panel, so a drag never clicks a button.
             if let release = NSEvent.mouseEvent(
                 with: .leftMouseUp, location: NSPoint(x: -10_000, y: -10_000),
