@@ -16,6 +16,14 @@ assert code.count(anchor) == 1
 worker.write_text(code.replace(anchor, 'trace(ProcessInfo.processInfo.environment["MallocLargeCache"] == "0" ? "heap-uncached" : "heap-inherited")\n                    ' + anchor))
 controller = root / 'Sources/LightTTS/AppController.swift'
 code = controller.read_text()
+# A confirmation can still be visible at the next Start. The last orderFront
+# can be the *next* confirmation. Check the initial request in both cases.
+start = 'LaunchTrace.mark("recording-start-request")'
+assert code.count(start) == 1
+offset = code.index('showPanel()', code.index(start)) + len('showPanel()')
+code = code[:offset] + '''
+        precondition(recordingPanelVisible)
+        LaunchTrace.mark("fixture-start-panel")''' + code[offset:]
 code, n = re.subn(r'(?:self\.)?isTestAudio \? nil : rawSamples', 'rawSamples', code)
 assert n == 1, 'missing history fixture switch'
 controller.write_text(code)

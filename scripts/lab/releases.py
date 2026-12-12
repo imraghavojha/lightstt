@@ -245,7 +245,9 @@ class App:
         inference = (t['helper-inference-end'] - t['helper-inference-start']) * timebase / 1e6
         visible = (rendered - t['stop-enter']) * timebase / 1e6
         service = (t['inference-finished'] - t['inference-start']) * timebase / 1e6
-        popup = (t['panel-ordered-front'] - t['recording-start-request']) * timebase / 1e6
+        assert 'panel-ordered-front' in t and tags.count('fixture-start-panel') == 1
+        assert t['recording-start-request'] <= t['fixture-start-panel'] <= t['fixture-source-start']
+        popup = (t['fixture-start-panel'] - t['recording-start-request']) * timebase / 1e6
         row = [inference, service - inference, visible - service, visible - inference,
                visible, (first_display - stop_requested) * 1000, popup]
         if receiver:
@@ -328,7 +330,7 @@ def interval(apps, label, seconds, loaded):
 def experiment():
     cold_count = 24 if receiver else 12 if 'candidate' in names else 6
     stages = ['helper', 'service_overhead', 'app_and_observer', 'outside_inference',
-              'stop_to_visible', 'pipe_to_visible', 'start_to_popup']
+              'stop_to_visible', 'pipe_to_visible', 'start_to_initial_panel']
     if receiver:
         stages += ['reply_to_post','post_to_display']
     report('times_ms', stages + ['ready_cold', 'launch_to_visible_cold'])
