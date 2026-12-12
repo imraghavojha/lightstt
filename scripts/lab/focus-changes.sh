@@ -21,6 +21,18 @@ def inject(path, anchor, is_paste):
     path.write_text(data.replace(anchor,'FocusChanges.interrupt(pasting:'+is_paste+')\n        '+anchor))
 inject(out/"FocusTarget.swift",'// Clipboard publication can call out','true')
 inject(out/"Insertion/ClipboardSession.swift",'let current = try Self.capture(board, restore: false)','false')
+# Only count milestones in this isolated publisher. Never output its stderr.
+def record(file, anchor, expression):
+    p=out/file
+    data=p.read_text()
+    assert data.count(anchor)==1, anchor
+    p.write_text(data.replace(anchor,expression+anchor))
+record("FocusTarget.swift","let attempt = receipt?.attempt",'fputs(before == nil ? "FOCUS absent\\n" : "FOCUS before\\n", stderr); ')
+record("FocusTarget.swift","guard let element, ticket.current", 'fputs("FOCUS read\\n", stderr); ')
+record("Insertion/AccessibilityReadback.swift","let matches = before.observes", 'fputs("FOCUS after\\n", stderr); ')
+record("Insertion/AccessibilityReadback.swift","var range = CFRange(location:",'fputs("FOCUS selected\\n",stderr); ')
+record("Insertion/AccessibilityReadback.swift","received = true", 'fputs("FOCUS returned\\n",stderr); ')
+record("Insertion/AccessibilityReadback.swift","if matches {", 'if matches { fputs("FOCUS exact\\n",stderr) }; ')
 PATCH
 swiftc -O -parse-as-library -L "$tmp" -I "$tmp" -lLightTTSRuntime -Xlinker -rpath -Xlinker "$tmp" \
     "$tmp"/Insertion/*.swift "$tmp/FocusTarget.swift" \
@@ -38,11 +50,12 @@ codesign --force --deep --sign - "$tmp/Target.app"
 cd "$tmp"
 PYTHONPATH="$root/scripts/lab" VIRTUAL_RUNNER=yes python3 - <<'PY'
 from receiver import Receiver
-import subprocess
+import re,subprocess,tempfile
+log=tempfile.TemporaryFile()
 def start(*args):
     peer=object.__new__(Receiver)
     peer.process=subprocess.Popen(args,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
-                                  stderr=subprocess.DEVNULL,bufsize=0)
+                                  stderr=log,bufsize=0)
     peer.pid=peer.expect("online")
     assert peer.pid==peer.process.pid
     return peer
@@ -57,6 +70,9 @@ try:
                 value=12*step+mode
                 try: assert destination.expect("ack",bytes([value]))==value
                 except Exception:
+                    log.seek(0)
+                    markers = re.findall(rb"FOCUS ([a-z]+)\n",log.read())
+                    print("LAB focus.stages",[markers.count(t) for t in (b"before", b"absent", b"read", b"after", b"selected", b"returned", b"exact")],flush=True)
                     print("LAB focus.fault",[trial,mode,step],flush=True)
                     if step==4:
                         # A real publisher fault must still fail even when the host

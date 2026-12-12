@@ -182,6 +182,7 @@ import LightTTSRuntime
                 let confirmed = await ticket.receipt.observedPaste()
                 require(ticket.receipt.submitted)
                 require(outcome.delivery == .posted)
+                if !confirmed { await ClipboardSession.shared.finish() }
                 require(confirmed)
             } else {
                 let expected: InsertionOutcome.Delivery =
