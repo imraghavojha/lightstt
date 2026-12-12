@@ -11,6 +11,7 @@ for file, before, after, invariant in [
     ('VolumeOwnership.swift', '!changed.contains(channel) && ', '', 'overwrote user volume'),
     ('RemotePlayback.swift', 'sent && observed(players, playing: true)', 'sent', 'resume reported without readback'),
     ('RouteIdentity.swift', ' && self.uid == uid', '', 'wrong microphone accepted'),
+    ('InsertionContracts.swift', 'guard !submitted, !attempting', 'guard !attempting', 'duplicate publication'),
     ('InsertionService.swift', 'guard focus.receipt.mayPublish()', 'guard true', 'overwrote newer clipboard'),
     ('RecordingSession.swift', ', !claimed else', ' else', 'duplicate claim'),
     ('RecordingTriggerRouter.swift', 'recording.snapshot.sessionID == session', 'true', 'release stopped another take'),

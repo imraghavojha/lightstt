@@ -20,6 +20,16 @@ public struct FocusResult: Sendable {
 /// actor can process a cancellation. A posted event does not prove target acceptance.
 @MainActor public final class SubmissionReceipt {
     public private(set) var submitted = false
+    private var attempting = false
+
+    func beginAttempt() -> Bool {
+        guard !submitted, !attempting else { return false }
+        attempting = true
+        return true
+    }
+
+    func endAttempt() { attempting = false }
+
     public var onSubmit: (() -> Void)?
     public let mayPublish: @MainActor () -> Bool
     public init(mayPublish: @escaping @MainActor () -> Bool = { true }) {

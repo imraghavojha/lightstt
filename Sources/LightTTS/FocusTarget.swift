@@ -7,22 +7,10 @@ import LightTTSRuntime
 /// Accessibility calls are bounded and performed away from the UI/event-tap thread.
 final class FocusTarget: @unchecked Sendable {
     private let receipt: SubmissionReceipt?
-    // A previous take can restore the original board during the next inference.
-    // Permit exactly that transition, and reject any intervening user write.
-    @MainActor private static var restored: (from: Int, to: Int)?
-    @MainActor static func clipboardReceipt() -> SubmissionReceipt {
-        let initial = NSPasteboard.general.changeCount
-        return SubmissionReceipt {
-            let current = NSPasteboard.general.changeCount
-            return current == initial || (restored?.from == initial && restored?.to == current)
-        }
-    }
     private let pid: pid_t
     private let element: AXUIElement?
     private let window: AXUIElement?
     let shiftHeldAtStop: Bool
-    private typealias ClipboardSnapshot = [[(NSPasteboard.PasteboardType, Data)]]
-    private static let restoration = PasteRestoration<ClipboardSnapshot>()
     let stopDisposition: FocusDisposition
     private static let cacheLock = NSLock()
     private static var enabledPIDs: Set<pid_t> = []
@@ -113,46 +101,22 @@ final class FocusTarget: @unchecked Sendable {
         try requireSafeFocus()
         let board = NSPasteboard.general
         guard isCurrent() else { throw FocusError.cancelled }
-        let before = board.changeCount
-        let snapshot: ClipboardSnapshot = !restoreClipboard ? [] : (board.pasteboardItems ?? []).map { item in
-            item.types.compactMap { type in item.data(forType: type).map { (type, $0) } }
-        }
+        let snapshot = try ClipboardSession.capture(board, restore: restoreClipboard)
         try requireSafeFocus()
         let source = CGEventSource(stateID: .hidSystemState)
         guard let keyDown = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: true),
               let keyUp = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: false) else { throw FocusError.eventCreationFailed }
         keyDown.flags = .maskCommand; keyUp.flags = .maskCommand
-        let count = try DispatchQueue.main.sync { () throws -> Int in
+        try DispatchQueue.main.sync {
             guard isCurrent() else { throw FocusError.cancelled }
             guard frontmostPID() == pid, !IsSecureEventInputEnabled() else { throw FocusError.changed }
-            guard board.changeCount == before, receipt?.mayPublish() != false else { throw FocusError.superseded }
-            let saved = Self.restoration.original(currentCount: before) { snapshot }
-            let item = transcriptPasteboardItem(text, allowClipboardHistory: allowClipboardHistory)
-            board.clearContents()
-            guard board.writeObjects([item]) else { throw FocusError.superseded }
-            let count = board.changeCount
-            guard board.string(forType: .string) == text, board.changeCount == count else { throw FocusError.superseded }
-            Self.restoration.published(count: count, original: saved, restore: restoreClipboard)
+            try ClipboardSession.shared.publish(text, allowClipboardHistory: allowClipboardHistory,
+                                                capture: snapshot, receipt: receipt)
             keyDown.post(tap: .cgAnnotatedSessionEventTap)
             Diagnostics.shared.record(.pastePosted)
             receipt?.submit()
-            return count
         }
         Thread.sleep(forTimeInterval: 0.01)
         keyUp.post(tap: .cgAnnotatedSessionEventTap)
-        if restoreClipboard {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-                guard let saved = Self.restoration.takeForRestore(expectedCount: count, currentCount: board.changeCount) else { return }
-                let items = saved.map { values -> NSPasteboardItem in
-                    let item = NSPasteboardItem()
-                    for (type, data) in values { item.setData(data, forType: type) }
-                    return item
-                }
-                board.clearContents()
-                if items.isEmpty || board.writeObjects(items) {
-                    Self.restored = (count, board.changeCount)
-                }
-            }
-        }
     }
 }

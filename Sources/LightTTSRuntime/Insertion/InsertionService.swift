@@ -31,7 +31,10 @@ public final class InsertionService: InsertionServicing {
         _ text: String, to focus: FocusTicket, autoPaste: Bool,
         isCurrent: @escaping @MainActor () -> Bool
     ) async -> InsertionOutcome {
-        guard isCurrent() else { return InsertionOutcome(delivery: .skipped) }
+        guard isCurrent(), focus.receipt.beginAttempt() else {
+            return InsertionOutcome(delivery: .skipped)
+        }
+        defer { focus.receipt.endAttempt() }
         func copy(warning: String? = nil) -> InsertionOutcome {
             guard focus.receipt.mayPublish() else {
                 Diagnostics.shared.record(.clipboardConflict)
@@ -92,6 +95,12 @@ public final class InsertionService: InsertionServicing {
                 if let reason = error as? FocusError {
                     switch reason {
                     case .cancelled: return InsertionOutcome(delivery: .skipped)
+                    case .clipboardUnavailable:
+                        Diagnostics.shared.record(.clipboardConflict)
+                        return InsertionOutcome(
+                            delivery: .historyOnly,
+                            warning: "Could not preserve clipboard. Find the transcript in Library."
+                        )
                     case .superseded:
                         Diagnostics.shared.record(.clipboardConflict)
                         return InsertionOutcome(

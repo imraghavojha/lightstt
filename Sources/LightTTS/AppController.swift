@@ -659,6 +659,7 @@ import Darwin
     }
     func finishQuit() async {
         await audioDucking.waitForRestoration()
+        await ClipboardSession.shared.finish()
         await archive.flush()
         await library.finishDownload()
     }

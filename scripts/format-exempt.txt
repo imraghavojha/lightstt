@@ -19,7 +19,6 @@ Sources/LightTTS/Views/Settings/SettingsView.swift
 Sources/LightTTS/Views/Settings/ShortcutRecorder.swift
 Sources/LightTTS/Views/UITrace.swift
 Sources/LightTTSCLI/CLI.swift
-Sources/LightTTSCore/AudioFileReader.swift
 Sources/LightTTSCore/CloudEngine.swift
 Sources/LightTTSCore/HelperDownload.swift
 Sources/LightTTSCore/ModelDownload.swift
