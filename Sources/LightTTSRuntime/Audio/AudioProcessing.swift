@@ -17,10 +17,9 @@ public enum AudioProcessing {
     public static func recordingError(samples: PCM16k, duration: TimeInterval, pushToTalk: Bool)
         -> String?
     {
-        if samples.isZeroFilled { return silentInput }
-        return samples.withSamples {
-            recordingError(samples: $0, duration: duration, pushToTalk: pushToTalk)
-        }
+        recordingError(
+            empty: samples.isEmpty, silent: samples.isSilent, duration: duration,
+            pushToTalk: pushToTalk)
     }
 
     public static func recordingError(samples: [Float], duration: TimeInterval, pushToTalk: Bool)
@@ -36,10 +35,18 @@ public enum AudioProcessing {
     )
         -> String?
     {
-        if samples.isEmpty {
+        recordingError(
+            empty: samples.isEmpty, silent: samples.allSatisfy { $0 == 0 },
+            duration: duration, pushToTalk: pushToTalk)
+    }
+
+    private static func recordingError(
+        empty: Bool, silent: Bool, duration: TimeInterval, pushToTalk: Bool
+    ) -> String? {
+        if empty {
             return "Microphone delivered no audio. Check the selected input and microphone access."
         }
-        if samples.allSatisfy({ $0 == 0 }) {
+        if silent {
             return silentInput
         }
         if duration < 0.5 {

@@ -11,6 +11,20 @@ public struct PCM16k: Equatable, Sendable {
         case zeroFill(Int)
     }
     private let storage: Storage
+    private var nonzero = false
+
+    /// One observed finite, nonzero sample suffices. Never skip a check
+    /// just because the caller supplied an offset.
+    public var containsSignal: Bool {
+        if isZeroFilled { return false }
+        return nonzero || withSamples { $0.contains { $0.isFinite && $0 != 0 } }
+    }
+
+    var isSilent: Bool {
+        if isZeroFilled { return true }
+        return !nonzero && !isEmpty && withSamples { $0.allSatisfy { $0 == 0 } }
+    }
+
     public var count: Int {
         switch storage {
         case .zeroFill(let frames): return frames
@@ -40,7 +54,7 @@ public struct PCM16k: Equatable, Sendable {
 
     /// The native capture queue relinquishes the only writeable view before
     /// publishing this buffer. Small inline values are copied to aligned storage.
-    public init?(nativeFloats bytes: Data) {
+    public init?(nativeFloats bytes: Data, signalAt frame: Int? = nil) {
         let stride = MemoryLayout<Float>.stride
         guard bytes.count % stride == 0 else { return nil }
         if bytes.count < 32
@@ -53,6 +67,10 @@ public struct PCM16k: Equatable, Sendable {
             storage = .array(array)
         } else {
             storage = .region(bytes)
+        }
+        if let frame, frame >= 0, frame < count {
+            let sample = withSamples { $0[frame] }
+            nonzero = sample.isFinite && sample != 0
         }
     }
 

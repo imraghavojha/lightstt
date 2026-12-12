@@ -75,7 +75,7 @@ for i, name in enumerate(['main', 'candidate', 'candidate', 'main'] * 2):
         report('live.interval', [i, round(elapsed, 4), received])
         assert 59.95 <= elapsed <= 61, (elapsed, received)
         assert abs(received / 16000 - elapsed) < .35, ('missing frames', name, received)
-        report('live.' + name, dict(run=i, pin=i < 4, aggregate=aggregate, frames=received, seconds=round(elapsed, 3),
+        report('live.' + ('control' if name == 'main' else name), dict(run=i, pin=i < 4, aggregate=aggregate, frames=received, seconds=round(elapsed, 3),
             initial=rounded(counters[1]), opening=delta(counters[1], counters[3]),
             opening_ms=round(1000*(marks[3]-marks[1]), 3),
             active=delta(counters[3], counters[4], 60 / elapsed),

@@ -284,7 +284,7 @@ import Darwin
     // interrupted recording under the same retention policy as other Library entries.
     private func interrupted(_ take: CapturedAudio?, from name: String, started: Date, reason: String) {
         Diagnostics.shared.record(.incomplete)
-        guard let samples = take?.pcm, !samples.isZeroFilled, samples.withSamples({ $0.contains(where: { $0.isFinite && $0 != 0 }) }) else {
+        guard let samples = take?.pcm, samples.containsSignal else {
             fail(reason + " Check the input and retry.")
             return
         }

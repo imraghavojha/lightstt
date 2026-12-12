@@ -17,6 +17,7 @@ final class CaptureStorage {
     private let reserve: Int
     private let allocate: Allocate
     private var start: UnsafeMutableRawPointer?
+    private var signal: Int?
     private(set) var capacity = 0
     private(set) var count = 0
     private var fallback: [Float]?
@@ -46,6 +47,9 @@ final class CaptureStorage {
         {
             count = next
             return
+        }
+        if signal == nil, let index = chunk.firstIndex(where: { $0.isFinite && $0 != 0 }) {
+            signal = count + index
         }
         if fallback == nil && next > capacity {
             let size = max(next, max(reserve, capacity * 2))
@@ -80,6 +84,7 @@ final class CaptureStorage {
         defer {
             start = nil
             fallback = nil
+            signal = nil
             count = 0
             capacity = 0
         }
@@ -97,6 +102,6 @@ final class CaptureStorage {
         let value = Data(
             bytesNoCopy: start, count: bytes, deallocator: .custom { ptr, _ in munmap(ptr, size) })
         // Every append above uses a whole number of native Float frames.
-        return PCM16k(nativeFloats: value)!
+        return PCM16k(nativeFloats: value, signalAt: signal)!
     }
 }

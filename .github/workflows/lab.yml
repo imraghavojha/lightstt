@@ -1,7 +1,7 @@
 name: Apple Silicon experiments
 on:
   push:
-    branches: [cloud/lightstt-lab-dec12, cloud/lightstt-encoder-dec12, cloud/lightstt-native-dec12, cloud/lightstt-dictation-dec12, cloud/lightstt-media-dec12]
+    branches: [cloud/lightstt-zero-dec12, cloud/lightstt-lab-dec12, cloud/lightstt-encoder-dec12, cloud/lightstt-native-dec12, cloud/lightstt-dictation-dec12, cloud/lightstt-media-dec12]
 permissions:
   contents: read
 jobs:
@@ -421,3 +421,16 @@ jobs:
       - run: LIGHTTTS_SOAK=extended scripts/virtual/speech.sh
       - if: always()
         run: python3 scripts/lab/model.py
+
+  positive-zeros:
+    if: contains(github.event.head_commit.message, '[silence-cost]')
+    runs-on: macos-26
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: scripts/storage/run.sh
+      - run: scripts/test-audio-processing.sh
+      - run: scripts/storage/silence.sh

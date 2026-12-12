@@ -43,11 +43,19 @@ enum Memory {
                         append(buffer, zeros)
                         let original = buffer.take()
                         precondition(!original.isZeroFilled)
+                        let observed = changed[position]
+                        precondition(
+                            original.containsSignal == (observed.isFinite && observed != 0))
                         same(original, zeros + changed + zeros)
                         trials += 1
                     }
                 }
             }
+        }
+        for bad in [-1, 0, 63, 64, Int.max] {
+            let bytes = Data(repeating: 0, count: 256)
+            let invalid = PCM16k(nativeFloats: bytes, signalAt: bad)!
+            precondition(!invalid.containsSignal && invalid.isSilent)
         }
         print("PASS positive zero runs and \(trials) nonempty tails including map failure")
     }
