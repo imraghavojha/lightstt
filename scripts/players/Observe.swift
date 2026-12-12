@@ -45,6 +45,17 @@ func report(_ label: String, _ values: [Int]) {
     }
 
 #endif
+#if LOCAL_PORT
+    // Local descriptor round trips never invoke event.sendEvent or the system
+    // Automation service. System authorization has its own, separate live job.
+    struct LocalPort: PlayerEventTransport {
+        func authorized(_ identifier: String) -> Bool { identifier == Bundle.main.bundleIdentifier }
+        func exchange(_ event: NSAppleEventDescriptor) -> NSAppleEventDescriptor? {
+            decodeLocalEvent(event)
+        }
+    }
+#endif
+
 @main
 enum Observe {
     static func run() throws -> Int32 {
@@ -59,7 +70,11 @@ enum Observe {
             let second = try Receiver(CommandLine.arguments[2])
             defer { second.quit() }
         #endif
-        let controller = SystemPlayerController()
+        #if LOCAL_PORT
+            let controller = SystemPlayerController(transport: LocalPort())
+        #else
+            let controller = SystemPlayerController()
+        #endif
         let gate = MediaGate()
         let player = PlayerMediaController(players: controller, gate: gate) {
             Thread.sleep(forTimeInterval: 0.05)

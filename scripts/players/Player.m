@@ -111,7 +111,18 @@
 static Player *local;
 void prepareLocalPlayer(void) {
     local = [Player new];
-    [local applicationDidFinishLaunching:nil];
+    [local applicationDidFinishLaunching:[NSNotification notificationWithName:NSApplicationDidFinishLaunchingNotification object:NSApp]];
+}
+NSAppleEventDescriptor *decodeLocalEvent(NSAppleEventDescriptor *event) {
+    BOOL second = [[NSBundle mainBundle].bundleIdentifier isEqualToString:@"test.lighttts.ensemble"];
+    if (event.eventID == 'getd') {
+        if (event.eventClass != 'core') return nil;
+    } else if ((event.eventID != 'Play' && event.eventID != 'Paus') ||
+               event.eventClass != (second ? 'spfy' : 'hook')) return nil;
+    NSAppleEventDescriptor *reply = [NSAppleEventDescriptor appleEventWithEventClass:'aevt'
+        eventID:'ansr' targetDescriptor:nil returnID:kAutoGenerateReturnID transactionID:kAnyTransactionID];
+    dispatch_sync(dispatch_get_main_queue(), ^{ [local handle:event reply:reply]; });
+    return reply;
 }
 void commandLocalPlayer(unsigned char key, unsigned char *result) {
     dispatch_sync(dispatch_get_main_queue(), ^{

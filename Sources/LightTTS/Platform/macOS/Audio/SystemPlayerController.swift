@@ -24,10 +24,40 @@ extension Notification.Name {
         "LightTTSAutomationPermissionChanged")
 }
 
+protocol PlayerEventTransport {
+    func authorized(_ identifier: String) -> Bool
+    func exchange(_ event: NSAppleEventDescriptor) -> NSAppleEventDescriptor?
+}
+
+private struct AppleEvents: PlayerEventTransport {
+    func authorized(_ identifier: String) -> Bool {
+        let result = PermissionResult()
+        let semaphore = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .utility).async {
+            let target = NSAppleEventDescriptor(bundleIdentifier: identifier)
+            result.set(
+                AEDeterminePermissionToAutomateTarget(
+                    target.aeDesc, typeWildCard, typeWildCard, false) == noErr)
+            semaphore.signal()
+        }
+        return semaphore.wait(timeout: .now() + 1) == .success && result.allowed
+    }
+
+    func exchange(_ event: NSAppleEventDescriptor) -> NSAppleEventDescriptor? {
+        try? event.sendEvent(
+            options: [
+                .waitForReply,
+                NSAppleEventDescriptor.SendOptions(rawValue: UInt(kAEDoNotPromptForUserConsent)),
+            ], timeout: 0.5)
+    }
+}
+
 final class SystemPlayerController: PlayerControlling {
     private let intent = PlayerIntentTracker()
     private var observers: [NSObjectProtocol] = []
-    init() {
+    private let transport: any PlayerEventTransport
+    init(transport: any PlayerEventTransport = AppleEvents()) {
+        self.transport = transport
         for (name, bundle) in [
             ("com.apple.Music.playerInfo", "com.apple.Music"),
             ("com.spotify.client.PlaybackStateChanged", "com.spotify.client"),
@@ -65,17 +95,7 @@ final class SystemPlayerController: PlayerControlling {
     }
     private func bundle(_ player: String) -> String { String(player.split(separator: "|")[0]) }
     func authorized(_ player: String) -> Bool {
-        let identifier = bundle(player)
-        let result = PermissionResult()
-        let semaphore = DispatchSemaphore(value: 0)
-        DispatchQueue.global(qos: .utility).async {
-            let target = NSAppleEventDescriptor(bundleIdentifier: identifier)
-            result.set(
-                AEDeterminePermissionToAutomateTarget(
-                    target.aeDesc, typeWildCard, typeWildCard, false) == noErr)
-            semaphore.signal()
-        }
-        return semaphore.wait(timeout: .now() + 1) == .success && result.allowed
+        transport.authorized(bundle(player))
     }
     private func code(_ value: String) -> UInt32 {
         value.utf8.reduce(0) { ($0 << 8) | UInt32($1) }
@@ -103,13 +123,7 @@ final class SystemPlayerController: PlayerControlling {
             guard let object = specifier.coerce(toDescriptorType: code("obj ")) else { return nil }
             event.setParam(object, forKeyword: code("----"))
         }
-        guard
-            let response = try? event.sendEvent(
-                options: [
-                    .waitForReply,
-                    NSAppleEventDescriptor.SendOptions(
-                        rawValue: UInt(kAEDoNotPromptForUserConsent)),
-                ], timeout: 0.5),
+        guard let response = transport.exchange(event),
             (response.paramDescriptor(forKeyword: code("errn"))?.int32Value ?? 0) == 0
         else { return nil }
         return response

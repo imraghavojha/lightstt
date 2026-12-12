@@ -6,9 +6,11 @@ tmp=$(mktemp -d)
 sed -e '/^import LightTTSRuntime/d' -e 's/com\.apple\.Music/test.lighttts.solo/g' \
     -e 's/com\.spotify\.client/test.lighttts.ensemble/g' \
     Sources/LightTTS/Platform/macOS/Audio/SystemPlayerController.swift > "$tmp/Adapter.swift"
-if [[ ${1:-} == --local ]]; then
+if [[ ${1:-} == --local || ${1:-} == --port ]]; then
     clang -O2 -DLOCAL_SENDER -c -fobjc-arc scripts/players/Player.m -o "$tmp/Player.o"
-    swiftc -O -parse-as-library -D LOCAL_SENDER -import-objc-header scripts/players/Local.h "$tmp/Player.o" \
+    flags=(-D LOCAL_SENDER)
+    if [[ ${1:-} == --port ]]; then flags+=(-D LOCAL_PORT); fi
+    swiftc -O -parse-as-library "${flags[@]}" -import-objc-header scripts/players/Local.h "$tmp/Player.o" \
         Sources/LightTTS/MediaPauseSession.swift Sources/LightTTSRuntime/Support/Diagnostics.swift \
         Sources/LightTTS/Platform/macOS/Audio/PlayerIdentity.swift "$tmp/Adapter.swift" scripts/players/Observe.swift -o "$tmp/Player"
 else
@@ -32,7 +34,7 @@ for id in solo ensemble; do
 PLIST
     codesign --force --sign - "$tmp/$id.app"
 done
-if [[ ${1:-} == --local ]]; then
+if [[ ${1:-} == --local || ${1:-} == --port ]]; then
     python3 - "$tmp/solo.app/Contents/MacOS/Player" "$tmp/ensemble.app/Contents/MacOS/Player" <<'PY'
 import subprocess, sys, re
 status=[]
