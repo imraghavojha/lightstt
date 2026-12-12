@@ -7,7 +7,7 @@ trap 'rm -rf "$tmp"' EXIT
 audio=Sources/LightTTSRuntime/Audio
 git show "$base:$audio/AudioProcessing.swift" | sed -e 's/AudioProcessing/OriginalProcessing/g' -e 's/RecordingSegment/OriginalSegment/g' > "$tmp/original.swift"
 git show "$base:$audio/RecordingWAV.swift" | sed 's/RecordingWAV/OriginalWAV/g' >> "$tmp/original.swift"
-swiftc -O -parse-as-library "$tmp/original.swift" "$audio/AudioProcessing.swift" "$audio/RecordingWAV.swift" \
+swiftc Sources/LightTTSRuntime/Capture/PCM16k.swift -O -parse-as-library "$tmp/original.swift" "$audio/AudioProcessing.swift" "$audio/RecordingWAV.swift" \
     Sources/LightTTSCore/HistoryPersistence.swift Tests/Hosted/ArchiveComparison.swift -o "$tmp/compare"
 "$tmp/compare"
 if [[ ${1:-} == --cost ]]; then

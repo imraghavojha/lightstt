@@ -1,6 +1,6 @@
 """No external helper or download. Verify our own process tree only."""
 
-import os, sys, subprocess, tempfile, time
+import os, signal, sys, subprocess, time
 from pathlib import Path
 
 root = Path(sys.argv[1])
@@ -47,6 +47,13 @@ samples = [
         ["ok", "graceful", "ignore", "reject"] + ["race", "graceful", "ok"] * 24 + ["ignore"]
     )
 ]
+# Child.c checks the actual inherited disposition before installing its own
+# stubborn-child handler. This launch emulates a parent that ignores TERM.
+previous = signal.signal(signal.SIGTERM, signal.SIG_IGN)
+try:
+    samples.append(trial(len(samples), "ok"))
+finally:
+    signal.signal(signal.SIGTERM, previous)
 print(
     "PASS",
     len(samples),

@@ -3,6 +3,17 @@ import LightTTSRuntime
 
 enum AutomationPlayers {
     static let supported = [("Music", "com.apple.Music"), ("Spotify", "com.spotify.client")]
+    static let permission = PlayerPermissionProbe(players: supported.map(\.1)) { player in
+        let target = NSAppleEventDescriptor(bundleIdentifier: player)
+        switch AEDeterminePermissionToAutomateTarget(
+            target.aeDesc, typeWildCard, typeWildCard, false)
+        {
+        case OSStatus(noErr): return .allowed
+        case OSStatus(errAEEventWouldRequireUserConsent): return .notRequested
+        case OSStatus(errAEEventNotPermitted): return .denied
+        default: return .unavailable
+        }
+    }
     static func requestRunning() {
         let bundles = supported.map(\.1).filter {
             !NSRunningApplication.runningApplications(withBundleIdentifier: $0).isEmpty
@@ -31,16 +42,7 @@ protocol PlayerEventTransport {
 
 private struct AppleEvents: PlayerEventTransport {
     func authorized(_ identifier: String) -> Bool {
-        let result = PermissionResult()
-        let semaphore = DispatchSemaphore(value: 0)
-        DispatchQueue.global(qos: .utility).async {
-            let target = NSAppleEventDescriptor(bundleIdentifier: identifier)
-            result.set(
-                AEDeterminePermissionToAutomateTarget(
-                    target.aeDesc, typeWildCard, typeWildCard, false) == noErr)
-            semaphore.signal()
-        }
-        return semaphore.wait(timeout: .now() + 1) == .success && result.allowed
+        AutomationPlayers.permission.check(identifier) == .allowed
     }
 
     func exchange(_ event: NSAppleEventDescriptor) -> NSAppleEventDescriptor? {
@@ -196,20 +198,5 @@ final class SystemPlayerController: PlayerControlling {
     }
     private func eventClass(_ player: String) -> String {
         bundle(player) == "com.spotify.client" ? "spfy" : "hook"
-    }
-}
-
-private final class PermissionResult: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value = false
-    func set(_ allowed: Bool) {
-        lock.lock()
-        value = allowed
-        lock.unlock()
-    }
-    var allowed: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return value
     }
 }

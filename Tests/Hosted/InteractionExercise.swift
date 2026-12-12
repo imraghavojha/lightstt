@@ -143,6 +143,55 @@ enum HostedInteraction {
             return entry
         }
 
+        if env["LAB_ROTATIONS"] == "1" {
+            pick(primary)
+            await wait(100) { app.exerciseLoaded == primary }
+            var ids: Set<UUID> = []
+            var last = primary
+            for i in 0..<40 {
+                let next = last == primary ? alternate : primary
+                let mode = (i / 2) % 5
+                step("cycle-" + String(i))
+                if mode == 0 { pick(next) }
+                if mode == 4 {
+                    // Let loads begin, then replace them before they finish.
+                    for _ in 0..<3 {
+                        pick(next)
+                        await delay(40)
+                        pick(last)
+                        await delay(40)
+                    }
+                    pick(next)
+                }
+                await start()
+                if mode == 1 { pick(next) }
+                let expectedID = [2, 3].contains(mode) ? last : next
+                if mode == 3 { afterWrite = { pick(next) } }
+                let before = NSPasteboard.general.changeCount
+                let began = DispatchTime.now().uptimeNanoseconds
+                click("Stop Recording")
+                if mode == 2 { pick(next) }
+                let entry = await delivered(expectedID, i + 1)
+                require(NSPasteboard.general.changeCount != before)
+                let elapsed = DispatchTime.now().uptimeNanoseconds - began
+                require(ids.insert(entry.id).inserted)
+                require(writes == i + 1 && afterWrite == nil)
+                await wait(100) { app.exerciseLoaded == next }
+                let ready = DispatchTime.now().uptimeNanoseconds - began
+                print(
+                    "ROTATE", i, mode, expectedID == primary ? 0 : 1, elapsed / 1000, ready / 1000)
+                fflush(stdout)
+                await delay(300)
+                step("settled-" + String(i))
+                await delay(100)
+                last = next
+            }
+            require(ids == Set(app.history.map(\.id)))
+            step("quit")
+            click("Quit LightTTS")
+            return
+        }
+
         step("capture")
         // The model chosen while recording owns this take. Change again
         // immediately after Stop, before the queued processing task can run.
@@ -265,7 +314,7 @@ enum HostedInteraction {
             for id in ["", internalMic.id, headset.id] {
                 choose("Microphone", id)
                 let settings = SettingsView(controller: app)
-                require(InputSelection.current == id && settings.selectedInput == id)
+                require(InputSelection.current == id && settings.header.selectedInput == id)
                 let menuIDs = submenu("Microphone").items.compactMap {
                     $0.representedObject as? String
                 }

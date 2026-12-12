@@ -6,7 +6,7 @@ import ServiceManagement
 import LightTTSCore
 
 extension SettingsView {
-    var header: some View {
+    var header: StatusHeader {
         StatusHeader(
             title: controller.settingsSelection, dark: dark, signal: controller.signalLabel,
             devices: devices)
@@ -19,12 +19,13 @@ extension SettingsView {
     @Published var value: String?
 }
 
-private struct StatusHeader: View {
+struct StatusHeader: View {
     let title: String
     let dark: Bool
     @ObservedObject var signal: MicrophoneLabel
     @ObservedObject var devices: InputCatalogue
-    @AppStorage(InputSelection.key, store: SettingsDefaults.store) private var selectedInput = ""
+    @AppStorage(InputSelection.key, store: SettingsDefaults.store) private(set) var selectedInput =
+        ""
 
     var body: some View {
         let choices = devices.choices(for: selectedInput)

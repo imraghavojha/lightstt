@@ -86,7 +86,7 @@ enum SettingsWindowSizing {
 
     private func modelItem() -> NSMenuItem {
         let selected = UserDefaults.standard.string(forKey: "selectedModel") ?? ModelDefaults.selectedModel
-        let installed = app.models.filter { ModelStore.exists($0) }
+        let installed = app.models.filter { $0.id != app.library.removing && ModelStore.exists($0) }
         let current = installed.first { $0.id == selected }
         let parent = item("Model", detail: current?.name ?? "None", action: nil)
         let submenu = NSMenu()

@@ -10,6 +10,9 @@ public final class CapturePackets<Packet: AnyObject>: @unchecked Sendable {
     private let empty: DispatchSemaphore
     private let ready = DispatchSemaphore(value: 0)
     private let writer = DispatchSemaphore(value: 1)
+    // A failed close does not hold the writer permit. Leave the producer
+    // a one-way notification it can consume without waiting on a lock.
+    private let timeoutNotice = DispatchSemaphore(value: 0)
     private var head = 0  // producer only
     private var tail = 0  // consumer only
     private var stopped = false
@@ -36,9 +39,11 @@ public final class CapturePackets<Packet: AnyObject>: @unchecked Sendable {
     public func append(_ fill: (Packet) -> Fill) -> Write {
         guard writer.wait(timeout: .now()) == .success else { return .closed }
         defer { writer.signal() }
-        guard !stopped else { return .closed }
+        guard !quarantineIfNeeded(), !stopped else { return .closed }
         guard partial || empty.wait(timeout: .now()) == .success else { return fail(.overflow) }
-        switch fill(storage[head]) {
+        let outcome = fill(storage[head])
+        guard !quarantineIfNeeded(ownsSlot: true) else { return .closed }
+        switch outcome {
         case .buffered: partial = true
         case .publish: publish()
         case .failed:
@@ -48,6 +53,18 @@ public final class CapturePackets<Packet: AnyObject>: @unchecked Sendable {
             return fail(.failed)
         }
         return .accepted
+    }
+
+    // Only the writer permit's owner touches partial or result. Once a
+    // callback has outlived Stop, its entire mutable slot is suspect. Leave
+    // all earlier published slots intact for interrupted-take recovery.
+    private func quarantineIfNeeded(ownsSlot: Bool = false) -> Bool {
+        guard timeoutNotice.wait(timeout: .now()) == .success else { return false }
+        if ownsSlot || partial { empty.signal() }
+        partial = false
+        result = .timedOut
+        stopped = true
+        return true
     }
 
     private func publish() {
@@ -79,8 +96,12 @@ public final class CapturePackets<Packet: AnyObject>: @unchecked Sendable {
     }
 
     public func close(timeout: DispatchTime = .now() + .milliseconds(3)) -> Completion {
-        guard writer.wait(timeout: timeout) == .success else { return .timedOut }
+        guard writer.wait(timeout: timeout) == .success else {
+            timeoutNotice.signal()
+            return .timedOut
+        }
         defer { writer.signal() }
+        if quarantineIfNeeded() { return .timedOut }
         stopped = true
         if partial { publish() }
         return result

@@ -151,6 +151,10 @@ extension Journey {
         Check.require((receipt?.submitted == true) == copied, "publication accounting")
         if saved {
             let item = history.last!
+            let evidence: [UInt16?] = [nil, 10, 100, 1000]
+            Check.require(
+                item.0.inputGapMinimumMS == evidence[take.lengthTicks % 4],
+                "lost capture timing evidence")
             Check.require(
                 item.0.modelName == take.configuration.modelID && item.1 == take.audio,
                 "wrong archive owner")
