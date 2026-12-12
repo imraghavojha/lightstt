@@ -45,3 +45,7 @@ done
 cd "$tmp"
 python3 "$root/scripts/lab/fixtures.py"
 python3 -u "$root/scripts/lab/releases.py" "${names[@]}"
+if [[ "$1" == legacy ]]; then
+    # Independent original pacing regression, intentionally fails on an aborted recording.
+    LAB_ORIGINAL_PACING=1 python3 -u "$root/scripts/lab/releases.py" main
+fi
