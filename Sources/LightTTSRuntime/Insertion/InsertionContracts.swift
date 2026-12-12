@@ -44,8 +44,18 @@ public struct FocusResult: Sendable {
 
     public var awaitingPaste: Bool { observation?.current == true }
 
+    // One bounded readback can outlive several cancelled and restarted
+    // writers. Share its single next-write waiter. Cancelling one writer
+    // cannot release the next one or cancel the editor's readback.
+    private var writeBarrier: Task<Void, Never>?
+
     public func waitBeforeNextWrite() async {
-        await observation?.waitBeforeNextWrite()
+        guard let observation, observation.current else { return }
+        if let writeBarrier { return await writeBarrier.value }
+        let barrier = Task { await observation.waitBeforeNextWrite() }
+        writeBarrier = barrier
+        await barrier.value
+        writeBarrier = nil
     }
 
     public func waitBeforeRestore() async {
