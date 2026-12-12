@@ -408,3 +408,16 @@ jobs:
           persist-credentials: false
       - run: scripts/virtual/fixture.sh
       - run: RAW_AUDIT=1 DUAL=1 scripts/virtual/run.sh
+  virtual-endurance:
+    if: contains(github.event.head_commit.message, '[virtual-endurance]')
+    runs-on: macos-26
+    timeout-minutes: 245
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/virtual/fixture.sh speech
+      - run: python3 scripts/lab/model.py
+      - run: LIGHTTTS_SOAK=extended scripts/virtual/speech.sh
+      - if: always()
+        run: python3 scripts/lab/model.py
