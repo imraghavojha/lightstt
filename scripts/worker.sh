@@ -7,5 +7,12 @@ swiftc -parse-as-library Tests/Worker/Allocation.swift Sources/LightTTS/Platform
 [[ $(MallocLargeCache=1 "$tmp/Environment") == inherited ]]
 [[ $(env -u MallocLargeCache -u MallocSpaceEfficient "$tmp/Environment") == uncached ]]
 cc -O2 Tests/Worker/Child.c -o "$tmp/LightTTSEngine"
+if [[ $(uname -s) == Darwin ]]; then
+    launcher=Sources/LightTTS/Platform/macOS/Transcription
+    sed '/^import LightTTSCore$/d' "$launcher/HelperLauncher.swift" > "$tmp/HelperLauncher.swift"
+    swiftc -parse-as-library -O Tests/Worker/Launcher.swift "$tmp/HelperLauncher.swift" \
+        "$launcher/HelperAllocation.swift" Sources/LightTTSCore/HelperProcess.swift -o "$tmp/Spawn"
+    "$tmp/Spawn" "$tmp/LightTTSEngine"
+fi
 swiftc -parse-as-library -O Tests/Worker/{Run,Stub}.swift Sources/LightTTSCore/{HelperProcess,HelperDownload}.swift -o "$tmp/Check"
 python3 Tests/Worker/check.py "$tmp"
