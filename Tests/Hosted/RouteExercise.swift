@@ -18,7 +18,7 @@ final class FrameCount: @unchecked Sendable {
     var reject: Bool { lock.withLock { subscriptionsOff } }
     var changed: Bool {
         lock.withLock {
-            if subscriptionsOff { reads += 1 }
+            if subscriptionsOff || wrongDevice { reads += 1 }
             return wrongDevice
         }
     }
@@ -272,20 +272,23 @@ enum RouteExercise {
         // A simulated readback fault while the actual VM input continues
         // to deliver packets. Only this capture's listener registration and
         // route query result are faulted. Do not touch any system preferences.
-        for step in 0..<4 {
+        // Then reproduce a changed identity immediately before Stop while
+        // registration succeeded but no change callback has arrived yet.
+        for step in 0..<7 {
             let probe = FrameCount.shared
-            probe.rejectSubscriptions(true)
+            probe.rejectSubscriptions(step < 4)
             choose(keys[step % 3])
             app.start()
             await wait { app.state == "recording" && app.observedSignal == .silent }
-            await pause(150)
+            await pause(step < 4 ? 150 : 650)
             let start = ProcessInfo.processInfo.systemUptime
             let before = probe.checks
             probe.replaceDevice(true)
-            if step % 2 == 1 { app.stop() }
+            if step % 2 == 1 || step >= 4 { app.stop() }
             await wait { app.state == "error" }
             let elapsed = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
             let extra = probe.checks - before
+            evidence("read", [step, extra, app.message.contains("silent") ? 1 : 0])
             check(extra > 0 && app.observedDevice == nil && elapsed < 2000)
             check(app.message.contains("interrupted") || app.message.contains("disconnected"))
             check(
