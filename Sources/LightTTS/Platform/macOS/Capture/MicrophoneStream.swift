@@ -14,6 +14,12 @@ extension Array: MicrophoneSink where Element == Float {
 final class MicrophoneStream {
     private let format: AVAudioFormat
     private final class Conversion {
+        final class Supply {
+            var input: AVAudioPCMBuffer?
+            var delivered = false
+        }
+        let supply = Supply()
+        let read: AVAudioConverterInputBlock
         var longest: AVAudioFrameCount = 0
         let converter: AVAudioConverter
         var output: AVAudioPCMBuffer
@@ -27,6 +33,20 @@ final class MicrophoneStream {
             else { return nil }
             self.converter = converter
             self.output = output
+            let packet = supply
+            read = { _, status in
+                guard let input = packet.input else {
+                    status.pointee = .endOfStream
+                    return nil
+                }
+                if packet.delivered {
+                    status.pointee = .noDataNow
+                    return nil
+                }
+                packet.delivered = true
+                status.pointee = .haveData
+                return input
+            }
         }
     }
     private var conversion: Conversion?
@@ -124,23 +144,15 @@ final class MicrophoneStream {
     )
         -> Float?
     {
-        var supplied = false
         var error: NSError?
         let output = pipeline.output
         output.frameLength = 0
-        let status = pipeline.converter.convert(to: output, error: &error) { _, state in
-            guard let input else {
-                state.pointee = .endOfStream
-                return nil
-            }
-            if supplied {
-                state.pointee = .noDataNow
-                return nil
-            }
-            supplied = true
-            state.pointee = .haveData
-            return input
-        }
+        let packet = pipeline.supply
+        packet.input = input
+        packet.delivered = false
+        let status = pipeline.converter.convert(
+            to: output, error: &error, withInputFrom: pipeline.read)
+        packet.input = nil
         guard error == nil, status != .error, let data = output.floatChannelData?[0] else {
             failed = true
             return nil
