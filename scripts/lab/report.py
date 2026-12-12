@@ -434,8 +434,8 @@ def scorecard(a, b):
         missed += int(not ok)
     print(
         "\nMB thresholds use decimal bytes. Helper timing here is inference alone. "
-        "Each percentile is taken on its own distribution. The helper column shows observed costs, "
-        "not a universal lower bound. These numerical tests do not certify hardware behavior or long-term memory stability."
+        "Each percentile is taken on its own distribution. The helper column shows costs observed on these runners. "
+        "These numerical tests do not certify hardware behavior or long-term memory stability."
     )
     return missed
 
