@@ -41,6 +41,24 @@ if len(sys.argv) == 2:
         else:
             replace('AudioCapture.swift', 'let result = samples; lock.unlock()',
                     'let result = samples; lock.unlock(); result.withUnsafeBufferPointer(InputCost.proof)')
+    if os.getenv("SOURCE_AUDIT") == "1":
+        assert native
+        shutil.copy("Tests/Hosted/SourceCheck.swift",app)
+        hal = "Platform/macOS/Capture/HALInput.swift"
+        replace(hal,"if preferDirect, let direct","if preferDirect, getenv(\"TEST_UNIT\")==nil, let direct")
+        replace(hal,"private let planes: UnsafePointer","fileprivate let planes: UnsafePointer")
+        replace(hal,"    private(set) var clock =", "    let audit=SourceCheck()\n    private(set) var clock =")
+        replace(hal,"            let stamp = time.pointee", """            let stamp = time.pointee
+            audit.observe(block.planes[0]+Int(block.length-frames),frames,stamp)""")
+        replace(hal,"        let status = render.packets.close()", "        let status = render.packets.close(); precondition(status != .timedOut)")
+        replace(hal,"    func seal() -> Bool", """    func verify(_ audio:PCM16k){
+        let direct:Bool
+        if case .device = source {direct=true} else {direct=false}
+        precondition(format.channelCount==1 && format.sampleRate==16000)
+        render.audit.compare(audio,direct:direct,gap:render.clock.longest.rawValue)
+    }
+    func seal() -> Bool""")
+        replace("AudioCapture.swift","result.withSamples(InputCost.proof)","result.withSamples(InputCost.proof);source?.verify(result)")
     sys.exit()
 
 from resources import sample, delta, rounded, report
@@ -56,7 +74,13 @@ if sustained:
     assert 50 * 64000 < fixture.stat().st_size <= 56 * 64000
     env["SUSTAINED_PCM"] = str(fixture)
 failures = []
-for i, name in enumerate(['main', 'candidate', 'candidate', 'main'] * 2):
+audit=os.getenv("SOURCE_AUDIT")=="1"
+plan=['candidate']*12 if audit else ['main', 'candidate', 'candidate', 'main'] * 2
+for i, name in enumerate(plan):
+    source=[]
+    if audit and i%4 in (1,2):
+        env["TEST_UNIT"]="1"
+    else:env.pop("TEST_UNIT",None)
     env['PIN_INPUT'] = 'yes' if sustained or i < 4 else 'no'
     proof = []
     errors = tempfile.TemporaryFile()
@@ -75,6 +99,8 @@ for i, name in enumerate(['main', 'candidate', 'candidate', 'main'] * 2):
                     assert line, ('early exit', name, n, p.poll())
                     if re.fullmatch(rb'LAB sustained \[[-0-9, ]+\]\n', line):
                         proof.append(json.loads(line.split(b' ',2)[2]))
+                    if re.fullmatch(rb'LAB source \[[-0-9, ]+\]\n',line):
+                        source.append(json.loads(line.split(b' ',2)[2]))
                     if re.fullmatch(rb'LAB live [1-7] [0-9]+\n', line):
                         break
                 stage, frames = map(int, line.split()[2:4])
@@ -91,6 +117,14 @@ for i, name in enumerate(['main', 'candidate', 'candidate', 'main'] * 2):
                 if n == 5:
                     received = frames
         assert p.wait(timeout=8) == 0
+        if audit:
+            driver = json.loads(subprocess.check_output(["./counters"],timeout=10))
+            assert len(driver)==5 and all(type(x)==int for x in driver)
+            report("source.read",[i,source,driver,proof])
+            assert len(source)==1 and len(source[0])==17
+            exact=source[0]
+            assert exact[0]==int("TEST_UNIT" not in env) and exact[2]==received
+            assert exact[10]==1, "raw packets did not equal captured PCM"
         elapsed = marks[4] - marks[3]
         report('live.interval', [i, round(elapsed, 4), received])
         assert 59.95 <= elapsed <= 61, (elapsed, received)

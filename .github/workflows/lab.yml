@@ -388,3 +388,14 @@ jobs:
           persist-credentials: false
       - run: LAB_SUSTAINED=yes scripts/virtual/fixture.sh speech
       - run: LAB_SUSTAINED=yes scripts/lab/live-cost.sh
+  source-audit:
+    if: contains(github.event.head_commit.message, '[source-audit]')
+    runs-on: macos-26
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: LAB_SUSTAINED=yes scripts/virtual/fixture.sh speech
+      - run: SOURCE_AUDIT=1 LAB_SUSTAINED=yes scripts/lab/live-cost.sh
