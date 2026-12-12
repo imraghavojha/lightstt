@@ -21,7 +21,7 @@ names = sys.argv[1:]
 original = os.getenv('LAB_ORIGINAL_PACING') == '1'
 external = os.getenv('LAB_VISIBLE') == '1'
 receiver = None
-assert (len(names) >= 2 or original) and set(names) <= {'main', 'previous', 'verification', 'candidate'}
+assert (len(names) >= 2 or original) and set(names) <= {'main', 'previous', 'verification', 'candidate', 'twin'}
 clips = ['brief', 'short', 'medium', 'long']
 duration = {key: Path(key + '.pcm').stat().st_size / 64000 for key in clips}
 model = dict(id='parakeet-v3', name='Parakeet TDT 0.6B v3', engine='parakeet', version='v3')
@@ -168,7 +168,7 @@ class App:
         assert len({entry['id'] for entry in entries}) == len(entries)
         return True
 
-    def take(self, key='short', distributed=False):
+    def take(self, key='short', distributed=False, start_idle=False):
         self.set_clip(key)
         if receiver:
             receiver.prepare(reference[key])
@@ -198,6 +198,11 @@ class App:
             try:
                 rendered = receiver.expect('visible')
                 first_display = clock()
+                if start_idle:
+                    # The last delivery of each app happens at a different time.
+                    # Preserve both the individual timeline (including cleanup)
+                    # and the common fully quiescent interval.
+                    self.visible_start = (first_display, self.sample())
                 assert receiver.expect('restored',b'C') == receiver.count
             except Exception:
                 report(self.name+'.receiver_failure',[t for t,_ in self.trace(offset)])
@@ -279,7 +284,25 @@ def interval(apps, label, seconds, loaded):
         return {name: app.sample() if loaded else [sample(app.process.pid)] for name, app in apps.items()}
     before = snapshot()
     t = clock()
-    time.sleep(seconds)
+    milestones = (1, 3, 10, 30, 60, 120, 300) if label == 'idle' else ()
+    times = [(t + sec, None) for sec in milestones]
+    if receiver and loaded:
+        times.extend((app.visible_start[0] + seconds, name) for name,app in apps.items())
+    for target, owner in sorted(times, key=lambda item:item[0]):
+        time.sleep(max(0.,target-clock()))
+        if owner is None:
+            snap = snapshot()
+            for name in apps:
+                report(name + '.quiescent.' + str(int(target-t)), usage(before[name],snap[name]))
+        else:
+            app = apps[owner]
+            at, initial = app.visible_start
+            row = app.sample()
+            elapsed = clock() - at
+            report(owner + '.post_seconds',elapsed)
+            assert abs(elapsed-seconds) < 0.5, 'idle timing drift'
+            report(owner + '.post',usage(initial,row))
+    time.sleep(max(0., t+seconds-clock()))
     after = snapshot()
     report(label + '.seconds', clock() - t)
     report(label + '.floor', delta(floor, sample(control.pid)))
@@ -334,7 +357,7 @@ def experiment():
         for name in rotate(index):
             app = apps[name]
             before = app.sample()
-            row = app.take(key)
+            row = app.take(key, start_idle=(index == len(plan)-1))
             after = app.sample()
             if receiver:
                 report(name + '.visible.' + key + '.' + str(index), row)
