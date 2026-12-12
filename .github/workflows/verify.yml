@@ -46,3 +46,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: scripts/measure/run.sh
+  thread-sweep:
+    if: contains(github.event.head_commit.message, '[threads]')
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/measure/threads.sh
