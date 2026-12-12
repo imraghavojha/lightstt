@@ -6,7 +6,7 @@ import Foundation
 @MainActor
 public final class RecordingLifecycle {
     public enum Deadline: Equatable {
-        case opening, draining, stalled, disconnected, transcribing
+        case opening, draining, stalled, disconnected, transcribing, delivering
         case confirmation, copied, error
 
         var seconds: TimeInterval {
@@ -14,6 +14,7 @@ public final class RecordingLifecycle {
             case .opening: return 30
             case .draining, .stalled, .disconnected: return 3
             case .transcribing: return 330
+            case .delivering: return 8
             case .copied: return 1
             case .confirmation: return 0.15
             case .error: return 4
@@ -30,6 +31,9 @@ public final class RecordingLifecycle {
     public private(set) var deadline: Deadline?
 
     public var generation: Int { session.generation }
+    /// Preserve ownership while handling the timeout. The scheduler has
+    /// already removed its ticket by the time the controller cleans up.
+    public var delivering: Bool { session.stage == .processing && session.claimed }
     public var stage: RecordingSession.Stage { session.stage }
     public var phase: RecordingPhase { session.phase }
     public var snapshot: RecordingSnapshot { session.snapshot }
@@ -101,12 +105,17 @@ public final class RecordingLifecycle {
     }
 
     public func claimDelivery(for id: Int) -> Bool {
-        deadline == .transcribing && session.claimDelivery(for: id)
+        guard deadline == .transcribing, session.claimDelivery(for: id) else { return false }
+        replace(.delivering)
+        return true
     }
 
     @discardableResult
     public func delivered(_ id: Int, copied: Bool) -> Bool {
-        guard deadline == .transcribing, session.advance(.done, for: id) else { return false }
+        // A transcription-only fixture completes without requesting insertion.
+        guard deadline == .delivering || deadline == .transcribing,
+            session.advance(.done, for: id)
+        else { return false }
         replace(copied ? .copied : .confirmation)
         changed(phase)
         return true

@@ -58,5 +58,23 @@ func checkDeadlines() {
     precondition(!take.opened(restart))
     clock.advance(500, includeCancelled: true)
     precondition(delivered.count == 3 && phases.last == .idle)
-    print("PASS deadline replacement, load budget, completion reuse and stale callbacks")
+    let held = take.begin()!
+    precondition(take.opened(held) && take.drain(held) && take.transcribe(held))
+    precondition(!take.delivering)
+    // A last-second model reply gets a separate, short delivery budget.
+    clock.advance(329, includeCancelled: true)
+    precondition(take.claimDelivery(for: held) && take.delivering)
+    precondition(!take.modelStage(.loading, for: held))
+    clock.advance(7, includeCancelled: true)
+    precondition(delivered.count == 3)
+    clock.advance(1)
+    precondition(
+        delivered.last == .delivering && delivered.count == 4,
+        "unbounded insertion")
+    precondition(take.delivering && !take.delivered(held, copied: false))
+    take.invalidate(failed: true)
+    precondition(!take.delivering)
+    print(
+        "PASS deadline replacement, load and delivery budgets, completion reuse and stale callbacks"
+    )
 }

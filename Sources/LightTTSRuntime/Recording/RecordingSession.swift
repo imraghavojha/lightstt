@@ -8,7 +8,7 @@ public struct RecordingSession {
     }
     public private(set) var stage = Stage.idle
     public private(set) var generation = 0
-    private var claimed = false
+    private(set) var claimed = false
 
     public init() {}
 
