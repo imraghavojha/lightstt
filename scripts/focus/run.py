@@ -6,7 +6,7 @@ assert os.environ["RUNNER_ENVIRONMENT"] == "github-hosted"
 sink = Receiver()
 sources = {}
 try:
-    for item in ["control", "batch", "combined"]:
+    for item in ["paired", "combined", "guard", "control"]:
         source = object.__new__(Receiver)
         source.process = subprocess.Popen(
             ["./" + item, str(sink.pid)],
@@ -19,13 +19,13 @@ try:
         assert source.pid == source.process.pid
         sources[item] = source
     labels = list(sources)
-    for i in range(60):
+    for i in range(72):
         text = (
             ["Short phrase.", "A test\n👋 é.\n" * 3, "last character " + ("x" * 580) + "🧑‍💻"][i % 3]
             + str(i)
         ).encode()
-        order = labels[(i // 3) % 3 :] + labels[: (i // 3) % 3]
-        if (i // 9) % 2:
+        order = labels[(i // 3) % 4 :] + labels[: (i // 3) % 4]
+        if (i // 12) % 2:
             order = order[::-1]
         for label in order:
             source = sources[label]

@@ -20,44 +20,10 @@ final class FocusTarget: @unchecked Sendable {
         guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
         return value
     }
-    // Each pair describes the same point in time. Some applications only
-    // support singular lookups, so preserve their original fallback path.
-    private static func pair(_ element: AXUIElement, _ a: String, _ b: String) -> (CFTypeRef?, CFTypeRef?) {
-        var result: CFArray?
-        guard AXUIElementCopyMultipleAttributeValues(
-            element, [a,b] as CFArray, AXCopyMultipleAttributeOptions(rawValue:0), &result) == .success,
-            let fields = result as? [Any], fields.count == 2
-        else { return (attribute(element,a),attribute(element,b)) }
-        func field(_ index: Int, _ key: String) -> CFTypeRef? {
-            let value = fields[index] as CFTypeRef
-            if CFGetTypeID(value) == AXValueGetTypeID() {
-                let failure = value as! AXValue
-                var error = AXError.success
-                if AXValueGetType(failure) == .axError, AXValueGetValue(failure, .axError, &error),
-                    error == .noValue || error == .attributeUnsupported { return nil }
-                return attribute(element,key)
-            }
-            if value is NSNull { return attribute(element,key) }
-            return value
-        }
-        return (field(0,a),field(1,b))
+    private static func focused(_ app: AXUIElement) -> AXUIElement? {
+        guard let value = attribute(app, kAXFocusedUIElementAttribute), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return (value as! AXUIElement)
     }
-
-    private static func focus(_ app: AXUIElement) -> (AXUIElement?, AXUIElement?) {
-        func target(_ value: CFTypeRef?) -> AXUIElement? {
-            guard let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
-            return (value as! AXUIElement)
-        }
-        let (element, window) = pair(app, kAXFocusedUIElementAttribute, kAXFocusedWindowAttribute)
-        return (target(element), target(window))
-    }
-
-    private static func roles(_ element: AXUIElement?) -> (String?, String?) {
-        guard let element else { return (nil,nil) }
-        let (role, subrole) = pair(element,kAXRoleAttribute,kAXSubroleAttribute)
-        return (role as? String, subrole as? String)
-    }
-
     private static func isOpaque(_ app: NSRunningApplication?) -> Bool {
         let id = app?.bundleIdentifier?.lowercased() ?? ""
         let browsers = ["chrome", "chromium", "safari", "firefox", "edge", "brave", "arc", "opera", "vivaldi"]
@@ -87,24 +53,31 @@ final class FocusTarget: @unchecked Sendable {
                 cacheLock.unlock()
             }
         }
-        let (element, window) = focus(app)
+        let element = focused(app)
         if let element { AXUIElementSetMessagingTimeout(element, 0.25) }
-        let (role, subrole) = roles(element)
+        let role = element.flatMap { attribute($0, kAXRoleAttribute) as? String }
+        let subrole = element.flatMap { attribute($0, kAXSubroleAttribute) as? String }
         let disposition = focusDisposition(
             role: role, subrole: subrole,
             secureInput: secure, isOwnApp: pid == ProcessInfo.processInfo.processIdentifier || running?.bundleIdentifier == Bundle.main.bundleIdentifier,
             isFinder: running?.bundleIdentifier == "com.apple.finder", isOpaqueApp: opaque)
+        let window = focusedWindow(app)
         return (FocusTarget(pid: pid, disposition: disposition, element: element, window: window, shiftHeld: shiftHeld, receipt: receipt), secure)
+    }
+    private static func focusedWindow(_ app: AXUIElement) -> AXUIElement? {
+        guard let value = attribute(app, kAXFocusedWindowAttribute), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return (value as! AXUIElement)
     }
     private func requireSafeFocus(timeout: Float = 0.5) throws {
         guard frontmostPID() == pid else { throw FocusError.changed }
         guard !IsSecureEventInputEnabled() else { throw FocusError.secure }
         let app = AXUIElementCreateApplication(pid); AXUIElementSetMessagingTimeout(app, timeout)
-        let (currentElement, currentWindow) = Self.focus(app)
-        guard focusMatches(capturedElement: element, currentElement: currentElement, capturedWindow: window, currentWindow: currentWindow, equal: { CFEqual($0, $1) }) else { throw FocusError.changed }
+        let currentElement = Self.focused(app)
+        guard focusMatches(capturedElement: element, currentElement: currentElement, capturedWindow: window, currentWindow: Self.focusedWindow(app), equal: { CFEqual($0, $1) }) else { throw FocusError.changed }
         if let element = currentElement {
             AXUIElementSetMessagingTimeout(element, min(timeout, 0.25))
-            let (role, subrole) = Self.roles(element)
+            let role = Self.attribute(element, kAXRoleAttribute) as? String
+            let subrole = Self.attribute(element, kAXSubroleAttribute) as? String
             if role == "AXSecureTextField" || subrole == "AXSecureTextField" { throw FocusError.secure }
         }
     }
@@ -132,13 +105,17 @@ final class FocusTarget: @unchecked Sendable {
         func held() -> Bool {
             !CGEventSource.flagsState(.combinedSessionState).intersection(modifiers).isEmpty
         }
-        if held() { try requireSafeFocus() }
-        let deadline = ProcessInfo.processInfo.systemUptime + 2.0
-        try waitForPasteModifiers(
-            modifiersHeld: held,
-            isCurrent: isCurrent, timedOut: { ProcessInfo.processInfo.systemUptime >= deadline },
-            pause: { Thread.sleep(forTimeInterval: 0.01) })
         try requireSafeFocus()
+        if held() {
+            // Recheck the destination after any wait. With clear modifiers
+            // the first check is already the one before clipboard capture.
+            let deadline = ProcessInfo.processInfo.systemUptime + 2.0
+            try waitForPasteModifiers(
+                modifiersHeld: held,
+                isCurrent: isCurrent, timedOut: { ProcessInfo.processInfo.systemUptime >= deadline },
+                pause: { Thread.sleep(forTimeInterval: 0.01) })
+            try requireSafeFocus()
+        }
         let board = NSPasteboard.general
         guard isCurrent() else { throw FocusError.cancelled }
         let snapshot = try ClipboardSession.capture(board, restore: restoreClipboard)
@@ -154,7 +131,12 @@ final class FocusTarget: @unchecked Sendable {
             guard !held() else { throw FocusError.modifiersHeld }
             try ClipboardSession.shared.publish(text, allowClipboardHistory: allowClipboardHistory,
                                                 capture: snapshot, receipt: receipt)
+            // Clipboard publication can call out to another process.
+            guard frontmostPID() == pid, !IsSecureEventInputEnabled(), !held() else {
+                throw FocusError.superseded
+            }
             keyDown.post(tap: .cgAnnotatedSessionEventTap)
+            keyUp.post(tap: .cgAnnotatedSessionEventTap)
             Diagnostics.shared.record(.pastePosted)
             let observation = before.map { _ in
                 PasteObservation { matched in
@@ -164,8 +146,6 @@ final class FocusTarget: @unchecked Sendable {
             receipt?.submit(observing: observation)
             return observation
         }
-        Thread.sleep(forTimeInterval: 0.01)
-        keyUp.post(tap: .cgAnnotatedSessionEventTap)
         guard let before, let observation, element != nil else {
             Diagnostics.shared.record(.pasteUnconfirmed)
             return
