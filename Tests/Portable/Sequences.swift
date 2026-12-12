@@ -162,6 +162,9 @@ struct Sequences {
         await Replay.verify([.pressMouse, .escape, .pressMouse], seed: 0)
         try await DiagnosticReplay.check()
         await checkInputScenarios()
+        // Exercise every transport contract even when replaying one seed.
+        // Check ownership and command readback before crossing IPC boundaries.
+        for scenario in 0...4 { try checkMedia(scenario) }
         try checkMediaScenarios()
         checkPermissionScenarios()
         let board = Simulation()

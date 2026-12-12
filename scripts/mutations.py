@@ -14,6 +14,7 @@ for file, before, after, invariant in [
     ('Diagnostics.swift', 'if signals == 3 {', 'if false {', 'signal storm evicted recent history'),
     ('PasteReadback.swift', 'return content.utf16.elementsEqual(text.utf16)', 'return true', 'false paste confirmation'),
     ('VolumeOwnership.swift', '!changed.contains(channel) && ', '', 'overwrote user volume'),
+    ('RemotePlayback.swift', 'generation == token, state == .checking', 'generation == token', 'overrode a player change during lookup'),
     ('RemotePlayback.swift', 'hash.combine(opaque)', 'hash.combine(0)', 'remote item replacement ignored'),
     ('RemotePlayback.swift', 'sent && observed(players, playing: true)', 'sent', 'resume reported without readback'),
     ('InputSession.swift', 'case 2 where attached:', 'case 2 where !attached:', 'headset profile rejected too early'),
@@ -23,6 +24,8 @@ for file, before, after, invariant in [
     ('RecordingSession.swift', ', !claimed else', ' else', 'duplicate claim'),
     ('RecordingTriggerRouter.swift', 'recording.snapshot.sessionID == session', 'true', 'release stopped another take'),
     ('MediaPauseSession.swift', 'state == "paused", players.ownershipValid(player)', 'state == "paused"', 'unintended or missing resume'),
+    ('MediaPauseSession.swift', 'guard fresh == "playing" else', 'guard fresh != "dummy" else', 'claimed a manual pause'),
+    ('MediaPauseSession.swift', 'guard confirmed == "paused" else', 'guard confirmed != "dummy" else', 'played after a manual change'),
     ('MediaPauseSession.swift', 'observe("paused", for: player)', 'true', 'unobserved pause'),
 ]:
     source = next(f for f in files if f.name == file)

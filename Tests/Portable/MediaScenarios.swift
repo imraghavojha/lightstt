@@ -60,7 +60,58 @@ private final class MixerFixture: OutputVolumeControlling {
     }
 }
 
+private final class ManualTransport: PlayerControlling {
+    var playback = "playing"
+    var commands = [String]()
+    var onItemLookup: (() -> Void)?
+    var onVerification: (() -> Void)?
+    func runningPlayers() -> [String] { ["direct"] }
+    func authorized(_ player: String) -> Bool { true }
+    func state(_ player: String) -> String? { playback }
+    func preparePause(_ player: String) { onItemLookup?() }
+    func ownershipValid(_ player: String) -> Bool {
+        onVerification?()
+        return true
+    }
+    func pause(_ player: String) -> Bool {
+        commands.append("pause")
+        playback = "paused"
+        return true
+    }
+    func resume(_ player: String) -> Bool {
+        commands.append("play")
+        playback = "playing"
+        return true
+    }
+}
+
+private func checkManualChanges() throws {
+    for beforePause in [true, false] {
+        for userChoice in beforePause ? ["paused", "stopped"] : ["stopped", "playing"] {
+            let gate = MediaGate()
+            let transport = ManualTransport()
+            let session = MediaPauseSession(
+                controller: PlayerMediaController(players: transport, gate: gate))
+            let change = { [unowned transport] in transport.playback = userChoice }
+            if beforePause {
+                transport.onItemLookup = change
+            } else {
+                transport.onVerification = change
+            }
+            gate.setOperation(gate.start())
+            try session.begin()
+            gate.setOperation(gate.stop())
+            session.end()
+            precondition(
+                transport.playback == userChoice
+                    && transport.commands == (beforePause ? [] : ["pause"]),
+                beforePause ? "claimed a manual pause" : "played after a manual change")
+        }
+    }
+}
+
 func checkMediaScenarios() throws {
+    try checkManualChanges()
     for value: Any in ["", "0", NSNumber(value: 0), NSNull(), ["ignored"]] {
         let metadata: NSDictionary = [
             "kMRMediaRemoteNowPlayingInfoUniqueIdentifier": value, "title": "test",
@@ -78,6 +129,31 @@ func checkMediaScenarios() throws {
         metadata: ["kMRMediaRemoteNowPlayingInfoContentItemIdentifier": "b"])
     precondition(
         a != b && a != .unavailable && b != .unavailable, "remote item replacement ignored")
+    // The last system query can return a stale snapshot while its
+    // subscription already reports that the user has taken control.
+    for switchPlayer in [true, false] {
+        let gate = MediaGate()
+        let player = PlaybackFixture()
+        player.onProbe = {
+            if player.observer != nil {
+                if switchPlayer {
+                    player.observer?.playerChanged()
+                } else {
+                    player.observer?.playbackChanged(false)
+                }
+                player.onProbe = nil
+            }
+        }
+        let session = MediaPauseSession(
+            controller: RemotePlayback(
+                client: player, gate: gate, update: {}, report: { _ in }))
+        gate.setOperation(gate.start())
+        var failed = false
+        do { try session.begin() } catch is PlayerPauseError { failed = true }
+        gate.setOperation(gate.stop())
+        session.end()
+        precondition(failed && player.commands.isEmpty, "overrode a player change during lookup")
+    }
     for scenario in 0...16 {
         let gate = MediaGate()
         let player = PlaybackFixture()

@@ -4,14 +4,24 @@ import Foundation
 /// confirmation is idempotent and cannot resurrect a revoked claim.
 final class MediaIntentTracker: @unchecked Sendable {
     private let lock = NSLock()
-    private enum State { case idle, waiting, paused, committing }
+    private enum State { case idle, checking, waiting, paused, committing }
     private var state = State.idle
     private var generation: UInt64 = 0
 
-    func begin() {
-        lock.withLock {
+    /// Subscribe before the last identity check. A callback can arrive
+    /// before a stale snapshot is returned. Never rearm after such a change.
+    @discardableResult
+    func begin(ifCurrent verify: () -> Bool = { true }) -> Bool {
+        let token = lock.withLock {
             generation &+= 1
-            state = .waiting
+            state = .checking
+            return generation
+        }
+        let same = verify()
+        return lock.withLock {
+            guard generation == token, state == .checking else { return false }
+            state = same ? .waiting : .idle
+            return same
         }
     }
 
@@ -129,10 +139,9 @@ final class RemotePlayback: MediaControlling {
             return []
         case .unavailable: throw PlayerPauseError(paused: [])
         case .player(let identity, true):
-            guard !identity.isEmpty, gate.operationIsActive(), client.subscribe(intent),
-                client.snapshot() == first
+            guard !identity.isEmpty, gate.operationIsActive(),
+                intent.begin(ifCurrent: { client.subscribe(intent) && client.snapshot() == first })
             else { throw PlayerPauseError(paused: []) }
-            intent.begin()
             guard gate.ifActive({ client.send(play: false) }), observed(identity, playing: false)
             else {
                 intent.cancel()
