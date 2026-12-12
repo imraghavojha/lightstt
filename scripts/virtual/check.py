@@ -5,6 +5,7 @@ from pathlib import Path
 
 assert os.environ["RUNNER_ENVIRONMENT"] == "github-hosted"
 assert subprocess.check_output(["sysctl", "-n", "hw.model"]).startswith(b"VirtualMac")
+rate = os.getenv("RATE") == "1"
 profile = os.getenv("PROFILE") == "1"
 if len(sys.argv) == 2:
     app = Path(sys.argv[1]) / "Sources/LightTTS"
@@ -89,6 +90,44 @@ if len(sys.argv) == 2:
     patch(hal, tag, "    private(set) var testFrames = 0\n" + tag)
     tag = "            clock.observe("
     patch(hal, tag, "            testFrames += Int(frames)\n" + tag)
+    if rate:
+        assert profile
+        with (app / "Profile.swift").open("a") as target:
+            target.write("\n" + Path("Tests/VirtualInput/Rate.swift").read_text())
+        patch(
+            "Profile.swift",
+            "        InputSelection.current = key\n        func inventory",
+            """        InputSelection.current = key
+        if env["RATE"] == "1" { await rateTest(app); return }
+        func inventory""",
+        )
+        # Reproduce an in-flight property change: delivery to RouteMonitor
+        # has not yet happened when the user's Stop seals a take.
+        patch(
+            "Platform/macOS/Capture/RouteMonitor.swift",
+            "listener = { _, _ in changed() }",
+            "listener = { _, _ in }",
+        )
+        patch(
+            "Platform/macOS/Capture/NativeCaptureBridge.swift",
+            "NativeCaptureDriver(preferDirect: true)",
+            'NativeCaptureDriver(preferDirect: ProcessInfo.processInfo.environment["RATE_MODE"] == "direct")',
+        )
+        patch(
+            hal,
+            "    var healthy: Bool {",
+            """    var isDirectTest: Bool {
+        if case .device = source { return true }
+        return false
+    }
+    var healthy: Bool {""",
+        )
+        patch(
+            "Exercise.swift",
+            "let device = source.device",
+            """let device = source.device
+        precondition(source.isDirectTest == (ProcessInfo.processInfo.environment["RATE_MODE"] == "direct"))""",
+        )
     if os.getenv("DUAL") == "1":
         patch(
             hal,
@@ -190,6 +229,13 @@ if os.getenv("DUAL") == "1":
     drained = [line for line in rows if line == b"LAB signals.empty [1]"]
     assert len(drained) == len(refused)
     rows = [line for line in rows if line not in refused and line not in drained]
+if rate:
+    index = 1 if os.environ["RATE_MODE"] == "direct" else 0
+    assert result.returncode == 0 and rows[-1] == f"LAB signals.rate [{index}, 4, 0]".encode(), (
+        result.returncode
+    )
+    assert len([line for line in rows if line.startswith(b"LAB signals.ratecut ")]) == 4
+    sys.exit(0)
 if profile:
     assert result.returncode == 0 and rows[-1] == b"LAB signals.profile [6, 0]", result.returncode
     assert len([line for line in rows if line.startswith(b"LAB signals.recovered ")]) == 4
