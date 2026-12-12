@@ -11,6 +11,10 @@ enum SealProbe {
     private static var match = false
     private static var levels = 0
     private static var first: UInt64 = 0
+    private static var gap = 0
+    static func clock(_ advanced: Bool, _ reversed: Bool) {
+        lock.withLock { gap = (advanced ? 1 : 0) | (reversed ? 2 : 0) }
+    }
     static func readback(_ unit: AudioUnit?, _ uid: String) {
         var device = AudioDeviceID(0)
         var bytes: UInt32 = 4
@@ -39,10 +43,11 @@ enum SealProbe {
             AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         else { exit(3) }
         report(0, [1])
-        while let line = readLine(), let i = Int(line) {
+        while let line = await nextLine(), let i = Int(line) {
             precondition((0...5).contains(i))
             let uid = "org.lighttts.ci.signal." + String(i)
             lock.withLock {
+                gap = 0
                 match = false
                 levels = 0
                 first = 0
@@ -62,7 +67,8 @@ enum SealProbe {
                 #endif
             } catch { exit(17) }
             report(2, [now(), lock.withLock { match ? 1 : 0 }])
-            precondition(awaitingStop() == "S")
+            let command = await nextLine()
+            precondition(command == "S")
             let stop = now()
             #if LEGACY
                 let audio = capture.stop()
@@ -74,7 +80,7 @@ enum SealProbe {
                 precondition(!capture.interrupted)
             #endif
             let result = now()
-            let observed = lock.withLock { [UInt64(levels), first] }
+            let observed = lock.withLock { [UInt64(levels), first, UInt64(gap)] }
             let signature =
                 i < 5
                 ? audio.withUnsafeBufferPointer {
@@ -88,5 +94,7 @@ enum SealProbe {
         }
         exit(0)
     }
-    static func awaitingStop() -> String? { readLine() }
+    static func nextLine() async -> String? {
+        await Task.detached(priority: .userInitiated) { readLine() }.value
+    }
 }
