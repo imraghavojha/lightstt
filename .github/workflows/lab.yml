@@ -377,3 +377,15 @@ jobs:
           persist-credentials: false
       - run: scripts/virtual/fixture.sh rate
       - run: PROFILE=1 RATE=1 scripts/virtual/run.sh
+  model-rotations:
+    if: contains(github.event.head_commit.message, '[rotations]')
+    runs-on: macos-26
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/ci-model.sh && python3 scripts/lab/model.py
+      - run: LAB_ROTATIONS=1 scripts/lab/exercise.sh
+      - if: always()
+        run: scripts/ci-model.sh && python3 scripts/lab/model.py
