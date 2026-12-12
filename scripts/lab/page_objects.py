@@ -27,7 +27,12 @@ def category(source):
 
 
 import subprocess, re
-from resources import report
+import json
+
+
+def report(label, row):
+    print("CENSUS", label, json.dumps(row, separators=(",", ":")), flush=True)
+
 
 words = """CFString CFDictionary CFArray CFData CFNumber NSCFString NSCFArray NSCFDictionary
 NSConcreteValue NSString NSArray NSData NSMutableString NSDictionary __NSMallocBlock__ NSKeyValueObservation
@@ -78,13 +83,22 @@ def scan(pid, info):
     for key, (n, b, word) in groups.items():
         a, c, _ = previous.get(key, [0, 0, word])
         diff.append([key, n - a, b - c, word])
+    assert p.returncode == 0 and len(groups) > 90
+    for key, (n, b, word) in previous.items():
+        if key not in groups:
+            diff.append([key, -n, -b, word])
+    report(
+        "pages.total",
+        [*info, sum(n for n, b, w in groups.values()), sum(b for n, b, w in groups.values())],
+    )
+    report("pages.sizes", [*info, sorted(diff, key=lambda x: -abs(x[2]))[:18]])
     report(
         "pages.heap",
-        [*info, p.returncode, len(data), len(groups), sorted(diff, key=lambda x: -x[1])[:10]],
+        [*info, p.returncode, len(data), len(groups), sorted(diff, key=lambda x: -x[1])[:24]],
     )
     previous.clear()
     previous.update(groups)
-    if info[0] in (13, 14, 0):
+    if info[0] in (13, 14, 0) or info[1] in (100, 700, 1100, 1500):
         result = subprocess.run(["/usr/bin/leaks", str(pid)], capture_output=True, timeout=20)
         found = re.findall(rb"(\d+) leaks? for (\d+) total leaked bytes", result.stdout)
         out = result.stdout.decode(errors="ignore")
