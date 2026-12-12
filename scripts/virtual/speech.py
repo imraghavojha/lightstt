@@ -16,6 +16,9 @@ history = Path("history/history.json")
 control = Path("signal.pcm").read_bytes()
 assert len(control) % 4 == 0
 children = set()
+blocks = 72 if os.getenv("LIGHTTTS_SOAK") == "yes" else 1
+limit = 500
+progress = 0
 
 
 def stages(offset):
@@ -49,24 +52,33 @@ def owned():
 
 
 def exercise(receiver):
+    global progress
     saved = []
     expected = 0
+    observed = []
+    listed = []
+    timings = []
+    started = time.monotonic()
     for round, kind in enumerate(
-        ["toggle", "hold", "cancel", "hold", "toggle", "cancel", "toggle", "hold", "toggle", "hold"], 1
+        ["toggle", "hold", "cancel", "hold", "toggle", "cancel", "toggle", "hold", "toggle", "hold"]
+        * blocks,
+        1,
     ):
+        progress = trace.stat().st_size
         assert receiver.expect("ready", b"P") == round
         before = sample(client.pid)
-        offset = trace.stat().st_size
+        offset = progress
         t0 = receiver.expect("event", b"H" if kind == "hold" else b"T")
         wait(lambda: "capture-started" in stages(offset), "capture")
         time.sleep(0.63 if kind == "cancel" else len(control) / 64000 + 0.92)
         (worker,) = owned()
         children.add(worker)
+        assert len(children) == 1, "worker replaced or duplicated"
         t1 = receiver.expect("event", {"hold": b"U", "toggle": b"T", "cancel": b"X"}[kind])
         if kind == "cancel":
             time.sleep(1.4)
             assert receiver.expect("restored", b"D") == round
-            assert len(entries()) == expected and not Path(f"receipt-{round}.bin").exists()
+            assert entries() == listed and not Path(f"receipt-{round}.bin").exists()
             checks = stages(offset)
             assert "helper-inference-start" not in checks and "paste-start" not in checks
             report("mic.cancel", [round, expected])
@@ -74,10 +86,19 @@ def exercise(receiver):
         seen = receiver.expect("visible")
         assert receiver.expect("restored", b"C") == round
         expected += 1
-        wait(lambda: len(entries()) >= expected, "archive")
+
+        def updated():
+            items = entries()
+            return bool(items) and (not listed or items[0]["id"] != listed[0]["id"])
+
+        wait(updated, "archive")
         items = entries()
-        assert len(items) == expected == len({item["id"] for item in items})
+        assert len(items) == min(expected, limit) == len({item["id"] for item in items})
         entry = items[0]
+        assert items[1:] == listed[: limit - 1], "other history rows changed"
+        assert entry["id"] not in observed, "reused history identifier"
+        observed.append(entry["id"])
+        listed = items
         text = Path(f"receipt-{round}.bin").read_bytes()
         assert text and text == entry["text"].encode() and entry["waveform"], "history mismatch"
         assert entry["inputName"] == "Fixture speech"
@@ -110,6 +131,16 @@ def exercise(receiver):
         stop = stamps["stop-enter"]
         begin = stamps["capture-started"]
         assert t0 < begin < t1 <= stop < start < end < seen
+        timing = [
+            timed(t0, begin),
+            timed(t1, seen),
+            timed(stop, seen),
+            timed(start, end),
+            timed(stop, seen) - timed(start, end),
+            timed(stamps["capture-stop-start"], stamps["capture-stop-end"]),
+        ]
+        assert min(timing) >= 0
+        timings.append(timing)
         report(
             "mic.take",
             [
@@ -122,10 +153,33 @@ def exercise(receiver):
                 rounded(sample(worker)),
             ],
         )
-    assert len(entries()) == expected == 8
-    assert receiver.expect("quit", b"Q") == 10
+        if round % 10 == 0:
+            # Measure simultaneous process counters, including all archives
+            # and clipboard restoration. Do not charge the comparison worker.
+            assert owned() == {worker}
+            assert entries() == listed
+            index = len(history.read_bytes())
+            recordings = {x.name for x in (history.parent / "Recordings").glob("*.wav")}
+            assert recordings == {x["audioFile"] for x in listed}, "unpaired archived audio"
+            report(
+                "mic.interval",
+                [
+                    round,
+                    len(listed),
+                    index,
+                    int((time.monotonic() - started) * 1000),
+                    rounded(sample(client.pid)),
+                    rounded(sample(worker)),
+                    timings,
+                ],
+            )
+            timings = []
+    assert expected == len(observed) == 8 * blocks
+    assert len(entries()) == min(expected, limit)
+    assert receiver.expect("quit", b"Q") == 10 * blocks
     assert receiver.process.wait(timeout=10) == 0
     assert client.wait(timeout=15) == 0
+    assert entries() == listed
     for pid in children:
         try:
             os.kill(pid, 0)
@@ -199,7 +253,7 @@ with trace.open("xb") as private:
         accepted = exercise(receiver)
     except Exception:
         # Only known trace vocabulary and event counts. Never forward OS or application output.
-        trace_events = stages(0)
+        trace_events = stages(progress)
         report(
             "mic.stages",
             [
@@ -226,4 +280,4 @@ with trace.open("xb") as private:
                 child.kill()
                 child.wait(timeout=10)
 compare(accepted)
-report("mic.totals", [10, len(accepted), 2, len(children), 0])
+report("mic.totals", [10 * blocks, len(accepted), 2 * blocks, len(children), 0])
