@@ -7,7 +7,7 @@ import sys
 from resources import report, sample, summary, rounded
 
 records = defaultdict(list)
-order = ['retained', 'lazy', 'release', 'both']
+order = ['retained', 'text', 'empty']
 for i in range(3):
     for policy in [order, order[::-1], order[1:] + order[:1]][i]:
         settings = dict(os.environ, LIGHTTTS_TEST_AUDIO=str(Path('long.wav').resolve()),
@@ -39,7 +39,7 @@ for i in range(3):
                 report(policy+'.'+name+'.'+str(i), rounded(records[policy+'.'+name][-1]))
             assert app.wait(timeout=5) == 0, 'UI flow crashed after ' + str((observed[-1:], step, app.returncode))
             assert len(times) == 13 and observed == ['ready', 'active', 'after-cancel', 'after-repeats',
-                'menu', 'settings-0', 'closed-0', 'settings-1', 'closed-1', 'settings-2', 'closed-2', 'end']
+                'menu', 'menu-trim', 'settings-0', 'closed-0', 'settings-1', 'closed-1', 'settings-2', 'closed-2', 'end', 'settings-trim']
             records[policy + '.first_ms'].append(times[:1])
             records[policy + '.repeat_ms'].extend([[t] for t in times[1:]])
 

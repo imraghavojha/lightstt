@@ -66,6 +66,10 @@ extension MenuBarController {
             name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
         precondition(!app.recordingPanelVisible)
         stage("menu")
+        await settle(80)
+        _ = malloc_zone_pressure_relief(nil, 0)
+        await settle(250)
+        stage("menu-trim")
         for n in 0..<3 {
             await settle(100)
             click("Settings…")
@@ -83,6 +87,10 @@ extension MenuBarController {
         await settle(500)
         precondition(app.state == "idle")
         stage("end")
+        await settle(80)
+        _ = malloc_zone_pressure_relief(nil, 0)
+        await settle(250)
+        stage("settings-trim")
         await settle(200)
         RunLoop.main.perform { MainActor.assumeIsolated { NSApp.terminate(nil) } }
     }

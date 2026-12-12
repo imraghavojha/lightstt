@@ -14,31 +14,13 @@ def patch(relative, old, new):
 
 
 menu = 'Views/MenuBar/MenuBarController.swift'
-patch(menu, 'private let inputs = InputCatalogue.shared', '''
-    private let preparedInputs: InputCatalogue?
-    private var inputs: InputCatalogue { preparedInputs ?? .shared }
-''')
-patch(menu, 'self.app = app', '''
-        let delayed = ["lazy", "both"].contains(ProcessInfo.processInfo.environment["STUDY"]!)
-        preparedInputs = delayed ? nil : .shared
-        self.app = app''')
-patch(menu, 'func windowWillClose(_ notification: Notification) { settingsHost?.rootView = AnyView(EmptyView()) }',
-      '''func windowWillClose(_ notification: Notification) {
-            settingsHost?.rootView = AnyView(EmptyView())
-            if ["release", "both"].contains(ProcessInfo.processInfo.environment["STUDY"]!) {
-                window?.contentView = nil
-                window = nil
-                settingsHost = nil
-            }
-        }''')
-patch('Views/Popup/PopupPresenter.swift', 'panel?.orderOut(nil)', '''panel?.orderOut(nil)
-            if ["release", "both"].contains(ProcessInfo.processInfo.environment["STUDY"]!) {
-                NSWorkspace.shared.notificationCenter.removeObserver(self)
-                NotificationCenter.default.removeObserver(self)
-                panel?.contentView = nil
-                panel = nil
-                hud = nil
-            }''')
+patch(menu, 'AnyView(SettingsView(controller: app).ignoresSafeArea())', '''
+        {
+            let study = ProcessInfo.processInfo.environment["STUDY"]!
+            if study == "empty" { return AnyView(EmptyView()) }
+            if study == "text" { return AnyView(Text("Settings").frame(width: 750, height: 508)) }
+            return AnyView(SettingsView(controller: app).ignoresSafeArea())
+        }()''')
 patch('LightTTSApp.swift', 'delegate?.catalogDidLoad()', '''delegate?.catalogDidLoad()
             Task { @MainActor in await menu.exercise() }''')
 with (root / menu).open('a') as stream:
