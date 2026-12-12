@@ -22,7 +22,12 @@ extension AppController {
 extension MenuBarController {
     func pickerItems() -> NSMenu {
         menuNeedsUpdate(menu)
-        return menu.items.first{ $0.title=="Microphone" }!.submenu!
+        let options = menu.items.filter { $0.title.components(separatedBy:"\\t").first == "Microphone" }
+        guard options.count == 1, let result = options[0].submenu else {
+            PickerExercise.emit(9, 999, options.count)
+            exit(4)
+        }
+        return result
     }
 }
 ''')

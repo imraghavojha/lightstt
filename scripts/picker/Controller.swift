@@ -46,6 +46,7 @@ enum PickerExercise {
             choices[0].id.isEmpty && choices[1].id == InputDevice.systemDefault?.id
                 && !choices[2].id.isEmpty)
         check(InputSelection.current == "")
+        emit(0,1)
         menu.openSettingsWindow()
         await wait { NSApp.keyWindow?.isVisible == true && NSApp.isActive }
         func assertCheck(_ index: Int) {
@@ -57,6 +58,7 @@ enum PickerExercise {
                 checked.count == 1 && checked[0].representedObject as? String == choices[index].id)
             check(InputSelection.current == choices[index].id)
         }
+        emit(0,2)
         var previous = 0
         for selection in [1, 2, 0, 2, 1, 0, 1, 0, 2, 0, 2, 1] {
             assertCheck(previous)
