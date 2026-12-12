@@ -33,6 +33,12 @@ def install(root):
             && uid == "org.lighttts.ci.signal.4" && InputDevice.systemDefault?.id != uid)
         guard attached else { return false }""",
         )
+        tag = "    func start(factor: Float?) -> Bool {"
+        patch(
+            "Platform/macOS/Audio/SystemVolume.swift",
+            tag,
+            "    var fixtureChannels: UInt32? { device.channelCount() }\n" + tag,
+        )
         with (app / "AppController.swift").open("a") as f:
             f.write("""\nextension AppController {
                 func testRestoration() async { await audioDucking.waitForRestoration() }

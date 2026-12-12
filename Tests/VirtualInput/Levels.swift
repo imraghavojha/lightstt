@@ -48,13 +48,21 @@ enum Levels {
         guard let id = AudioSettings.device(for: uid, scope: scope) else { exit(3) }
         require(InputDevice.uid(of: id) == uid && InputDevice.systemDefault?.id != uid)
         let original = read(id)
+        let live = RouteIdentity(selection: uid, device: id, uid: uid)!
+        let stale = RouteIdentity(selection: "removed", device: id, uid: "removed")!
+        let moved = RouteIdentity(selection: "", device: id, uid: uid)!
+        require(SystemVolume(input: stale, queue: .main) == nil)
+        require(SystemVolume(input: moved, queue: .main) == nil)
+        require(SystemVolume(input: live, queue: .main)?.fixtureChannels == 1)
+        require(read(id) == original)
+        record("stale", [2])
         var failures = 0
         for i in 0..<36 {
             let base = await write(id, [Float(0.6), 0.8, 0.45, 0.7][i / 9])
             let mode = i % 3
             let change = i / 3 % 3
             let gain: Float? = mode == 0 ? nil : mode == 1 ? 0.3 : 0
-            guard let session = SystemVolume(object: id, scope: scope, queue: .main)
+            guard let session = SystemVolume(input: live, queue: .main)
             else { exit(4) }
             let verified = session.start(factor: gain)
             try! await Task.sleep(nanoseconds: 80_000_000)

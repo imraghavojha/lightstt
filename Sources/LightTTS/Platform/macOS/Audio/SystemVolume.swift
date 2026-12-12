@@ -18,7 +18,7 @@ private struct DeviceVolume: OutputVolumeControlling {
         self.uid = identity
     }
 
-    private var attached: Bool { InputDevice.uid(of: object) == uid }
+    var attached: Bool { InputDevice.uid(of: object) == uid }
 
     func address(_ channel: UInt32) -> AudioObjectPropertyAddress {
         AudioObjectPropertyAddress(
@@ -34,14 +34,47 @@ private struct DeviceVolume: OutputVolumeControlling {
         else { return nil }
         var value: Float = 0
         var size = UInt32(MemoryLayout.size(ofValue: value))
-        guard AudioObjectGetPropertyData(object, &property, 0, nil, &size, &value) == noErr
+        guard AudioObjectGetPropertyData(object, &property, 0, nil, &size, &value) == noErr,
+            size == MemoryLayout<Float>.size, value.isFinite, (0...1).contains(value)
         else { return nil }
         return value
     }
 
     func volumes() -> [(UInt32, Float)] {
-        if let master = read(0) { return [(0, master)] }
-        return [UInt32(1), 2].compactMap { channel in read(channel).map { (channel, $0) } }
+        VolumeLayout.snapshot(read: read, channelCount: channelCount)
+    }
+
+    // Scope matters on duplex devices. Check both the byte count and the
+    // variable-length list before traversing HAL-owned layout information.
+    func channelCount() -> UInt32? {
+        var property = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyStreamConfiguration, mScope: scope,
+            mElement: kAudioObjectPropertyElementMain)
+        var size: UInt32 = 0
+        let stride = MemoryLayout<AudioBuffer>.stride
+        guard attached, let offset = MemoryLayout<AudioBufferList>.offset(of: \.mBuffers),
+            AudioObjectGetPropertyDataSize(object, &property, 0, nil, &size) == noErr,
+            Int(size) >= offset + stride,
+            Int(size) <= offset + Int(VolumeLayout.maximumChannels) * stride
+        else { return nil }
+
+        let capacity = Int(size)
+        let raw = UnsafeMutableRawPointer.allocate(
+            byteCount: capacity, alignment: MemoryLayout<AudioBufferList>.alignment)
+        defer { raw.deallocate() }
+        guard AudioObjectGetPropertyData(object, &property, 0, nil, &size, raw) == noErr,
+            Int(size) == capacity, attached
+        else { return nil }
+        let buffers = Int(raw.load(as: UInt32.self))
+        guard buffers > 0, buffers <= (capacity - offset) / stride else { return nil }
+        var total: UInt32 = 0
+        for index in 0..<buffers {
+            let n = raw.load(fromByteOffset: offset + index * stride, as: AudioBuffer.self)
+                .mNumberChannels
+            guard n <= VolumeLayout.maximumChannels - total else { return nil }
+            total += n
+        }
+        return total
     }
 
     func setVolume(_ value: Float, channel: UInt32) -> Bool {
@@ -60,8 +93,20 @@ final class SystemVolume {
     private let session: OutputVolumeSession
     private var observers: [(AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
 
-    init?(object: AudioDeviceID, scope: AudioObjectPropertyScope, queue: DispatchQueue) {
-        guard let volume = DeviceVolume(object, scope: scope) else { return nil }
+    convenience init?(input: RouteIdentity, queue: DispatchQueue) {
+        guard let volume = DeviceVolume(input.device, scope: kAudioDevicePropertyScopeInput),
+            InputDevice.matches(input.device, expected: input), volume.attached
+        else { return nil }
+        self.init(volume, queue: queue)
+    }
+
+    convenience init?(output: AudioDeviceID, queue: DispatchQueue) {
+        guard let volume = DeviceVolume(output, scope: kAudioDevicePropertyScopeOutput)
+        else { return nil }
+        self.init(volume, queue: queue)
+    }
+
+    private init(_ volume: DeviceVolume, queue: DispatchQueue) {
         device = volume
         self.queue = queue
         session = OutputVolumeSession(controller: volume) { Thread.sleep(forTimeInterval: 0.02) }

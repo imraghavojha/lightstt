@@ -261,6 +261,17 @@ func checkMediaScenarios() throws {
         badMixer.levels = bad
         precondition(!invalid.begin(factor: 0) && badMixer.writes == 0)
     }
+    let partial = VolumeLayout.snapshot(read: { $0 == 1 ? 0.8 : nil }, channelCount: { 2 })
+    precondition(partial.isEmpty, "accepted a partially writable device")
+    let changedLayout = MixerFixture()
+    changedLayout.delayed = true
+    let layout = OutputVolumeSession(controller: changedLayout) {
+        if changedLayout.levels.count == 2 { changedLayout.levels.append((3, 0.4)) }
+        changedLayout.apply()
+    }
+    precondition(!layout.begin(factor: 0), "claimed mute on a new channel")
+    precondition(layout.end() == .restored)
+    precondition(changedLayout.levels.map { $0.1 } == [0.5, 0.25, 0.4])
     try checkRemoteHandoff()
     try checkRemoteLostReply()
     try checkRemoteStaleSnapshot()

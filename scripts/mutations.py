@@ -17,6 +17,8 @@ for file, before, after, invariant in [
     ('InputSession.swift', 'retrying: attempt > 0', 'retrying: false', 'failed capture path repeated'),
     ('Diagnostics.swift', 'if signals == 3 {', 'if false {', 'signal storm evicted recent history'),
     ('PasteReadback.swift', 'return content.utf16.elementsEqual(text.utf16)', 'return true', 'false paste confirmation'),
+    ('VolumeOwnership.swift', 'let value = read(channel) else { return [] }', 'let value = read(channel) else { continue }', 'accepted a partially writable device'),
+    ('VolumeOwnership.swift', 'verifiedLayout && previous.count', 'previous.count', 'claimed mute on a new channel'),
     ('VolumeOwnership.swift', '!changed.contains(channel) && ', '', 'overwrote user volume'),
     ('RemotePlayback.swift', 'generation == token, state == .checking', 'generation == token', 'overrode a player change during lookup'),
     ('RemotePlayback.swift', 'guard owner == players else', 'guard owner != nil else', 'another player took the remote pause'),
