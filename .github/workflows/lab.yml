@@ -444,7 +444,9 @@ jobs:
       - run: LAB_SUSTAINED=yes scripts/virtual/fixture.sh speech
       - run: SOURCE_AUDIT=1 LAB_SUSTAINED=yes scripts/lab/live-cost.sh
   packet-endurance:
-    if: contains(github.event.head_commit.message, '[packet-endurance]')
+    if: contains(github.event.head_commit.message, '[packet-endurance]') || contains(github.event.head_commit.message, '[packet-pair]')
+    env:
+      PACKET_PAIR: ${{ contains(github.event.head_commit.message, '[packet-pair]') && '1' || '0' }}
     runs-on: macos-26
     timeout-minutes: 245
     steps:
