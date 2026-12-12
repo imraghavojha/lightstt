@@ -8,6 +8,7 @@ mkdir -p "$src"
 git archive HEAD | tar -x -C "$src"
 python3 scripts/lab/pages.py "$tmp" patch
 sed -i '' 's/PageRetention.content(app)/AnyView(SettingsView(controller: app).ignoresSafeArea())/' "$src/Sources/LightTTS/Views/MenuBar/MenuBarController.swift"
+(cd "$tmp" && python3 -u "$root/scripts/lab/phase.py" "$tmp" patch)
 cp scripts/lab/phase.swift "$src/Sources/LightTTS/PageRetention.swift"
 clang -O2 -fobjc-arc -dynamiclib -framework Foundation scripts/lab/resources.m -o "$tmp/resources.dylib"
 clang -O2 -c "$root/scripts/lab/heap.c" -o "$tmp/heap.o"
