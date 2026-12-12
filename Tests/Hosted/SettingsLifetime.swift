@@ -12,6 +12,11 @@ import AppKit
         }
     }
 
+    private static let start = ProcessInfo.processInfo.systemUptime
+    private static var elapsed: Int {
+        let began = start
+        return Int(1000 * (ProcessInfo.processInfo.systemUptime - began))
+    }
     private static var round = 0
     private static weak var tracked: NSWindow?
     private static var unhideFaults = 0
@@ -24,7 +29,21 @@ import AppKit
             w?.contentView != nil, w?.isOnActiveSpace == true, w?.title == "LightTTS",
             NSWorkspace.shared.frontmostApplication?.processIdentifier == getpid(),
         ]
-        print("LAB settings.state", [round, code] + flags.map { $0 ? 1 : 0 })
+        print("LAB settings.state", [round, code, elapsed] + flags.map { $0 ? 1 : 0 })
+        fflush(stdout)
+    }
+
+    private static func owners(_ closed: [Retired]) {
+        let masks = closed.map { item -> Int in
+            guard let w = item.window else { return item.host == nil ? 0 : 1 }
+            let bits = [
+                item.host != nil, true, w.isVisible, w.isKeyWindow, w.isMainWindow,
+                w.delegate != nil, w.contentView != nil, w.parent != nil, w.isMiniaturized,
+                w === NSApp.keyWindow, w === NSApp.mainWindow, NSApp.windows.contains(w),
+            ]
+            return bits.enumerated().reduce(0) { $0 | ($1.element ? 1 << $1.offset : 0) }
+        }
+        print("LAB settings.owners", [round, elapsed] + masks)
         fflush(stdout)
     }
 
@@ -168,9 +187,15 @@ import AppKit
             closed.append(result.0)
             frame = result.1
             await pause(100)
+            if turn.isMultiple(of: 5) { owners(closed) }
         }
         await wait(33) { closed.allSatisfy { $0.host == nil } }
-        await wait(34) { closed.allSatisfy { $0.window == nil } }
+        for _ in 0..<300 {
+            if closed.allSatisfy({ $0.window == nil }) { break }
+            await pause()
+        }
+        owners(closed)
+        require(closed.allSatisfy { $0.window == nil }, 34)
         require(unhideFaults == 0, 81)
         print(
             "LAB settings.result",

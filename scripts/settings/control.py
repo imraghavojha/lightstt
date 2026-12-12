@@ -82,7 +82,7 @@ def run(cmd):
             result.wait()
         stdout = exc.stdout or b""
     for line in stdout.splitlines():
-        if re.fullmatch(rb"LAB settings\.(state|fault|result|vanilla) \[[0-9, ]+\]", line):
+        if re.fullmatch(rb"LAB settings\.(state|fault|result|vanilla|owners) \[[0-9, ]+\]", line):
             observed.append(line)
     for line in observed:
         if result.returncode or b".state " not in line:
@@ -91,7 +91,9 @@ def run(cmd):
 
 
 def observe(binary, control):
-    assert os.getenv("RUNNER_ENVIRONMENT") == "github-hosted" and os.getenv("GITHUB_ACTIONS") == "true"
+    assert (
+        os.getenv("RUNNER_ENVIRONMENT") == "github-hosted" and os.getenv("GITHUB_ACTIONS") == "true"
+    )
     assert subprocess.check_output(["sysctl", "-n", "hw.model"]).startswith(b"VirtualMac")
     code, vanilla = run([control])
     assert code == 0 and len(vanilla) == 4
@@ -109,7 +111,7 @@ def observe(binary, control):
             "NO",
         ]
         code, rows = run(cmd + sys.argv[4:])
-        receipts = [x for x in rows if b".state " not in x]
+        receipts = [x for x in rows if b".state " not in x and b".owners " not in x]
         if code or receipts != [b"LAB settings.result [20, 80, 10, 2, 6, 20, 20]"]:
             failures.append(code)
     assert not failures, failures

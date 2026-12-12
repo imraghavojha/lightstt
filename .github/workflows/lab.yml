@@ -554,6 +554,19 @@ jobs:
         with:
           persist-credentials: false
       - run: scripts/settings/run.sh
+  settings-menu:
+    if: contains(github.event.head_commit.message, '[settings-menu]')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: SETTINGS_MODE=passive scripts/settings/run.sh
   order:
     if: contains(github.event.head_commit.message, '[order-accessory]')
     runs-on: macos-26

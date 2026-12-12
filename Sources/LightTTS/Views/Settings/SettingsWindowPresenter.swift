@@ -45,6 +45,10 @@ enum SettingsWindowSizing {
     func present() {
         UITrace.begin("settings-window")
         defer { UITrace.end("settings-window") }
+        // AppKit can leave a visible window in the key-window slot with no
+        // actual first key focus if activation precedes an in-flight unhide.
+        // Only an explicit Settings command should activate this accessory.
+        if NSApp.isHidden { NSApp.unhideWithoutActivation() }
         NSApp.activate(ignoringOtherApps: true)
         if let window {
             if !window.isVisible || window.isMiniaturized { host?.rootView = root }
@@ -91,7 +95,7 @@ enum SettingsWindowSizing {
 
     @objc private func didHide() { host?.rootView = AnyView(EmptyView()) }
     @objc private func didUnhide() {
-        if let window, window.isVisible && !window.isMiniaturized { host?.rootView = root }
+        if let window, !window.isMiniaturized { host?.rootView = root }
     }
 
     func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
