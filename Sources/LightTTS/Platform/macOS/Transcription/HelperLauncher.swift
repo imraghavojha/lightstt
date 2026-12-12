@@ -20,6 +20,7 @@ enum HelperLauncher {
             try check(posix_spawn_file_actions_addclose(&actions, source))
         }
         var environment = ProcessInfo.processInfo.environment
+        HelperAllocation.configure(&environment)
         if environment["LIGHTTTS_TRACE"] == "1", fcntl(STDERR_FILENO, F_GETFD) != -1,
             ![command, reply, audio].contains(STDERR_FILENO)
         {

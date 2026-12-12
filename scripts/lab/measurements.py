@@ -44,7 +44,8 @@ def manifest(names):
         digest.update(data)
     manifest = Path(__file__).with_name("parakeet-v3.sha256")
     return dict(
-        version=2,
+        version=3,
+        helper_policy={name: Path(name + ".policy").read_text().strip() for name in names},
         close=os.environ["LAB_CLOSE"] == "true",
         order=names,
         sources=json.loads(Path("source-revisions.json").read_text()),
@@ -64,7 +65,11 @@ def validate_manifest(record, names):
     def digest(value, size):
         require(isinstance(value, str) and re.fullmatch(r"[a-f0-9]{%d}" % size, value))
 
-    require(record["version"] == 2)
+    require(record["version"] == 3)
+    require(
+        record.get("helper_policy")
+        == {name: ("uncached" if name in {"candidate", "twin"} else "inherited") for name in names}
+    )
     require(type(record["close"]) is bool)
     require(record["order"] in [names, names[::-1]])
     require(set(record["sources"]) == set(names))
@@ -96,7 +101,10 @@ def compare_manifests(records):
     seen = set()
     jobs = {}
     for row in records:
-        if any(row[key] != records[0][key] for key in ("version", "sources", "input", "model", "close")):
+        if any(
+            row[key] != records[0][key]
+            for key in ("version", "sources", "input", "model", "close", "helper_policy")
+        ):
             raise ValueError("mismatched sources, audio or model")
         session = tuple(row["session"])
         trial = session + (row["index"],)

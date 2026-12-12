@@ -167,6 +167,7 @@ def validate(data):
     names = sorted(names, key=lambda n: n == "candidate")
     if "manifest" in data:
         validate_manifest(data["manifest"], names)
+        require(data.get("helper_policy") == data["manifest"]["helper_policy"], "helper policy mismatch")
     require(data["resources"] == [COLUMNS, "app", "helper", "sum"], "resource schema")
     require(set(data["audio_seconds"]) == set(CLIPS), "input inventory")
     seconds = numbers([data["audio_seconds"][k] for k in CLIPS], len(CLIPS))

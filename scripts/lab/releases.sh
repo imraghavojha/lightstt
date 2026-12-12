@@ -45,6 +45,14 @@ for i in "${!names[@]}"; do
         mv "$src/Sources/LightTTSEngine/main.swift" "$src/Sources/LightTTSEngine/Helper.swift"
     fi
     find "$src/Sources" -type f -exec touch {} +
+    policy="$src/Sources/LightTTS/Platform/macOS/Transcription/HelperAllocation.swift"
+    if [[ -f "$policy" ]]; then
+        swiftc -parse-as-library "$policy" Tests/Worker/Allocation.swift -o "$tmp/policy"
+        "$tmp/policy" > "$tmp/$name.policy"
+        grep -qx uncached "$tmp/$name.policy"
+    else
+        echo inherited > "$tmp/$name.policy"
+    fi
     python3 scripts/lab/observe.py "$src"
     app="$tmp/$name.app"
     LIGHTTTS_APP_OUTPUT="$app" LIGHTTTS_TEST_ADHOC=1 "$src/scripts/build-app.sh"

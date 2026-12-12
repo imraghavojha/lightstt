@@ -59,7 +59,8 @@ class Verification(unittest.TestCase):
     def test_provenance(self):
         manifest = Path(__file__).with_name("parakeet-v3.sha256")
         first = dict(
-            version=2,
+            version=3,
+            helper_policy=dict(main="inherited", candidate="uncached"),
             close=True,
             order=["main", "candidate"],
             sources=dict(main=BASE, candidate="c" * 40),
@@ -75,7 +76,12 @@ class Verification(unittest.TestCase):
         compare_manifests([first, second])
         with self.assertRaises(ValueError):
             validate_manifest(dict(first, sources=dict(first["sources"], main="d" * 40)), first["order"])
+        with self.assertRaises(ValueError):
+            validate_manifest(
+                dict(first, helper_policy=dict(main="uncached", candidate="uncached")), first["order"]
+            )
         for records in [
+            [first, dict(second, helper_policy=dict(main="inherited", candidate="inherited"))],
             [first],
             [first, first],
             [first, None],

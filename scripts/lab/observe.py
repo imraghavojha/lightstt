@@ -8,6 +8,12 @@ import sys
 
 root = Path(sys.argv[1])
 subprocess.run([sys.executable, Path(__file__).parent.parent / 'measure/observe.py', root], check=True)
+# Read back the child policy from inside each real helper, including controls.
+worker = root / "Sources/LightTTSEngine/Helper.swift"
+anchor = 'trace("helper-pcm-read-start")'
+code = worker.read_text()
+assert code.count(anchor) == 1
+worker.write_text(code.replace(anchor, 'trace(ProcessInfo.processInfo.environment["MallocLargeCache"] == "0" ? "heap-uncached" : "heap-inherited")\n                    ' + anchor))
 controller = root / 'Sources/LightTTS/AppController.swift'
 code = controller.read_text()
 code, n = re.subn(r'(?:self\.)?isTestAudio \? nil : rawSamples', 'rawSamples', code)

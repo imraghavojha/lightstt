@@ -31,9 +31,17 @@ if external and Path('source-revisions.json').is_file():
 report('audio_seconds', duration)
 
 
+assert "MallocLargeCache" not in os.environ and "MallocSpaceEfficient" not in os.environ
+policies = {name: Path(name + '.policy').read_text().strip() for name in names}
+assert set(policies.values()) <= {'uncached', 'inherited'}
+report('helper_policy', policies)
+
+
 def independent(name):
     reader, writer = os.pipe()
     env = dict(os.environ, LIGHTTTS_REPLY_FD=str(writer))
+    if policies[name] == 'uncached':
+        env['MallocLargeCache'] = '0'
     output = {}
     with os.fdopen(reader, 'rb') as replies:
         engine = subprocess.Popen([f'./{name}.app/Contents/Helpers/LightTTSEngine'],
@@ -229,6 +237,7 @@ class App:
                       'helper-inference-start', 'helper-inference-end', 'pcm-verified'):
             assert tags.count(stage) == 1, 'missing or duplicate ' + stage
         assert 'pcm-mismatch' not in tags
+        assert [k for k in tags if k.startswith('heap-')] == ['heap-' + policies[self.name]]
         t = dict(trace)
         pacing = (t['fixture-eof'] - t['fixture-source-start']) * timebase / 1e6
         if original or self.counter == 1 or key == 'long':
