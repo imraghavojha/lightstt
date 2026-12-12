@@ -13,9 +13,24 @@ import AppKit
     }
 
     private static var round = 0
+    private static weak var tracked: NSWindow?
+    private static var unhideFaults = 0
+
+    private static func mark(_ code: Int) {
+        let w = tracked
+        let flags = [
+            NSApp.isActive, NSApp.isHidden, w?.isVisible == true, w?.isKeyWindow == true,
+            NSApp.keyWindow === w, w?.isMiniaturized == true, w?.firstResponder != nil,
+            w?.contentView != nil, w?.isOnActiveSpace == true, w?.title == "LightTTS",
+            NSWorkspace.shared.frontmostApplication?.processIdentifier == getpid(),
+        ]
+        print("LAB settings.state", [round, code] + flags.map { $0 ? 1 : 0 })
+        fflush(stdout)
+    }
 
     private static func require(_ ok: Bool, _ code: Int) {
         if !ok {
+            mark(code)
             print("LAB settings.fault", [round, code])
             fflush(stdout)
             exit(41)
@@ -61,6 +76,7 @@ import AppKit
         menu.openSettingsWindow()
         await wait(1) { active }
         let w = NSApp.keyWindow!
+        tracked = w
         if let previous {
             require(w.frame == previous, 2)
         }
@@ -79,12 +95,28 @@ import AppKit
             await wait(6) { active && NSApp.keyWindow === w }
             await pause(400)
         }
-        if round % 10 == 4 {
+        if [4, 6, 8].contains(round % 10) {
+            mark(70)
             NSApp.hide(nil)
             await wait(7) { NSApp.isHidden }
-            NSApp.unhide(nil)
+            if round % 10 == 6 { await pause(400) }
+            mark(71)
+            if round % 10 == 8 { menu.openSettingsWindow() } else { NSApp.unhide(nil) }
+            mark(72)
+            for _ in 0..<300 {
+                if active && NSApp.keyWindow === w { break }
+                await pause()
+            }
+            mark(73)
+            if !active || NSApp.keyWindow !== w {
+                // Record a hard failure but still exercise the other window
+                // paths to distinguish focus and host lifetime failures.
+                unhideFaults += 1
+                menu.openSettingsWindow()
+            }
             await wait(8) { active && NSApp.keyWindow === w }
             await pause(200)
+            mark(74)
         }
         let labels = ["Library", "Configuration", "Sound", "Models"]
         for row in [3, 1, 2, 0] {
@@ -122,10 +154,11 @@ import AppKit
         }
         await wait(33) { closed.allSatisfy { $0.host == nil } }
         await wait(34) { closed.allSatisfy { $0.window == nil } }
+        require(unhideFaults == 0, 81)
         print(
             "LAB settings.result",
             [
-                round, round * 4, round / 2, round / 10, round / 10,
+                round, round * 4, round / 2, round / 10, round * 3 / 10,
                 closed.filter { $0.window == nil }.count, closed.filter { $0.host == nil }.count,
             ])
         fflush(stdout)

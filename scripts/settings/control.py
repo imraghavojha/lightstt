@@ -48,11 +48,13 @@ def observe(binary):
         )
         receipts = []
         for line in result.stdout.splitlines():
+            if re.fullmatch(rb"LAB settings\.state \[[0-9, ]+\]", line):
+                print(line.decode(), flush=True)
             if re.fullmatch(rb"LAB settings\.(fault|result) \[[0-9, ]+\]", line):
                 print(line.decode(), flush=True)
                 receipts.append(line)
         assert result.returncode == 0, result.returncode
-        assert receipts == [b"LAB settings.result [20, 80, 10, 2, 2, 20, 20]"]
+        assert receipts == [b"LAB settings.result [20, 80, 10, 2, 6, 20, 20]"]
 
 
 if __name__ == "__main__":
