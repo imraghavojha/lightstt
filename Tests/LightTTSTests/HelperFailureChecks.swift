@@ -1,3 +1,4 @@
+import LightTTSCore
 import LightTTSRuntime
 import AppKit
 import Foundation
