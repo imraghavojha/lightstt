@@ -1,0 +1,198 @@
+import Foundation
+
+/// Connect the same runtime owners as AppController. Only the OS ports,
+/// the model and the archive sink are replaced. Expected effects are
+/// checked separately, by the generated fault and observed ledger.
+@MainActor
+final class Journey: RecordingActions {
+    let clock = TestClock()
+    let devices = Devices()
+    let engines = Engines()
+    let clipboard = Clipboard()
+    let gate = MediaGate()
+    lazy var input = InputSession(factory: devices, scheduler: clock)
+    lazy var service = TranscriptionService(factory: engines, scheduler: clock)
+    lazy var insertion = clipboard.service()
+    lazy var lifecycle = RecordingLifecycle(
+        clock: clock,
+        changed: { [weak self] phase in
+            guard let self else { return }
+            self.service.updateResidency(policy: self.plan.policy, phase: phase)
+        }, expired: { [weak self] in self?.expire($0) })
+    lazy var router = RecordingTriggerRouter(recording: self, scheduler: clock)
+    var snapshot: RecordingSnapshot { lifecycle.snapshot }
+    var plan: Take!
+    var playback: Playback?
+    var stopped: StoppedTake?
+    var history = [(HistoryEntry, [Float]?)]()
+    var failure: InputSession.Failure?
+    var expiration: RecordingLifecycle.Deadline?
+    var drains = 0
+    var recovery = 0
+    var steps = 0
+    var delivered = 0
+    var started = 0
+    var opened = 0
+    var advances = 0
+    var receipt: SubmissionReceipt?
+    var permission: (() -> Void)?
+
+    func advance(_ delta: Double) {
+        advances += 1
+        clock.advance(delta, includeCancelled: true)
+    }
+    func expire(_ deadline: RecordingLifecycle.Deadline) {
+        switch deadline {
+        case .error, .copied, .confirmation: lifecycle.invalidate()
+        default:
+            expiration = deadline
+            retire(failed: true)
+        }
+    }
+    func start(trigger: RecordingTrigger) {
+        Check.require(trigger == plan.trigger, "wrong shortcut")
+        guard let id = lifecycle.begin() else {
+            Check.require(false, "start blocked")
+            return
+        }
+        started += 1
+        service.select(plan.configuration)
+        input.start(
+            deviceUID: plan.selection,
+            permission: { [weak self] in
+                guard let self else { return false }
+                self.permission?()
+                return self.plan.fault != .denied
+            }
+        ) { [weak self] event in
+            guard let self else { return }
+            Check.require(self.lifecycle.generation == id, "stale input")
+            self.observe(event, id: id)
+        }
+    }
+    func observe(_ event: InputSession.Event, id: Int) {
+        switch event {
+        case .opened(let route):
+            Check.require(
+                route.device == plan.id && lifecycle.opened(id), "unverified or obsolete route")
+            opened += 1
+            playback = Playback(plan, gate: gate)
+            playback!.begin()
+        case .signal, .level: break
+        case .failure(let fault):
+            failure = fault
+            if lifecycle.stage == .recording {
+                Check.require(lifecycle.drain(id, fault: fault), "fault could not seal input")
+                input.finish { [weak self] audio in
+                    guard let self else { return }
+                    Check.require(self.lifecycle.generation == id, "stale interruption")
+                    if let audio, !audio.pcm.samples.isEmpty {
+                        Check.require(audio.pcm.samples == self.plan.audio, "lost incomplete audio")
+                        self.recovery += 1
+                    }
+                    self.retire(failed: true)
+                }
+                endPlayback()
+            } else {
+                retire(failed: true)
+            }
+        }
+    }
+    func endPlayback() {
+        playback?.end()
+        playback = nil
+    }
+    func stop() {
+        input.seal()
+        let id = lifecycle.generation
+        Check.require(lifecycle.drain(id), "stop lost")
+        let focus = insertion.captureAtStop()
+        receipt = focus.receipt
+        let configuration = plan.configuration
+        input.finish { [weak self] captured in
+            guard let self else { return }
+            self.drains += 1
+            Check.require(self.lifecycle.generation == id, "stale drain accepted")
+            guard let captured else {
+                Check.require(false, "capture missing")
+                return
+            }
+            let samples = captured.pcm.samples
+            Check.require(
+                captured.deviceUID == self.plan.selection && samples == self.plan.audio, "bad take")
+            if AudioProcessing.recordingError(
+                samples: samples, duration: self.plan.duration,
+                pushToTalk: self.plan.trigger == .pushToTalk) != nil
+            {
+                self.retire(failed: true)
+                return
+            }
+            Check.require(self.lifecycle.transcribe(id), "second or late drain")
+            let request = ModelSession.Request(
+                model: .init(name: configuration.modelID), configuration: configuration)
+            self.stopped = StoppedTake(
+                request: request, focus: focus,
+                autoPaste: self.plan.method != 0 || self.plan.fault == .cancelFocus,
+                inputName: "fixture", started: self.clock.wallTime,
+                processingStart: ProcessInfo.processInfo.systemUptime,
+                samples: samples, archiveAudio: samples
+            ) { [weak self] item, raw in self?.history.append((item, raw)) }
+        }
+        endPlayback()
+    }
+    func cancel() { retire(failed: false) }
+    func retire(failed: Bool) {
+        input.cancel()
+        endPlayback()
+        stopped?.retire(recover: failed)
+        stopped = nil
+        if lifecycle.deadline == .transcribing || expiration == .transcribing {
+            service.invalidate(modelID: nil)
+        }
+        lifecycle.invalidate(failed: failed)
+    }
+    func process(_ take: StoppedTake) async {
+        let id = lifecycle.generation
+        if plan.fault == .newerClipboard { clipboard.changes += 1 }
+        if plan.fault == .cancelLoading {
+            service.invalidate(modelID: nil)
+            engines.loading = { [weak self] in self?.router.handle(.cancel) }
+        }
+        clipboard.focus = { [weak self] in
+            if self?.plan.fault == .cancelFocus { self?.router.handle(.cancel) }
+        }
+        engines.inFlight = { [weak self] in
+            guard let self else { return }
+            self.service.select(self.plan.next)
+            if self.plan.fault == .lateHelper {
+                self.advance(331)
+            } else if self.plan.fault == .cancelInference {
+                self.router.handle(.cancel)
+            }
+        }
+        do {
+            let outcome = try await take.run(
+                engine: service, insertion: insertion, fixtureOnly: false,
+                isCurrent: { [weak self] in self?.lifecycle.generation == id },
+                stage: { self.lifecycle.modelStage($0, for: id) },
+                claim: { self.lifecycle.claimDelivery(for: id) })
+            guard case .completed(let effect) = outcome else {
+                Check.require(false, "lost transcript")
+                return
+            }
+            let copy = plan.fault == .success
+            Check.require(effect.delivery == (copy ? .copied : .historyOnly), "unexpected delivery")
+            Check.require(lifecycle.delivered(id, copied: copy), "unowned delivery")
+            delivered += 1
+            stopped?.retire(recover: false)
+            stopped = nil
+        } catch {
+            if lifecycle.generation == id { retire(failed: true) }
+        }
+        engines.loading = nil
+        engines.inFlight = nil
+        clipboard.focus = nil
+        Check.require(!take.retire(recover: true), "repeat retirement")
+        Check.require(!lifecycle.claimDelivery(for: id), "repeated reply claimed")
+    }
+}

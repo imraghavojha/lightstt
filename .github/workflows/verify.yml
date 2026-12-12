@@ -16,6 +16,7 @@ jobs:
           persist-credentials: false
       - run: swift --version && scripts/portable.sh --mutate
       - run: scripts/runtime-tests.sh
+      - run: scripts/journeys.sh --mutate
       - run: scripts/compare-archive.sh
       - run: scripts/compare-index.sh
   native:
@@ -31,6 +32,7 @@ jobs:
           swift --version
       - run: scripts/ci-model.sh
       - run: scripts/portable.sh
+      - run: scripts/journeys.sh
       - run: scripts/compare-index.sh
       - run: Tests/LightTTSTests/run-checks.sh
       - id: build
