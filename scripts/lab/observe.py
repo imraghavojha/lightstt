@@ -1,6 +1,7 @@
 """Paced file source with the real recording archive, unique per-process history and a private test pipe."""
 from pathlib import Path
 import re
+import os
 import subprocess
 import sys
 
@@ -64,3 +65,21 @@ code = controller.read_text()
 anchor = 'self.fail(message)'
 assert code.count(anchor) == 1
 controller.write_text(code.replace(anchor, 'LaunchTrace.mark("fixture-watchdog"); ' + anchor))
+
+
+if os.getenv('LAB_VISIBLE') == '1':
+    # Both releases must address this exact hosted, synthetic receiver.
+    # An unexpected target or missing preflight is an experiment failure.
+    assert os.environ['RUNNER_ENVIRONMENT'] == 'github-hosted'
+    focus = root/'Sources/LightTTS/FocusTarget.swift'
+    code = focus.read_text()
+    anchor = 'keyDown.post(tap: .cgAnnotatedSessionEventTap)'
+    assert code.count(anchor) == 1
+    focus.write_text(code.replace(anchor, '''precondition(
+            AXIsProcessTrusted() && CGPreflightPostEventAccess()
+            && String(self.pid) == ProcessInfo.processInfo.environment["LAB_RECEIVER_PID"]
+            && NSRunningApplication(processIdentifier:self.pid)?.bundleIdentifier == "test.lighttts.receipts"
+            && NSWorkspace.shared.frontmostApplication?.processIdentifier == self.pid)
+        LaunchTrace.mark("fixture-post")
+        ''' + anchor))
+    controller.write_text(controller.read_text().replace('"delivery-finished"','"text-inserted"'))

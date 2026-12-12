@@ -19,6 +19,8 @@ probe.displayText.restype = c.c_uint64
 clock = time.monotonic
 names = sys.argv[1:]
 original = os.getenv('LAB_ORIGINAL_PACING') == '1'
+external = os.getenv('LAB_VISIBLE') == '1'
+receiver = None
 assert (len(names) >= 2 or original) and set(names) <= {'main', 'previous', 'verification', 'candidate'}
 clips = ['brief', 'short', 'medium', 'long']
 duration = {key: Path(key + '.pcm').stat().st_size / 64000 for key in clips}
@@ -104,6 +106,8 @@ class App:
                    LIGHTTTS_CONTROL_PCM=str(self.folder / 'input.pcm'), LAB_HISTORY=str(self.folder),
                    LIGHTTTS_TEST_PASTE='1', LIGHTTTS_TEST_MODEL='parakeet-v3',
                    LIGHTTTS_LAUNCH_MARKER=str(self.marker), LIGHTTTS_TRACE='1')
+        if receiver:
+            env['LAB_RECEIVER_PID'] = str(receiver.pid)
         self.launch = clock()
         with self.log.open('xb') as file:
             self.process = subprocess.Popen([f'./{name}.app/Contents/MacOS/LightTTS',
@@ -166,9 +170,12 @@ class App:
 
     def take(self, key='short', distributed=False):
         self.set_clip(key)
-        text = c.create_string_buffer(16384)
-        probe.displayText(-1, text, len(text))
-        count = probe.boardCount()
+        if receiver:
+            receiver.prepare(reference[key])
+        else:
+            text = c.create_string_buffer(16384)
+            probe.displayText(-1, text, len(text))
+            count = probe.boardCount()
         offset = self.log.stat().st_size
         fire = (lambda: probe.toggle(self.bundle)) if distributed else (lambda: self.command(b'T'))
         fire()
@@ -176,6 +183,8 @@ class App:
         self.until(lambda: 'fixture-eof' in dict(self.trace(offset)), 'last frame', 45)
         if self.helper is None:
             self.helper, = children(self.process.pid)
+        if receiver:
+            receiver.arm()
         stop_requested = clock()
         fire()
         rendered = 0
@@ -185,14 +194,25 @@ class App:
             rendered = probe.displayText(count, text, len(text))
             return rendered
 
-        self.until(display, 'delivery', 150, .001)
-        first_display = clock()
-        assert text.value == reference[key], 'control and direct helper differ'
-        final_count = probe.boardCount()
+        if receiver:
+            try:
+                rendered = receiver.expect('visible')
+                first_display = clock()
+                assert receiver.expect('restored',b'C') == receiver.count
+            except Exception:
+                report(self.name+'.receiver_failure',[t for t,_ in self.trace(offset)])
+                raise
+            self.until(lambda: 'text-inserted' in dict(self.trace(offset)), 'post-delivery', 20)
+        else:
+            self.until(display, 'delivery', 150, .001)
+            first_display = clock()
+            assert text.value == reference[key], 'control and direct helper differ'
+            final_count = probe.boardCount()
         self.counter += 1
         self.until(lambda: self.history_matches(key), 'archive', 30, .02)
         time.sleep(.25)
-        assert probe.boardCount() == final_count, 'duplicate clipboard writes'
+        if not receiver:
+            assert probe.boardCount() == final_count, 'duplicate clipboard writes'
         assert children(self.process.pid) == [self.helper], 'unexpected child lifetime'
         trace = self.trace(offset)
         tags = [k for k, _ in trace]
@@ -211,6 +231,10 @@ class App:
         popup = (t['panel-ordered-front'] - t['recording-start-request']) * timebase / 1e6
         row = [inference, service - inference, visible - service, visible - inference,
                visible, (first_display - stop_requested) * 1000, popup]
+        if receiver:
+            assert tags.count('fixture-post') == 1
+            row.extend([(t['fixture-post']-t['inference-finished'])*timebase/1e6,
+                        (rendered-t['fixture-post'])*timebase/1e6])
         assert min(row) >= 0
         if self.counter == 1:
             row.extend([self.ready, (first_display - self.launch) * 1000])
@@ -267,9 +291,12 @@ def interval(apps, label, seconds, loaded):
 
 
 def experiment():
-    cold_count = 12 if 'candidate' in names else 6
-    report('times_ms', ['helper', 'service_overhead', 'app_and_observer', 'outside_inference',
-                        'stop_to_visible', 'pipe_to_visible', 'start_to_popup', 'ready_cold', 'launch_to_visible_cold'])
+    cold_count = 24 if receiver else 12 if 'candidate' in names else 6
+    stages = ['helper', 'service_overhead', 'app_and_observer', 'outside_inference',
+              'stop_to_visible', 'pipe_to_visible', 'start_to_popup']
+    if receiver:
+        stages += ['reply_to_post','post_to_display']
+    report('times_ms', stages + ['ready_cold', 'launch_to_visible_cold'])
     report('resources', [columns, 'app', 'helper', 'sum'])
     cold = defaultdict(list)
     starts = defaultdict(list)
@@ -295,6 +322,8 @@ def experiment():
         thread.start()
     # Interleave launch order, payloads, and windows above and below the 15 s boundary.
     plan = ['brief', 'short', 'short', 'medium', 'brief', 'short', 'short'] * 5
+    if receiver:
+        plan += ['short','brief','medium','short','short','brief','short','short','brief','long','medium','short']
     for pos in [31, 20, 6]:
         plan.insert(pos, 'long')
     warm = {name: defaultdict(list) for name in names}
@@ -307,6 +336,8 @@ def experiment():
             before = app.sample()
             row = app.take(key)
             after = app.sample()
+            if receiver:
+                report(name + '.visible.' + key + '.' + str(index), row)
             charges[name][key].append(usage(before, after))
             warm[name][key].append(row)
             memory[name].append([entry[i] for i in (4, 6) for entry in after])
@@ -347,12 +378,14 @@ def experiment():
 
 
 if original:
-    assert names == ['main']
-    reference = independent('main')
-    app = App('main')
+    assert names in (['main'], ['candidate'])
+    reference = independent(names[0])
+    app = App(names[0])
     try:
         for key in ('short', 'long'):
             report('original_relative_pacing.' + key, app.take(key))
+            if key == 'long' and names[0] == 'candidate':
+                assert 'fixture-watchdog' not in dict(app.trace())
     finally:
         app.quit()
     sys.exit(0)
@@ -361,4 +394,19 @@ reference = independent('main' if 'main' in names else names[0])
 for target in names:
     if target != ('main' if 'main' in names else names[0]):
         assert reference == independent(target), 'standalone outputs differ across revisions'
-experiment()
+if external:
+    from receiver import Receiver
+    receiver=Receiver()
+    initial=sample(receiver.pid)
+    report('endpoint', 'Command-V into separate AppKit receiver')
+    try:
+        experiment()
+        assert receiver.count==(24+50+1)*len(names)
+        report('receiver.totals',[receiver.count,delta(initial,sample(receiver.pid))])
+        receiver.close()
+    finally:
+        if receiver.process.poll() is None:
+            receiver.process.kill()
+            receiver.process.wait()
+else:
+    experiment()

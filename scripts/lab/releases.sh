@@ -7,12 +7,19 @@ base=6090f82c45e584e778ac696627fb43e2e1238eeb
 verification=886c66ec04aaa6634c20a275f1dae2ed187683f4
 previous=b2012aa8b7b4486831ee4e6dcfe49cc6db526b74
 case "$1" in
+    flip) names=(candidate main); revisions=(HEAD "$base"); export LAB_VISIBLE=1 ;;
+    watchdog) names=(candidate); revisions=(HEAD); export LAB_ORIGINAL_PACING=1 ;;
+    visible) names=(main candidate); revisions=("$base" HEAD); export LAB_VISIBLE=1 ;;
+    compare) names=(candidate previous); revisions=(HEAD "$previous"); export LAB_VISIBLE=1 ;;
     legacy) names=(main verification previous); revisions=("$base" "$verification" "$previous") ;;
     pair) names=(main candidate); revisions=("$base" HEAD) ;;
     reverse) names=(candidate main); revisions=(HEAD "$base") ;;
     previous) names=(previous candidate); revisions=("$previous" HEAD) ;;
     *) exit 2 ;;
 esac
+if [[ ${LAB_VISIBLE:-} == 1 ]]; then
+    scripts/lab/receiver.sh "$tmp"
+fi
 src="$tmp/source"
 git worktree add --detach "$src" "$base"
 clang -O2 -fobjc-arc -dynamiclib -framework AppKit -framework QuartzCore \
@@ -38,7 +45,13 @@ for i in "${!names[@]}"; do
     /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $domain" "$app/Contents/Info.plist"
     codesign --force --deep --sign - "$app"
     codesign --verify --deep --strict "$app"
-    defaults write "$domain" autoPaste -bool false
+    if [[ ${LAB_VISIBLE:-} == 1 ]]; then
+        defaults write "$domain" autoPaste -bool true
+        defaults write "$domain" restoreClipboard -bool true
+        defaults write "$domain" sendOnShift -bool false
+    else
+        defaults write "$domain" autoPaste -bool false
+    fi
     defaults write "$domain" closeAfterTranscription -bool true
     defaults write "$domain" keepModelLoaded -bool true
 done
