@@ -57,11 +57,13 @@ enum Silence {
                 }
             }
         }
+        // Keep the mapping alive until the external sampler has read
+        // peak usage and the footprint after touching every sample.
+        withExtendedLifetime(original) { stage([2]) }
     }
 
     static func main() {
         let args = CommandLine.arguments
         run(Int(args[1])! * 16000, Int(args[2])!)
-        stage([2])
     }
 }

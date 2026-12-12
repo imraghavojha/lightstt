@@ -51,5 +51,5 @@ def trial(name, seconds, mode):
 
 for seconds in (60, 600, 3600):
     for mode in range(6):
-        for name in ["previous", "candidate", "candidate", "previous"] * 2:
+        for name in ["previous", "candidate", "candidate", "previous"] * 6:
             trial(name, seconds, mode)
