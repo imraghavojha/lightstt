@@ -155,3 +155,13 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: scripts/lab/blocks.sh
+  capture-stress:
+    if: contains(github.event.head_commit.message, '[stall]')
+    runs-on: macos-26
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: scripts/lab/capture-stress.sh
