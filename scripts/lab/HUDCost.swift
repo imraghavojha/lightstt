@@ -40,7 +40,7 @@ private func counters(_ pid: Int32, _ values: UnsafeMutablePointer<UInt64>) -> I
                     precondition(popup.visible && popup.joinsSpaces && popup.transparent)
                     popup.refresh(state: "processing", message: "", copiedToClipboard: false)
                     await pause(110)
-                    precondition(popup.validControls(true))
+                    precondition(popup.validControls(true, island: which == 2))
                     let before = measure()
                     popup.hide()
                     popup.show(
@@ -49,7 +49,7 @@ private func counters(_ pid: Int32, _ values: UnsafeMutablePointer<UInt64>) -> I
                         copiedToClipboard: which == 1)
                     let requested = measure()
                     await pause(150)
-                    precondition(popup.visible && popup.validControls(which == 3))
+                    precondition(popup.visible && popup.validControls(which == 3, island: which == 2))
                     let visible = measure()
                     popup.hide(animated: true)
                     let hidden = measure()

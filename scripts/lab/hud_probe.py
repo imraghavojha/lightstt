@@ -43,9 +43,11 @@ change(
             $0 + ($1.animationKeys()?.count ?? 0)
         }
     }
-    func correctButton(_ active:Bool) -> Bool {
-        return closeButton.isHidden == !active && closeButton.alphaValue == (active ? 1 : 0)
-            && (!active || closeButton.accessibilityLabel() == (state=="error" ? "Dismiss" : "Cancel"))
+    func correctButton(_ active:Bool, island:Bool) -> Bool {
+        let expected = state == "error" ? "Dismiss" : island ? "Cancel transcription" : "Cancel"
+        return island == isIsland && closeButton.toolTip == expected
+            && closeButton.accessibilityLabel() == expected && closeButton.isHidden == !active && closeButton.alphaValue == (active ? 1 : 0)
+
     }
     func didHide() {
         let trim = HUDCost.mode & 1 != 0
@@ -63,6 +65,6 @@ with (root / "PopupPresenter.swift").open("a") as f:
 extension PopupPresenter {
     var outstanding:Int { hud!.animatedCount }
     var closed:Bool { panel?.isVisible == false && hud?.accessibilityLabel() == "Idle" }
-    func validControls(_ show:Bool) -> Bool { hud!.correctButton(show) }
+    func validControls(_ show:Bool,island:Bool) -> Bool { hud!.correctButton(show,island:island) }
 }
 """)
