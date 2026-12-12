@@ -80,13 +80,13 @@ final class ClipboardSession: TranscriptClipboard {
         else {
             throw FocusError.superseded
         }
-        let saved = restoration.original(currentCount: capture.count) { capture.original ?? [] }
+        let saved = restoration.claim(currentCount: capture.count) ?? capture.original
         task?.cancel()
         task = nil
         restored = nil
         let cleared = board.clearContents()
         guard board.changeCount == cleared, board.writeObjects([item]) else {
-            if capture.original != nil, board.changeCount == cleared {
+            if let saved, board.changeCount == cleared {
                 restore(saved, expected: cleared)
             }
             throw FocusError.superseded
@@ -98,12 +98,19 @@ final class ClipboardSession: TranscriptClipboard {
         guard count == cleared, let actual = board.string(forType: .string),
             actual.utf8.elementsEqual(text.utf8),
             board.changeCount == count
-        else { throw FocusError.superseded }
+        else {
+            // A failed read at our own revision is not a takeover. Do not leave
+            // a transient transcript behind, including after two rapid pastes.
+            if let saved, board.changeCount == cleared {
+                restore(saved, expected: cleared)
+            }
+            throw FocusError.superseded
+        }
         Diagnostics.shared.record(.clipboardVerified)
         previous = receipt
         handingOff = false
-        restoration.published(count: count, original: saved, restore: capture.original != nil)
-        guard capture.original != nil else { return count }
+        guard capture.original != nil, let saved else { return count }
+        restoration.published(count: count, original: saved, restore: true)
         task = Task { [weak self, delay] in
             do { try await Task.sleep(nanoseconds: delay) } catch { return }
             guard let self else { return }
@@ -132,10 +139,16 @@ final class ClipboardSession: TranscriptClipboard {
     }
 
     private func restore(_ snapshot: Snapshot, expected: Int) {
-        let items = snapshot.map { values -> NSPasteboardItem in
+        var items = [NSPasteboardItem]()
+        for values in snapshot {
             let item = NSPasteboardItem()
-            for (type, data) in values { item.setData(data, forType: type) }
-            return item
+            for (type, data) in values {
+                guard item.setData(data, forType: type) else {
+                    Diagnostics.shared.record(.clipboardConflict)
+                    return
+                }
+            }
+            items.append(item)
         }
         guard board.changeCount == expected else {
             Diagnostics.shared.record(.clipboardSuperseded)

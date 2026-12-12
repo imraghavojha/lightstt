@@ -14,6 +14,7 @@ import re
 import statistics
 from pathlib import Path
 
+import calibration
 from measurements import CLIPS, compare_manifests, schedule, validate_manifest
 
 VERSIONS = {"main", "candidate", "previous", "verification", "twin"}
@@ -148,7 +149,7 @@ def validate(data):
             "stop_to_visible",
             "pipe_to_visible",
             "start_to_initial_panel"
-            if data.get("manifest", {}).get("version") == 4
+            if data.get("manifest", {}).get("version") in (4, 5)
             else "start_to_popup",
             "reply_to_post",
             "post_to_display",
@@ -169,6 +170,10 @@ def validate(data):
     names = sorted(names, key=lambda n: n == "candidate")
     if "manifest" in data:
         validate_manifest(data["manifest"], names)
+        if data["manifest"]["version"] == 5:
+            calibration.check(data["calibration"], data["units"]["cpu_ns"])
+        else:
+            require("calibration" not in data, "unexpected counter controls")
         require(data.get("helper_policy") == data["manifest"]["helper_policy"], "helper policy mismatch")
     require(data["resources"] == [COLUMNS, "app", "helper", "sum"], "resource schema")
     require(set(data["audio_seconds"]) == set(CLIPS), "input inventory")
@@ -310,6 +315,8 @@ def usage(data, a, b):
         f"Shared idle {data['idle.seconds']:.3f} s. Sleeping control CPU {data['idle.floor'][0]:.5f} ms. "
         f"CPU counter unit {data['units']['cpu_ns']:.3f} ns.\n"
     )
+    if "calibration" in data:
+        print(calibration.describe(data["calibration"], data["units"]["cpu_ns"]), "\n")
     heading("Window and metric", *ROLES)
     for key, label in [
         ("post", "600 s after visible delivery"),

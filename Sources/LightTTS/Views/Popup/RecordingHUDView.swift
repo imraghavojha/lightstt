@@ -550,6 +550,9 @@ enum RecordingHUDStyle: Equatable {
         messageLabel?.stringValue = ""
         messageLabel?.toolTip = nil
         message = ""
+        copied = false
+        stroke.strokeColor = NSColor.white.cgColor
+        setAccessibilityLabel("Idle")
         state = "idle"
     }
 
