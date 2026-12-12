@@ -247,3 +247,12 @@ jobs:
         with:
           persist-credentials: false
       - run: scripts/regions/run.sh sound
+  active-profile:
+    if: contains(github.event.head_commit.message, '[active-profile]')
+    runs-on: macos-26
+    timeout-minutes: 21
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/profile/run.sh
