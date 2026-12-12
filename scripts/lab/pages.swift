@@ -11,6 +11,9 @@ private struct PreferencesProbe: View {
 private struct Bridge: NSViewRepresentable {
     let mode: Int
     func makeNSView(context: Context) -> NSView {
+        construct()
+    }
+    func construct() -> NSView {
         switch mode {
         case 33: return NSScrollView()
         case 34: return NSPopUpButton()
@@ -94,6 +97,9 @@ private struct PageSwitch: View {
         let root = SettingsView(controller: app)
         switch mode {
         case 14: return AnyView(root.ignoresSafeArea())
+        case 45...50: return AnyView(EmptyView())
+        case 51...54: return AnyView(root.ignoresSafeArea())
+        case 55: return AnyView(AnyView(Text("Control")))
         case 15...44: return AnyView(PageSwitch(controller: app, probe: mode))
         case 1: return AnyView(EmptyView())
         case 2: return AnyView(Text("Sample"))
@@ -110,7 +116,7 @@ private struct PageSwitch: View {
     static func run(_ app: AppController, _ menu: MenuBarController) async {
         await pause(600)
         let pages = ["Models", "Configuration", "Sound", "Library"]
-        for phase in [13, 15, 23, 24, 25] + Array(32...44) + [13, 0] {
+        for phase in [13] + Array(45...55) + [13, 0] {
             mode = phase
             app.selectSettings(pages[max(0, (phase - 9) % 4)])
             await pause(260)
@@ -123,6 +129,28 @@ private struct PageSwitch: View {
                     await pause(12)
                     let w = menu.probeWindow
                     precondition(w.isVisible && w.contentView != nil)
+                    if (45...50).contains(phase) {
+                        for _ in 0..<20 {
+                            autoreleasepool {
+                                let view = Bridge(mode: [33, 35, 36][(phase - 45) % 3]).construct()
+                                view.frame = NSRect(x: 0, y: 0, width: 110, height: 40)
+                                if phase >= 48 {
+                                    w.contentView!.addSubview(view)
+                                    w.displayIfNeeded()
+                                    view.removeFromSuperview()
+                                }
+                            }
+                        }
+                    }
+                    if phase == 55 {
+                        for _ in 0..<20 {
+                            autoreleasepool {
+                                let view = NSHostingView(rootView: Text("One"))
+                                w.contentView!.addSubview(view)
+                                view.removeFromSuperview()
+                            }
+                        }
+                    }
                     if phase >= 13 {
                         for page in pages {
                             app.selectSettings(page)
@@ -131,7 +159,14 @@ private struct PageSwitch: View {
                             precondition(app.settingsSelection == page && w.isVisible)
                         }
                     }
-                    if i == 30 { w.performClose(nil) }
+                    if i == 30 || phase == 53 || phase == 54 {
+                        w.performClose(nil)
+                        if i != 30 {
+                            await pause(70)
+                            menu.openSettingsWindow()
+                            await pause(30)
+                        }
+                    }
                     await pause(12)
                     precondition(w.isVisible == (i != 30))
                 }

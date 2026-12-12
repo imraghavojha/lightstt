@@ -67,7 +67,7 @@ else:
             if info[1] in (5, 25):
                 scan(child.pid, info)
                 Path("sampled").touch()
-            if len(seq) == 120:
+            if len(seq) == 84:
                 stop = time.monotonic() + 30
     assert child.wait(timeout=30) == 0
-    assert seq == [[mode, i] for mode in [13, 15, 23, 24, 25, *range(32, 45), 13, 0] for i in range(5, 31, 5)]
+    assert seq == [[mode, i] for mode in [13, *range(45,56), 13, 0] for i in range(5, 31, 5)]
