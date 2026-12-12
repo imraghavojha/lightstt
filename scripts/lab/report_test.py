@@ -59,7 +59,8 @@ class Verification(unittest.TestCase):
     def test_provenance(self):
         manifest = Path(__file__).with_name("parakeet-v3.sha256")
         first = dict(
-            version=1,
+            version=2,
+            close=True,
             order=["main", "candidate"],
             sources=dict(main=BASE, candidate="c" * 40),
             session=[1234, 1],
@@ -80,6 +81,7 @@ class Verification(unittest.TestCase):
             [first, None],
             [first, dict(second, order=first["order"])],
             [first, dict(second, input="2" * 64)],
+            [first, dict(second, close=False)],
             [first, dict(second, model="3" * 64)],
             [first, dict(second, sources=dict(first["sources"], candidate="d" * 40))],
         ]:

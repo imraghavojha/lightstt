@@ -6,7 +6,9 @@ tmp=$(mktemp -d)
 base=6090f82c45e584e778ac696627fb43e2e1238eeb
 verification=886c66ec04aaa6634c20a275f1dae2ed187683f4
 previous=b2012aa8b7b4486831ee4e6dcfe49cc6db526b74
+export LAB_CLOSE=true
 case "$1" in
+    confirmation) names=(main candidate); revisions=("$base" HEAD); export LAB_VISIBLE=1 LAB_CLOSE=false ;;
     series) names=(main candidate); revisions=("$base" HEAD); export LAB_VISIBLE=1 LAB_SERIES=2 ;;
     flip) names=(candidate main); revisions=(HEAD "$base"); export LAB_VISIBLE=1 ;;
     watchdog) names=(candidate); revisions=(HEAD); export LAB_ORIGINAL_PACING=1 ;;
@@ -38,7 +40,7 @@ for i in "${!names[@]}"; do
         git show "$revision:$path" | cmp "$src/$path" -
     done
     mv "$src/Sources" "$tmp/old-$name"
-    git archive "$revision" Sources | tar -x -C "$src"
+    git archive "$revision" Sources scripts/build-app.sh | tar -x -C "$src"
     if [[ -f "$src/Sources/LightTTSEngine/main.swift" ]]; then
         mv "$src/Sources/LightTTSEngine/main.swift" "$src/Sources/LightTTSEngine/Helper.swift"
     fi
@@ -46,6 +48,10 @@ for i in "${!names[@]}"; do
     python3 scripts/lab/observe.py "$src"
     app="$tmp/$name.app"
     LIGHTTTS_APP_OUTPUT="$app" LIGHTTTS_TEST_ADHOC=1 "$src/scripts/build-app.sh"
+    if /usr/libexec/PlistBuddy -c 'Print :LightTTSRevision' "$app/Contents/Info.plist" &>/dev/null; then
+        # The scratch checkout contributes dependencies only, not the packaged revision.
+        /usr/libexec/PlistBuddy -c "Set :LightTTSRevision ${sha:0:12}" "$app/Contents/Info.plist"
+    fi
     domain="com.lighttts.measure.$name"
     /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $domain" "$app/Contents/Info.plist"
     codesign --force --deep --sign - "$app"
@@ -57,8 +63,15 @@ for i in "${!names[@]}"; do
     else
         defaults write "$domain" autoPaste -bool false
     fi
-    defaults write "$domain" closeAfterTranscription -bool true
+    defaults write "$domain" closeAfterTranscription -bool "$LAB_CLOSE"
+    defaults write "$domain" recordingWindow -string Mini
+    defaults write "$domain" soundEffects -string Off
     defaults write "$domain" keepModelLoaded -bool true
+    [[ $(defaults read "$domain" keepModelLoaded) == 1 ]]
+    [[ $(defaults read "$domain" soundEffects) == Off ]]
+    [[ $(defaults read "$domain" recordingWindow) == Mini ]]
+    if [[ $LAB_CLOSE == true ]]; then close=1; else close=0; fi
+    [[ $(defaults read "$domain" closeAfterTranscription) == "$close" ]]
 done
 cd "$tmp"
 python3 - <<'PY'

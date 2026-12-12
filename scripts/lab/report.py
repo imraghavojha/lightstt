@@ -482,6 +482,9 @@ def main():
         if "manifest" in run[0]:
             m = run[0]["manifest"]
             version_order = " then ".join(f"{name} `{m['sources'][name][:12]}`" for name in m["order"])
+            print(
+                "Mini popup set to close immediately." if m["close"] else "Mini popup with confirmation."
+            )
             print(f"\n{version_order}. Synthetic PCM digest `{m['input']}`.")
         if names[0] == "main":
             missed += scorecard(*run[1:])
