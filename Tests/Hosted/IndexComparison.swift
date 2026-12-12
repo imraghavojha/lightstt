@@ -153,11 +153,95 @@ struct Study {
         print("PASS early save, early deletion, startup read barrier and damaged file preservation")
     }
 
+    /// Before the UI can install the original rows, a save is allowed
+    /// to displace one. An intermediate save is not the final retention set.
+    @MainActor
+    static func rollover() async throws {
+        let fm = FileManager.default
+        let prior = (0..<500).map { entry($0, repeats: 1) }
+        let new = entry(501, repeats: 1)
+        let extra = entry(502, repeats: 1)
+        let original = try JSONEncoder().encode(prior)
+        for undo in [false, true] {
+            let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? fm.removeItem(at: folder) }
+            let directory = folder.appendingPathComponent("Recordings", isDirectory: true)
+            try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+            let file = folder.appendingPathComponent("history.json")
+            try original.write(to: file)
+            let untouched = directory.appendingPathComponent("unrelated.wav")
+            let tail = directory.appendingPathComponent(prior[499].audioFile!)
+            let next = directory.appendingPathComponent(prior[498].audioFile!)
+            let survivor = directory.appendingPathComponent(prior[497].audioFile!)
+            for marker in [untouched, tail, next, survivor] {
+                try Data([1, 2, 3, 4]).write(to: marker)
+            }
+            let archive = HistoryArchive()
+            archive.beginLoading(from: file) {
+                try JSONDecoder().decode([HistoryEntry].self, from: Data(contentsOf: $0))
+            }
+            var acks = 0
+            func submit(_ items: [HistoryEntry]) {
+                archive.save(items, to: file, fallback: nil) { result in
+                    precondition(result.error == nil)
+                    acks += 1
+                }
+            }
+            submit([extra, new])
+            if undo { submit([new]) }
+            _ = await archive.loaded()
+            archive.installed()
+            await archive.flush()
+            precondition(acks == (undo ? 2 : 1))
+            let additions = undo ? [new] : [extra, new]
+            try verify(Data(contentsOf: file), additions + prior.prefix(500 - additions.count))
+            precondition(
+                !fm.fileExists(atPath: tail.path), "unindexed recording survived startup rollover")
+            precondition(fm.fileExists(atPath: next.path) == undo, "removed a reinstated recording")
+            for file in [untouched, survivor] {
+                let bytes = try Data(contentsOf: file)
+                precondition(bytes == Data([1, 2, 3, 4]))
+            }
+        }
+        print("PASS startup rollover and cancellation before install")
+    }
+
+    @MainActor
+    static func deferredDelete() async throws {
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: folder) }
+        let files = folder.appendingPathComponent("Recordings", isDirectory: true)
+        let index = folder.appendingPathComponent("history.json")
+        try fm.createDirectory(at: files, withIntermediateDirectories: true)
+        let removed = entry(42, repeats: 2)
+        let kept = entry(43, repeats: 2)
+        let path = files.appendingPathComponent(removed.audioFile!)
+        let survivor = files.appendingPathComponent(kept.audioFile!)
+        try Data([5]).write(to: path)
+        try Data([6]).write(to: survivor)
+        let archive = HistoryArchive()
+        let unavailable = folder.appendingPathComponent("unavailable")
+        try fm.createDirectory(at: index, withIntermediateDirectories: true)
+        archive.delete([removed.audioFile!, kept.audioFile!], in: files)
+        archive.save([kept], to: index, fallback: nil) { precondition($0.error != nil) }
+        await archive.flush()
+        precondition(fm.fileExists(atPath: path.path), "deleted recording before index commit")
+        try fm.moveItem(at: index, to: unavailable)
+        archive.save([kept], to: index, fallback: nil) { precondition($0.error == nil) }
+        await archive.flush()
+        try verify(Data(contentsOf: index), [kept])
+        precondition(!fm.fileExists(atPath: path.path) && fm.fileExists(atPath: survivor.path))
+        print("PASS audio cleanup waits for successful matching index")
+    }
+
     static func main() async throws {
         let args = CommandLine.arguments
         guard args.count != 1 else {
             try regressions()
             try await startup()
+            try await rollover()
+            try await deferredDelete()
             return
         }
         let count = Int(args[2])!
