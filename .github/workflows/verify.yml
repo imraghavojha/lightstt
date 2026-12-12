@@ -72,3 +72,29 @@ jobs:
         with:
           persist-credentials: false
       - run: scripts/measure/threads.sh --fixtures
+  scratch-control:
+    if: contains(github.event.head_commit.message, '[costs]')
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/measure/threads.sh --state
+  idle-control:
+    if: contains(github.event.head_commit.message, '[costs]')
+    runs-on: macos-26
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          test "$(uname -m)" = arm64
+          clang -fobjc-arc -O2 -framework AppKit scripts/measure/floor.m -o "$RUNNER_TEMP/floor"
+          "$RUNNER_TEMP/floor" &
+          plain=$!
+          "$RUNNER_TEMP/floor" status &
+          status=$!
+          wait "$plain"
+          wait "$status"
