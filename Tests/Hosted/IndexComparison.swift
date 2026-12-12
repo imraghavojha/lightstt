@@ -50,7 +50,7 @@ struct Study {
         precondition(
             fields == [
                 "id", "text", "date", "audioFile", "inputName", "modelName", "recordingDuration",
-                "processingDuration", "mode", "segments", "waveform",
+                "processingDuration", "mode", "inputGapMinimumMS", "segments", "waveform",
             ], "Add coverage for each new field")
         func roundTrip() throws {
             try writer.save(items, to: file)
@@ -66,7 +66,7 @@ struct Study {
                 try roundTrip()
                 items[n].text = "e\u{301}"
                 items[n].inputName = "e\u{301}"
-            case 1: items[n].id = items[n + 1].id
+            case 1: items[n].id = items[(n + 1) % items.count].id
             case 2: items[n].modelName = nil
             case 3: items[n].recordingDuration = Double(i)
             case 4: items[n].processingDuration = nil
@@ -83,6 +83,10 @@ struct Study {
                 try changed.write(to: file)
             default: try Data([0x5b, 0x5d]).write(to: file)
             }
+            try roundTrip()
+        }
+        for gap: UInt16? in [10, 100, 1000, nil] {
+            items[499].inputGapMinimumMS = gap
             try roundTrip()
         }
         let before = try Data(contentsOf: file)

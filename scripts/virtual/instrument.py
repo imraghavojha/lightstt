@@ -179,6 +179,7 @@ def install(root):
             hal,
             "    var testGap:Bool",
             """    func verifySignal(_ index:Int, _ audio:PCM16k) {
+        precondition(timingGap == render.clock.longest)
         render.audit.check(index:index,format:format,clock:render.clock,audio:audio)
     }
     var testGap:Bool""",
