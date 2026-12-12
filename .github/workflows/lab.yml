@@ -247,3 +247,4 @@ jobs:
           persist-credentials: false
       - run: scripts/virtual/oracle.sh
       - run: scripts/virtual/fixture.sh
+      - run: scripts/virtual/run.sh
