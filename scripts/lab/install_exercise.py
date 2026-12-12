@@ -29,6 +29,8 @@ replace('History/HistoryLibrary.swift',
         'FileManager.default.temporaryDirectory.appendingPathComponent(\n                "LightTTS-Fixture", isDirectory: true)',
         'URL(fileURLWithPath: ProcessInfo.processInfo.environment["LAB_HISTORY"]!, isDirectory: true)')
 extend('AppController.swift', '''extension AppController {
+    func exerciseRefresh() { modelSession.warmOnAC() }
+    var exerciseWarming: String? { modelSession.engine.snapshot.warming?.modelID }
     var exerciseLoaded: String? { modelSession.engine.snapshot.loaded?.modelID }
 }''')
 extend('Views/MenuBar/MenuBarController.swift', '''extension MenuBarController {
