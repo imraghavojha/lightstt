@@ -216,3 +216,19 @@ jobs:
           cp scripts/input/driver.py scripts/lab/resources.py "$RUNNER_TEMP"
           cd "$RUNNER_TEMP"
           python3 -u driver.py
+  array-cost:
+    if: contains(github.event.head_commit.message, '[array-cost]')
+    runs-on: macos-26
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          test "$(uname -m)" = arm64
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          clang -O2 -fobjc-arc -dynamiclib -framework Foundation scripts/lab/resources.m -o "$RUNNER_TEMP/resources.dylib"
+          swiftc -parse-as-library -O scripts/input/BufferCost.swift -o "$RUNNER_TEMP/buffer"
+          cp scripts/input/buffer.py scripts/lab/resources.py "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP"
+          python3 -u buffer.py ./buffer
