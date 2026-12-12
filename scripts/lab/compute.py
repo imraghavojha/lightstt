@@ -43,33 +43,33 @@ for epoch in range(8):
     def order(i):
         row = [arms[(k + i + epoch) % 4] for k in (0, 1, 3, 2)]
         return row[::-1] if (epoch // 4) % 2 else row
-    workers = {}
     plan = clips * 2 + ["short", "brief", "short", "long"]
     rng.shuffle(plan)
     plan = ["short", *plan, "extended", "short", "short"]
-    try:
-        for arm in order(0):
-            w = workers[arm] = Worker(arm)
+    # Four co-resident V3 helpers caused hundreds of MiB of disk reads
+    # per request. Only keep the resident worker a user would actually have.
+    rows = [{} for _ in plan]
+    texts = [{} for _ in plan]
+    for arm in order(0):
+        w = Worker(arm)
+        try:
             w.request("warm", model=model)
             metrics[arm + ".load"].append([(monotonic() - w.start) * 1000, *sample(w.pid)])
-        for i, name in enumerate(plan):
-            phase = "first" if not i else "extended" if name == "extended" else "warm"
-            epoch_data = {}
-            group = {}
-            for arm in order(i+1):
-                row = group[arm] = workers[arm].transcribe(name)
+            for i, name in enumerate(plan):
+                phase = "first" if not i else "extended" if name == "extended" else "warm"
+                epoch_data = texts[i]
+                row = rows[i][arm] = w.transcribe(name)
                 metrics[arm + "." + phase].append(row)
-            matches = [int(epoch_data[arm] == reference[name]) for arm in arms]
-            for arm, ok in zip(arms, matches):
-                errors[arm] += 1 - ok
-            report("compute.trial", [epoch, i, name, matches, *[group[a] for a in arms]])
-        sleep(2)
-        for arm, w in workers.items():
+            sleep(2)
             metrics[arm + ".settled"].append(sample(w.pid))
             w.close()
-    finally:
-        for w in workers.values():
+        finally:
             w.abort()
+    for i, name in enumerate(plan):
+        matches = [int(texts[i][arm] == reference[name]) for arm in arms]
+        for arm, ok in zip(arms, matches):
+            errors[arm] += 1 - ok
+        report("compute.trial", [epoch, i, name, matches, *[rows[i][a] for a in arms]])
 for key, rows in metrics.items():
     report("compute." + key, summary(rows))
 for arm in arms:
