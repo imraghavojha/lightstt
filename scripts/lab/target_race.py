@@ -36,9 +36,16 @@ try:
             Path("switched").unlink(missing_ok=True)
             ack(a, 1)
             ack(sender, 2)
-            assert sender.expect("handoff", bytes([144 + mode])) == mode
+            if mode == 2:
+                print("LAB recipient.action", sender.expect("method", bytes([146])))
+                assert sender.expect("handoff") == mode
+            else:
+                assert sender.expect("handoff", bytes([144 + mode])) == mode
             ack(b, 7)
             Path("switched").touch()
+            if mode != 0:
+                # The return handoff has already occurred when mode == 2.
+                if mode == 1: print("LAB recipient.action", sender.expect("method"))
             publication = sender.expect("posted")
             assert sender.expect("ack") == 144 + mode
             time.sleep(0.15)
