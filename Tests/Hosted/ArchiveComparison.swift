@@ -16,6 +16,11 @@ struct ArchiveComparison {
     }
 
     static func check(_ input: [Float]) {
+        for bins in [1, 3, 4, 7, 48, 61] {
+            let before = OriginalProcessing.waveform(input, bins: bins)
+            let after = AudioProcessing.waveform(input, bins: bins)
+            precondition(before.elementsEqual(after) { $0.bitPattern == $1.bitPattern })
+        }
         let a = OriginalProcessing.speechSegments(input)
         let b = AudioProcessing.speechSegments(input)
         precondition(
@@ -132,6 +137,19 @@ struct ArchiveComparison {
         if args.count > 1 {
             try run(args[1], seconds: Int(args[2])!, repeats: Int(args[3])!, at: root)
             return
+        }
+        let silence = PCM16k(positiveZeroFrames: 16_000 * 3600 + 29)
+        for normalize in [true, false] {
+            let kept = AudioProcessing.prepare(silence, removeSilence: false, normalize: normalize)
+            precondition(kept.isZeroFilled)
+            var frames = 0
+            kept.readChunks { chunk in
+                precondition(chunk.count <= 64_000 && chunk.allSatisfy { $0.bitPattern == 0 })
+                frames += chunk.count
+            }
+            precondition(frames == silence.count)
+            let cut = AudioProcessing.prepare(silence, removeSilence: true, normalize: normalize)
+            precondition(cut.isEmpty)
         }
         check([])
         check([-0.0, 0, -1, 1, .nan, .greatestFiniteMagnitude])

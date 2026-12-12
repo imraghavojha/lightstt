@@ -89,6 +89,17 @@ public struct PCM16k: Equatable, Sendable {
     /// need a contiguous result may still use withSamples.
     public func readChunks(_ accept: (UnsafeBufferPointer<Float>) throws -> Void) rethrows {
         if case .edited(let stream) = storage { return try stream.read(accept) }
+        if case .zeroFill(let frames) = storage {
+            let batch = [Float](repeating: 0, count: min(frames, 4 * PCM16k.sampleRate))
+            return try batch.withUnsafeBufferPointer { zeroes in
+                var remaining = frames
+                while remaining > 0 {
+                    let count = min(remaining, zeroes.count)
+                    try accept(UnsafeBufferPointer(rebasing: zeroes[..<count]))
+                    remaining -= count
+                }
+            }
+        }
         try withSamples(accept)
     }
 
