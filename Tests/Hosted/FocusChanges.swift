@@ -78,7 +78,7 @@ import LightTTSRuntime
         var occurrences = 0
         var local = 0
         var enabled = 0
-        var menu = 0
+        var commandCount = 0
         override func performKeyEquivalent(with event: NSEvent) -> Bool {
             if event.keyCode == 9 { occurrences += 1 }
             return super.performKeyEquivalent(with:event)
@@ -144,7 +144,7 @@ import LightTTSRuntime
             NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 if let self, event.keyCode == 9 {
                     self.editor.local += 1
-                    if event.modifierFlags.contains(.command) { self.editor.menu += 1 }
+                    if event.modifierFlags.contains(.command) { self.editor.commandCount += 1 }
                     if edit.item(at:0)?.isEnabled == true { self.editor.enabled += 1 }
                 }
                 return event
@@ -174,7 +174,7 @@ import LightTTSRuntime
                 editor.keyPress = 0
                 editor.occurrences = 0
                 editor.local = 0
-                editor.menu = 0
+                editor.commandCount = 0
                 editor.enabled = 0
                 editor.string = ""
                 editor.userCopy = mode == .afterPaste
@@ -188,7 +188,7 @@ import LightTTSRuntime
                 editor.keyPress = 0
                 editor.occurrences = 0
                 editor.local = 0
-                editor.menu = 0
+                editor.commandCount = 0
                 editor.enabled = 0
                 editor.string = ""
                 await focus(editor)
@@ -198,7 +198,8 @@ import LightTTSRuntime
                 require(editor.string.isEmpty || inserted)
                 require(board.string(forType: .string) == sentinel)
                 let hostFlags = (panel.isKeyWindow ? 1 : 0) + (panel.firstResponder === editor ? 2 : 0)
-                let vCounts = editor.local * 10000 + editor.menu * 1000 + editor.enabled * 100 + editor.occurrences * 10 + editor.keyPress
+                let components = [editor.local,editor.commandCount,editor.enabled,editor.occurrences,editor.keyPress]
+                let vCounts = components.reduce(0) { $0*10+$1 }
                 signal("route", hostFlags * 100000 + vCounts)
                 signal("receipt", 100 * editor.returns + 10 * editor.received + (inserted ? 1 : 0))
             case 3:
