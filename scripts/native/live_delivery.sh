@@ -7,4 +7,5 @@ mkdir -p "$tmp/Tests/Hosted"
 cp Tests/Hosted/PasteExercise.swift "$tmp/Tests/Hosted/"
 root=$PWD
 cd "$tmp"
+python3 "$root/scripts/native/observe_paste.py"
 "$root/scripts/lab/delivery.sh"
