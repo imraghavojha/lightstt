@@ -21,6 +21,7 @@ def forbid(path, patterns):
 
 forbid(app/'AppController.swift', [
     'AVAudioEngine\\(', 'NSPanel\\(', 'RecordingPanel\\(', 'NSPasteboard',
+    r'ModelStore\.(download|delete|import)', r'URLSession\.', r'CloudKeychain\.save',
     'HistoryPersistence\\(', 'nonisolated\\(unsafe\\)', 'pushOwnsRecording', 'mouseOwnsRecording',
     r'\bgeneration\s*\+=', r'\bstate\s*=\s*"',
 ])

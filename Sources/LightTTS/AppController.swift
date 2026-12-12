@@ -3,7 +3,6 @@ import AppKit
 import SwiftUI
 import AVFoundation
 import ApplicationServices
-import CryptoKit
 import LightTTSCore
 
 import ServiceManagement
@@ -12,7 +11,6 @@ import Darwin
 import IOKit.ps
 
 
-@MainActor final class ModelProgress: ObservableObject { @Published var value: Double = 0 }
 
 @MainActor final class AppController: NSObject, ObservableObject, RecordingActions {
     @Published private var session = RecordingSession() {
@@ -37,7 +35,7 @@ import IOKit.ps
     @Published var historySearch = ""
     @Published var historySearchVisible = false
     @Published var selectedHistory: HistoryEntry?
-        @Published var showAdvanced = false
+    @Published var showAdvanced = false
     @Published var playingHistoryID: UUID?
     @Published var historySegmented = false
     @Published var reprocessingHistoryID: UUID?
@@ -45,12 +43,9 @@ import IOKit.ps
     private var segmentStop: DispatchWorkItem?
     private var historyPlayer: AVAudioPlayer?
     @Published var loginEnabled = false
-    @Published var models: [Model] = []
-    @Published var busyModel: String?
-    @Published var modelOperation: String?
-    let modelProgress = ModelProgress()
+    let library = ModelLibrary()
+    var models: [Model] { library.models }
     var onCatalogReady: (() -> Void)?
-    private var downloadTask: Task<Void, Never>?
     private lazy var transcriptionService = makeNativeTranscriptionService(resolveModel: { [weak self] id in
         guard let model = self?.models.first(where: { $0.id == id }), ModelStore.exists(model) else {
             throw SpeechError.model("Download a model in Models settings first.")
@@ -116,6 +111,9 @@ import IOKit.ps
     func refreshModelIdleTimeout() { if state == "idle" || state == "error" { scheduleEngineUnload() } }
     override init() {
         super.init()
+        library.onChange = { [weak self] in self?.objectWillChange.send() }
+        library.onMessage = { [weak self] in self?.message = $0 }
+        library.onInvalidation = { [weak self] in self?.transcriptionService.invalidate(modelID: $0) }
         let historyURL = self.historyURL
         Task {
             let data = await Task.detached(priority: .utility) { () -> ([Model], [HistoryEntry]) in
@@ -125,7 +123,7 @@ import IOKit.ps
                 return (catalog + custom, Array(history.prefix(500)))
             }.value
 
-            self.models = data.0
+            self.library.installCatalog(data.0)
             if CommandLine.arguments.contains("--ui-fixture") {
                 var sample = HistoryEntry(text: "A short sample transcription for the settings preview.", date: Date())
                 sample.inputName = "Sample microphone"; sample.modelName = "Whisper Tiny"; sample.recordingDuration = 2.7; sample.processingDuration = 0.4; sample.mode = "Voice to text"
@@ -155,6 +153,7 @@ import IOKit.ps
             Task { @MainActor in controller.powerChanged() }
         }, Unmanaged.passUnretained(self).toOpaque())?.takeRetainedValue()
         if let powerSource { CFRunLoopAddSource(CFRunLoopGetMain(), powerSource, .defaultMode) }
+        updateResidency()
         popup.cancel = { [weak self] in self?.cancel() }
         popup.redisplay = { [weak self] in self?.showPanel() }
         defaultsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
@@ -205,11 +204,16 @@ import IOKit.ps
         transcriptionService.invalidate(modelID: nil)
         if onACPower { warmSelected() }
     }
-    private var onACPower: Bool {
+    private var cachedACPower = AppController.readPower()
+    private var onACPower: Bool { powerSource == nil ? Self.readPower() : cachedACPower }
+    private static func readPower() -> Bool {
         guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(), let source = IOPSGetProvidingPowerSourceType(info)?.takeUnretainedValue() else { return false }
         return source as String == kIOPSACPowerValue
     }
     private func powerChanged() {
+        let next = Self.readPower()
+        guard cachedACPower != next else { return }
+        cachedACPower = next
         updateResidency()
         if onACPower { warmSelected() }
     }
@@ -383,9 +387,7 @@ import IOKit.ps
         Diagnostics.shared.record(.stop)
         LaunchTrace.mark("stop-enter")
 
-        let stopFocus = sessionAutoPaste ? insertionService.captureAtStop() : FocusTicket {
-            FocusResult(target: nil, disposition: .unavailable)
-        }
+        let stopFocus = sessionAutoPaste ? insertionService.captureAtStop() : NativeFocusCapture.copyTicket()
         LaunchTrace.mark("recording-stopped")
         let finishedCapture = captureService.stop()
         let rawSamples = testAudio ?? finishedCapture?.pcm.samples ?? []
@@ -687,128 +689,9 @@ import IOKit.ps
             } else if changedFolder { self.historyWarning = "History folder unavailable. Using Application Support instead." }
             else if !result.fellBack && self.historyWarning?.contains("History could not be saved:") == true { self.historyWarning = nil }
     }
-    func importLocalModel(engine: String = "whisper", version: String = "") {
-        let panel = NSOpenPanel(); panel.canChooseDirectories = engine != "whisper"; panel.canChooseFiles = true; panel.allowsMultipleSelection = false
-
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        guard busyModel == nil else { message = "Wait for the current model operation to finish."; return }
-        let id = "custom-" + UUID().uuidString
-        busyModel = id; modelOperation = "Importing model…"
-        Task {
-            do {
-                let model = try await Task.detached(priority: .userInitiated) { () throws -> Model in
-                    var model = Model(id: id, name: url.lastPathComponent, engine: engine, version: version.isEmpty ? nil : version)
-                    if engine == "whisper" { try ModelStore.importFile(url, id: id) }
-                    else {
-                        let isDirectory = (try url.resourceValues(forKeys: [.isDirectoryKey])).isDirectory == true
-                        let source = isDirectory && !url.lastPathComponent.hasSuffix(".mlmodelc") ? url : url.deletingLastPathComponent()
-                        if engine == "sherpa" { model.files = try SherpaModelFiles.requiredFiles(version).map { ModelFile(path: $0, url: source.appendingPathComponent($0), size: 0, sha256: "") } }
-                        try ModelStore.importDirectory(source, model: model)
-                    }
-                    return model
-                }.value
-                addCustom(model)
-            } catch { message = error.localizedDescription }
-            busyModel = nil; modelOperation = nil
-        }
-    }
-    func importRemoteModel(_ address: String, sha256: String) {
-        let input = address.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolved: String
-        if !input.contains("://"), input.split(separator: "/").count == 2 {
-            resolved = "https://huggingface.co/\(input)/resolve/main/ggml-model.bin"
-        } else { resolved = input }
-        guard let url = URL(string: resolved), url.scheme?.lowercased() == "https" else { message = "Enter a valid HTTPS model URL or Hugging Face owner/repository."; return }
-        guard sha256.count == 64, sha256.allSatisfy({ $0.isHexDigit }) else { message = "Enter the model SHA-256."; return }
-        let model = Model(id: "custom-" + UUID().uuidString, name: url.lastPathComponent, engine: "whisper", url: url, sha256: sha256.lowercased())
-        addCustom(model); download(model)
-    }
-    func importModelRepository(_ address: String, engine: String, version: String) {
-        let value = address.trimmingCharacters(in: .whitespacesAndNewlines)
-        let raw = value.replacingOccurrences(of: "https://huggingface.co/", with: "").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let parts = raw.split(separator: "/")
-        guard parts.count >= 2, (parts.count == 2 || parts[2] == "resolve" || parts[2] == "blob"), parts.prefix(2).allSatisfy({ $0.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "-_.".contains($0)) } }) else { message = "Enter a Hugging Face owner/repository or file URL."; return }
-        let repo = parts.prefix(2).joined(separator: "/")
-        Task {
-            do {
-                guard let api = URL(string: "https://huggingface.co/api/models/\(repo)?blobs=true") else { throw SpeechError.model("Invalid repository") }
-                let (data, response) = try await URLSession.shared.data(from: api)
-                guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode), let json = try JSONSerialization.jsonObject(with: data) as? [String: Any], let revision = json["sha"] as? String, let siblings = json["siblings"] as? [[String: Any]] else { throw SpeechError.model("Cannot read repository metadata") }
-                let names: [String]
-                if engine == "sherpa" { names = try SherpaModelFiles.requiredFiles(version) }
-                else {
-                    let prefixes: [String] = engine == "canary" ? ["EncoderInt4.mlmodelc/", "DecoderInt4.mlmodelc/", "Projection.mlmodelc/", "Preprocessor.mlmodelc/"] : ["Encoder.mlmodelc/", "Decoder.mlmodelc/", "Decoderv2.mlmodelc/", "JointDecision.mlmodelc/", "JointDecisionv3.mlmodelc/", "Jointerv2.mlmodelc/", "Preprocessor.mlmodelc/"]
-                    names = siblings.compactMap { $0["rfilename"] as? String }.filter { name in prefixes.contains(where: { name.hasPrefix($0) }) || ["vocab.json", "parakeet_vocab.json", "parakeet_v3_vocab.json", "config.json", "metadata.json"].contains(name) }
-                    guard !names.isEmpty else { throw SpeechError.model("Repository does not contain compatible Core ML files") }
-                }
-                var files: [ModelFile] = []
-                for name in names {
-                    guard let entry = siblings.first(where: { $0["rfilename"] as? String == name }), let size = (entry["size"] as? NSNumber)?.int64Value, name.split(separator: "/").allSatisfy({ $0 != "." && $0 != ".." && $0.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "-_.".contains($0)) } }), let url = URL(string: "https://huggingface.co/\(repo)/resolve/\(revision)/\(name)") else { throw SpeechError.model("Repository is missing \(name)") }
-                    var checksum = (entry["lfs"] as? [String: Any])?["sha256"] as? String
-                    if checksum == nil {
-                        guard size <= 2_000_000 else { throw SpeechError.model("Repository is missing a checksum for \(name)") }
-                        let (contents, reply) = try await URLSession.shared.data(from: url)
-                        guard let response = reply as? HTTPURLResponse, (200..<300).contains(response.statusCode), Int64(contents.count) == size else { throw SpeechError.model("Cannot read \(name)") }
-                        checksum = SHA256.hash(data: contents).map { String(format: "%02x", $0) }.joined()
-                    }
-                    guard let checksum else { throw SpeechError.model("Missing checksum") }
-                    files.append(ModelFile(path: name, url: url, size: size, sha256: checksum))
-                }
-                var model = Model(id: "custom-" + UUID().uuidString, name: repo, engine: engine, version: version)
-                model.files = files; model.size = files.reduce(0) { $0 + $1.size }; addCustom(model); download(model)
-            } catch { message = error.localizedDescription }
-        }
-    }
-    func importModelManifest(_ address: String, engine: String, version: String) {
-        guard let manifestURL = URL(string: address), ["https", "http"].contains(manifestURL.scheme?.lowercased() ?? "") else { message = "Enter an HTTP(S) manifest URL."; return }
-        Task {
-            do {
-                let (data, response) = try await URLSession.shared.data(from: manifestURL)
-                guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode), data.count <= 2_000_000 else { throw SpeechError.model("Cannot read model manifest") }
-                let files = try JSONDecoder().decode([ModelFile].self, from: data)
-                guard !files.isEmpty, files.count <= 10_000, files.allSatisfy({ file in file.size > 0 && file.size <= 20_000_000_000 && !file.path.isEmpty && file.sha256.count == 64 && file.sha256.allSatisfy(\.isHexDigit) && ["https", "http"].contains(file.url.scheme?.lowercased() ?? "") && !file.path.hasPrefix("/") && file.path.split(separator: "/").allSatisfy { $0 != "." && $0 != ".." } }) else { throw SpeechError.model("Model manifest has invalid files") }
-                if engine == "sherpa" { let names = try Set(SherpaModelFiles.requiredFiles(version)); guard names.isSubset(of: Set(files.map(\.path))) else { throw SpeechError.model("Manifest is missing model files") } }
-                var model = Model(id: "custom-" + UUID().uuidString, name: manifestURL.lastPathComponent, engine: engine, version: version)
-                model.files = files; model.size = files.reduce(0) { $0 + $1.size }; addCustom(model); download(model)
-            } catch { message = error.localizedDescription }
-        }
-    }
-    func addCloudModel(provider: CloudProvider, name: String, address: String, key: String, fallbackID: String?) throws {
-        let modelName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !modelName.isEmpty, provider == .compatible || provider.models.contains(modelName) else { throw SpeechError.model("Choose a supported model.") }
-        let endpoint: URL?
-        if provider == .compatible {
-            guard let url = URL(string: address.trimmingCharacters(in: .whitespacesAndNewlines)), url.scheme?.lowercased() == "https", url.host != nil, url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else { throw SpeechError.model("Enter a valid HTTPS base URL.") }
-            endpoint = url
-        } else { endpoint = nil }
-        let id = "custom-" + UUID().uuidString
-        try CloudKeychain.save(key, id: id)
-        var model = Model(id: id, name: "\(provider.title) · \(modelName)", engine: "cloud")
-        model.cloudProvider = provider; model.cloudModel = modelName; model.cloudEndpoint = endpoint; model.fallbackID = fallbackID
-        addCustom(model)
-    }
-    private func addCustom(_ model: Model) {
-        models.append(model)
-        let custom = models.filter { $0.id.hasPrefix("custom-") }
-        if let data = try? JSONEncoder().encode(custom) { UserDefaults.standard.set(data, forKey: "customModels") }
-    }
-    func deleteModel(_ model: Model) {
-        guard busyModel == nil else { return }
-        busyModel = model.id; modelOperation = "Deleting model…"
-        Task {
-            do {
-                try await Task.detached(priority: .userInitiated) { if ModelStore.exists(model) { try ModelStore.delete(model) } }.value
-                if model.id.hasPrefix("custom-") { models.removeAll { $0.id == model.id }; let custom = models.filter { $0.id.hasPrefix("custom-") }; UserDefaults.standard.set(try JSONEncoder().encode(custom), forKey: "customModels") }
-                if UserDefaults.standard.string(forKey: "selectedModel") == model.id { UserDefaults.standard.set(ModelDefaults.selectedModel, forKey: "selectedModel"); unloadEngine() }
-                transcriptionService.invalidate(modelID: model.id)
-            } catch { message = error.localizedDescription }
-            busyModel = nil; modelOperation = nil; objectWillChange.send()
-        }
-    }
-    func cancelDownload() { downloadTask?.cancel() }
-
     func beginQuit() {
-        downloadTask?.cancel(); processing?.cancel()
+        if let powerSource { CFRunLoopSourceInvalidate(powerSource) }
+        library.cancelDownload(); processing?.cancel()
         pendingHistoryReprocess = nil
         endDucking()
         if state != "idle" { cancel() }
@@ -817,18 +700,7 @@ import IOKit.ps
     func finishQuit() async {
         await audioDucking.waitForRestoration()
         await archive.flush()
-        await downloadTask?.value
-    }
-
-    func download(_ model: Model) {
-        guard busyModel == nil else { return }
-        busyModel = model.id; modelProgress.value = 0
-        downloadTask = Task {
-            do { try await ModelStore.download(model) { [weak self] value in Task { @MainActor in self?.modelProgress.value = value } } }
-            catch is CancellationError { message = "Download canceled. You can resume it." }
-            catch { message = error.localizedDescription }
-            busyModel = nil; downloadTask = nil; objectWillChange.send()
-        }
+        await library.finishDownload()
     }
 
 }

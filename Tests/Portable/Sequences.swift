@@ -189,6 +189,24 @@ struct Sequences {
             totals[2] += sim.faults
             totals[3] += sim.writes.count
         }
+        let board = Simulation()
+        let service = InsertionService(
+            focus: board, clipboard: board,
+            options: {
+                InsertionOptions(
+                    simulateTyping: false, sendOnShift: false, restoreClipboard: false,
+                    allowClipboardHistory: false)
+            }, accessibilityGranted: { false }, shiftHeld: { false })
+        for autoPaste in [false, true] {
+            let receipt = SubmissionReceipt(mayPublish: { false })
+            let ticket = FocusTicket(receipt: receipt) {
+                FocusResult(target: nil, disposition: .unavailable)
+            }
+            let result = await service.deliver("example", to: ticket, autoPaste: autoPaste) { true }
+            precondition(
+                board.writes.isEmpty && result.delivery == .historyOnly && !receipt.submitted,
+                "overwrote newer clipboard")
+        }
         var input = InputHealth(now: 0)
         precondition(input.signal == .waiting && input.stalled(now: 2))
         input.receive(level: 0, now: 3)

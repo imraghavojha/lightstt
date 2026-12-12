@@ -55,9 +55,10 @@ precondition(waveform.count == 10 && waveform.allSatisfy { $0 > 0 && $0 <= 1 })
 print("Waveform checks passed")
 final class FakeVolume: OutputVolumeControlling {
     var values: [UInt32: Float] = [1: 0.8, 2: 0.4]
+    var ignoreCommands = false
     var quantize = false
     func volumes() -> [(UInt32, Float)] { values.sorted { $0.key < $1.key }.map { ($0.key, $0.value) } }
-    func setVolume(_ value: Float, channel: UInt32) { values[channel] = quantize ? (value * 10).rounded() / 10 : value }
+    func setVolume(_ value: Float, channel: UInt32) { guard !ignoreCommands else { return }; values[channel] = quantize ? (value * 10).rounded() / 10 : value }
 }
 for factor: Float in [0, 0.3] {
     let output = FakeVolume(), session = OutputVolumeSession(controller: output)
@@ -67,6 +68,20 @@ for factor: Float in [0, 0.3] {
     precondition(output.values[1] == 0.8 && output.values[2] == 0.4)
 }
 print("Output volume restoration checks passed")
+
+let ignored = FakeVolume(), ignoredSession = OutputVolumeSession(controller: ignored)
+ignored.values = [0: 0.03]
+ignored.ignoreCommands = true
+precondition(!ignoredSession.begin(factor: 0))
+ignored.ignoreCommands = false
+precondition(ignoredSession.begin(factor: 0))
+ignored.ignoreCommands = true
+precondition(ignoredSession.end() == .unconfirmed)
+precondition(ignoredSession.end() == .unchanged)
+let tinyChange = FakeVolume(), tinySession = OutputVolumeSession(controller: tinyChange)
+precondition(tinySession.begin(factor: 0))
+tinyChange.values[1] = 0.0001
+precondition(tinySession.end() == .userAdjusted && tinyChange.values[1] == 0.0001)
 
 let changedOutput = FakeVolume(), changedSession = OutputVolumeSession(controller: changedOutput)
 changedSession.begin(factor: 0.3); changedOutput.values[1] = 0.5; changedSession.end()

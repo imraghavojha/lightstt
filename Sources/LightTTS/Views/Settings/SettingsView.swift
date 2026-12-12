@@ -24,7 +24,7 @@ struct SettingsView: View {
                 if controller.settingsSelection != "Models" && controller.settingsSelection != "Library" && !(controller.settingsSelection == "Configuration" && controller.showAdvanced) {
                     header
                 }
-                if let operation = controller.modelOperation { HStack { ProgressView().controlSize(.small); Text(operation).font(.caption); Spacer() }.padding(.horizontal, 16).padding(.vertical, 4) }
+                if let operation = controller.library.modelOperation { HStack { ProgressView().controlSize(.small); Text(operation).font(.caption); Spacer() }.padding(.horizontal, 16).padding(.vertical, 4) }
                 switch controller.settingsSelection {
                 case "Sound": SoundPageView(controller: controller)
                 case "Models": ModelsPageView(controller: controller, deleting: $dialog.deleting)
@@ -35,7 +35,7 @@ struct SettingsView: View {
         }.frame(minWidth: 750, minHeight: 508, maxHeight: .infinity)
         .foregroundStyle(dark ? Color(red: 233/255, green: 233/255, blue: 234/255) : Color(white: 0.30)).preferredColorScheme(effectiveTheme == "Dark" ? .dark : effectiveTheme == "Light" ? .light : nil).defaultAppStorage(CommandLine.arguments.contains("--ui-fixture") ? SettingsDefaults.store : .standard)
         .background(ConfirmationFrameOverlay(model: dialog.deleting, name: dialog.deleting?.name ?? "", cancel: { dialog.deleting = nil }, delete: { model in
-            controller.deleteModel(model); dialog.deleting = nil
+            controller.library.deleteModel(model); dialog.deleting = nil
         }))
     }
 }

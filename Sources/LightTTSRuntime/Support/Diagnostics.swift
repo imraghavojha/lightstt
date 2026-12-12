@@ -8,7 +8,7 @@ public final class Diagnostics: @unchecked Sendable {
         case waiting, silent, receiving, inputStalled, disconnected, stop, cancel, failure
         case warming, ready, inference, reply, engineFailure, timeout, unloaded
         case pauseRequested, pauseObserved, pauseUnconfirmed, resumeRequested, resumeObserved
-        case volumeChanged, volumeRestored, volumeUnconfirmed
+        case volumeChanged, volumeAdjusted, volumeRestored, volumeUnconfirmed
         case clipboardVerified, clipboardConflict, pastePosted, historySaved, historyFailed
         case popupShown, popupHidden, fileInput
     }
@@ -18,9 +18,10 @@ public final class Diagnostics: @unchecked Sendable {
         let event: Event
     }
     private struct Report: Encodable {
-        let schema = 1
+        let schema = 2
         let version: String
         let build: String
+        let revision: String?
         let events: [Entry]
     }
     private let lock = NSLock()
@@ -54,8 +55,12 @@ public final class Diagnostics: @unchecked Sendable {
             else { return "0" }
             return text
         }
+        let revision = Bundle.main.object(forInfoDictionaryKey: "LightTTSRevision") as? String
         let report = Report(
             version: version("CFBundleShortVersionString"), build: version("CFBundleVersion"),
+            revision: revision.flatMap { value in
+                value.count == 12 && value.allSatisfy { $0.isASCII && $0.isHexDigit } ? value : nil
+            },
             events: snapshot)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]

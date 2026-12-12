@@ -121,6 +121,7 @@ class App:
         self.ready = (clock()-self.launch)*1000
         self.helper = None
         self.rows = []
+        self.first = True
         self.peak = 0
         self.sampling = threading.Event()
 
@@ -156,6 +157,9 @@ class App:
                 report('delivery failed after stages',list(self.stages(pos)))
                 raise RuntimeError('missing clipboard delivery')
             time.sleep(.001)
+        if self.first:
+            self.first = False
+            report(self.name+' launch through first observed text ms',round((clock()-self.launch)*1000,3))
         if text.value != reference:
             changed[self.name] += 1
         if re.findall(rb'\w+', text.value.lower()) != b'the quick brown fox jumps over the lazy dog'.split():

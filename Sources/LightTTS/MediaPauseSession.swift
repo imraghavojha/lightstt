@@ -149,15 +149,23 @@ final class OutputVolumeSession {
         for (channel, value) in originals { controller.setVolume(value * factor, channel: channel) }
         let readback = Dictionary(uniqueKeysWithValues: controller.volumes())
         previous = originals.compactMap { channel, original in
-            guard let applied = readback[channel], abs(applied - original * factor) <= 0.05 else { return nil }
+            guard let applied = readback[channel], factor == 0 ? applied == 0 : abs(applied - original * factor) <= 0.05 && (original == 0 || applied < original) else { return nil }
             return (channel, original, applied)
         }
         return !originals.isEmpty && previous.count == originals.count
     }
-    func end() {
+    enum Restoration { case unchanged, restored, userAdjusted, unconfirmed }
+
+    @discardableResult func end() -> Restoration {
+        guard !previous.isEmpty else { return .unchanged }
+        defer { previous = [] }
         let current = Dictionary(uniqueKeysWithValues: controller.volumes())
-        for entry in previous where current[entry.channel].map({ abs($0 - entry.applied) < 0.001 }) == true { controller.setVolume(entry.original, channel: entry.channel) }
-        previous = []
+        let owned = previous.filter { current[$0.channel] == $0.applied }
+        for entry in owned { controller.setVolume(entry.original, channel: entry.channel) }
+        let observed = Dictionary(uniqueKeysWithValues: controller.volumes())
+        guard previous.allSatisfy({ current[$0.channel] != nil }),
+              owned.allSatisfy({ observed[$0.channel] == $0.original }) else { return .unconfirmed }
+        return owned.count == previous.count ? .restored : .userAdjusted
     }
 }
 

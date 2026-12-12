@@ -105,7 +105,7 @@ struct ModelsPageView: View {
         }
         .task { rebuildVisible(); refreshInstalled(); await ModelStore.refreshAppleStatus() }
         .onChange(of: controller.models) { _ in rebuildVisible(); refreshInstalled() }
-        .onChange(of: controller.busyModel) { _ in refreshInstalled() }
+        .onChange(of: controller.library.busyModel) { _ in refreshInstalled() }
         .onChange(of: deleting?.id) { _ in if deleting == nil { refreshInstalled() } }
         .onChange(of: ui.query) { _ in rebuildVisible() }
         .onChange(of: ui.installedOnly) { _ in rebuildVisible() }
@@ -149,8 +149,8 @@ struct ModelsPageView: View {
                         Image(systemName: "waveform").foregroundStyle(.secondary).frame(width: 24, height: 21).background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 5)).frame(width: compact ? 30 : 42, alignment: .leading)
                         ratings(model).frame(width: compact ? 85 : 112, alignment: .leading)
                         HStack(spacing: 6) {
-                            if controller.busyModel == model.id && controller.modelOperation != nil { ProgressView().controlSize(.small) }
-                            else if controller.busyModel == model.id { ModelProgressView(progress: controller.modelProgress, cancel: controller.cancelDownload, detail: false) }
+                            if controller.library.busyModel == model.id && controller.library.modelOperation != nil { ProgressView().controlSize(.small) }
+                            else if controller.library.busyModel == model.id { ModelProgressView(progress: controller.library.modelProgress, cancel: controller.library.cancelDownload, detail: false) }
                             else if model.engine == "cloud" { Image(systemName: "cloud").foregroundStyle(.secondary); action(model) }
                             else { Text(size(model)).font(.system(size: 12, weight: .medium)); action(model) }
                         }.frame(width: 100, alignment: .trailing)
@@ -186,10 +186,10 @@ struct ModelsPageView: View {
             HStack(spacing: 8) {
                 if ui.installed?.contains(model.id) == true {
                     Button(selectedModel == model.id ? "Selected" : "Use in all modes") { selectedModel = model.id; controller.reloadSelectedModel() }.buttonStyle(FooterButton()).disabled(selectedModel == model.id)
-                    Button { deleting = model } label: { Image(systemName: "trash.fill").frame(width: 28, height: 28).background(Color.primary.opacity(0.12), in: RoundedRectangle(cornerRadius: 6)) }.buttonStyle(.responsive).disabled(controller.busyModel != nil)
-                } else if controller.busyModel == model.id && controller.modelOperation != nil { ProgressView().controlSize(.small) }
-                else if controller.busyModel == model.id { ModelProgressView(progress: controller.modelProgress, cancel: controller.cancelDownload, detail: true) }
-                else { Button("Download · \(size(model))") { controller.download(model) }.buttonStyle(FooterButton()).disabled(controller.busyModel != nil || ui.installed == nil) }
+                    Button { deleting = model } label: { Image(systemName: "trash.fill").frame(width: 28, height: 28).background(Color.primary.opacity(0.12), in: RoundedRectangle(cornerRadius: 6)) }.buttonStyle(.responsive).disabled(controller.library.busyModel != nil)
+                } else if controller.library.busyModel == model.id && controller.library.modelOperation != nil { ProgressView().controlSize(.small) }
+                else if controller.library.busyModel == model.id { ModelProgressView(progress: controller.library.modelProgress, cancel: controller.library.cancelDownload, detail: true) }
+                else { Button("Download · \(size(model))") { controller.library.download(model) }.buttonStyle(FooterButton()).disabled(controller.library.busyModel != nil || ui.installed == nil) }
             }
         }.font(.system(size: 12)).padding(16)
     }
@@ -223,9 +223,9 @@ struct ModelsPageView: View {
     private func size(_ model: Model) -> String { guard let value = model.size else { return "—" }; if model.id == "whisper-large-v3" { return "3 GB" }; if ["whisper-tiny", "whisper-tiny.en"].contains(model.id) { return "75 MB" }; if ["whisper-small", "whisper-small.en"].contains(model.id) { return "500 MB" }; if value >= 1_000_000_000 { return String(format: "%.1f GB", Double(value) / 1_000_000_000) }; return ByteCountFormatter.string(fromByteCount: value, countStyle: .file) }
     private func action(_ model: Model) -> some View {
         let installed = ui.installed?.contains(model.id) == true
-        return Button { if installed { deleting = model } else { controller.download(model) } } label: {
+        return Button { if installed { deleting = model } else { controller.library.download(model) } } label: {
             Image(systemName: installed ? "trash.fill" : "arrow.down").font(.system(size: 10)).foregroundStyle(.secondary).frame(width: 15, height: 15).background(installed ? Color.clear : Color.primary.opacity(0.07), in: Circle()).frame(width: 21, height: 21).background(installed ? Color.primary.opacity(0.08) : .clear, in: Circle()).overlay(Circle().stroke(installed ? .clear : Color.primary.opacity(0.35), lineWidth: 1))
-        }.buttonStyle(.responsive).disabled(controller.busyModel != nil || ui.installed == nil).help(installed ? "Delete" : "Download")
+        }.buttonStyle(.responsive).disabled(controller.library.busyModel != nil || ui.installed == nil).help(installed ? "Delete" : "Download")
     }
     private func toggleFavorite(_ model: Model) { var ids = favoriteIDs; if !ids.insert(model.id).inserted { ids.remove(model.id) }; favorites = ids.sorted().joined(separator: ",") }
 }
@@ -283,7 +283,7 @@ private struct CustomModelSheet: View {
             }
             if ui.engine != "apple" { TextField(ui.engine == "whisper" ? "Model URL or owner/repository" : "Hugging Face repository or manifest URL", text: $ui.address).textFieldStyle(.roundedBorder) }
             if ui.engine == "whisper" { TextField("SHA-256 for URL import", text: $ui.sha256).textFieldStyle(.roundedBorder) }
-            HStack { Button("Choose local file…") { controller.importLocalModel(engine: ui.engine, version: ui.version); dismiss() }; Spacer(); Button("Cancel") { dismiss() }; if ui.engine != "apple" { Button("Add URL") { if ui.engine == "whisper" { controller.importRemoteModel(ui.address, sha256: ui.sha256) } else if ui.address.hasPrefix("http://") || (ui.address.hasPrefix("https://") && !ui.address.hasPrefix("https://huggingface.co/")) { controller.importModelManifest(ui.address, engine: ui.engine, version: ui.version) } else { controller.importModelRepository(ui.address, engine: ui.engine, version: ui.version) }; dismiss() }.disabled(ui.address.isEmpty || (ui.engine == "whisper" && ui.sha256.count != 64)) } }.controlSize(.small)
+            HStack { Button("Choose local file…") { controller.library.importLocalModel(engine: ui.engine, version: ui.version); dismiss() }; Spacer(); Button("Cancel") { dismiss() }; if ui.engine != "apple" { Button("Add URL") { if ui.engine == "whisper" { controller.library.importRemoteModel(ui.address, sha256: ui.sha256) } else if ui.address.hasPrefix("http://") || (ui.address.hasPrefix("https://") && !ui.address.hasPrefix("https://huggingface.co/")) { controller.library.importModelManifest(ui.address, engine: ui.engine, version: ui.version) } else { controller.library.importModelRepository(ui.address, engine: ui.engine, version: ui.version) }; dismiss() }.disabled(ui.address.isEmpty || (ui.engine == "whisper" && ui.sha256.count != 64)) } }.controlSize(.small)
         }.padding(24).frame(width: 470)
     }
 }
@@ -320,7 +320,7 @@ private struct CloudModelSheet: View {
                 }.labelsHidden().frame(maxWidth: .infinity) }
             }.textFieldStyle(.roundedBorder).padding(16).background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 14))
             if !state.error.isEmpty { Text(state.error).font(.caption).foregroundStyle(.red) }
-            HStack { Spacer(); Button("Cancel") { dismiss() }; Button("Add model") { do { try controller.addCloudModel(provider: state.provider, name: state.model, address: state.endpoint, key: state.key, fallbackID: state.fallback.isEmpty ? nil : state.fallback); state.key = ""; dismiss() } catch { state.error = error.localizedDescription } }.disabled(state.key.isEmpty || state.model.isEmpty) }
+            HStack { Spacer(); Button("Cancel") { dismiss() }; Button("Add model") { do { try controller.library.addCloudModel(provider: state.provider, name: state.model, address: state.endpoint, key: state.key, fallbackID: state.fallback.isEmpty ? nil : state.fallback); state.key = ""; dismiss() } catch { state.error = error.localizedDescription } }.disabled(state.key.isEmpty || state.model.isEmpty) }
         }.padding(24).frame(width: 460)
     }
 }

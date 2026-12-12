@@ -26,6 +26,21 @@ final class InputDeviceChoicesTests: XCTestCase {
         XCTAssertTrue(missing.last!.name.contains("Unavailable"))
     }
 
+    func testIdenticalDeviceNamesStayDistinctAcrossDiscoveryOrderAndDefaultChanges() {
+        let a = InputDevice(id: "a", name: "USB")
+        let b = InputDevice(id: "b", name: "USB")
+        let c = InputDevice(id: "c", name: "USB")
+        for current in [a, b] {
+            for order in [[c, a, b], [a, b, c]] {
+                let options = InputDevice.options(
+                    available: order, systemDefault: current, selected: c.id)
+                XCTAssertEqual(Set(options.map(\.name)).count, 4)
+                XCTAssertEqual(options.first { $0.id == c.id }?.name, "USB (3)")
+                XCTAssertEqual(options[1].id, current.id)
+            }
+        }
+    }
+
     func testCoreAudioPrivateAggregatesAreHidden() {
         XCTAssertTrue(
             InputDevice.isHiddenSystemDevice(

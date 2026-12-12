@@ -21,7 +21,10 @@ public struct FocusResult: Sendable {
 @MainActor public final class SubmissionReceipt {
     public private(set) var submitted = false
     public var onSubmit: (() -> Void)?
-    public init() {}
+    public let mayPublish: @MainActor () -> Bool
+    public init(mayPublish: @escaping @MainActor () -> Bool = { true }) {
+        self.mayPublish = mayPublish
+    }
     public func submit() {
         guard !submitted else { return }
         submitted = true

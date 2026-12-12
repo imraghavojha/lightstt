@@ -7,7 +7,16 @@ import LightTTSRuntime
 /// Accessibility calls are bounded and performed away from the UI/event-tap thread.
 final class FocusTarget: @unchecked Sendable {
     private let receipt: SubmissionReceipt?
-    private let clipboardCount: Int?
+    // A previous take can restore the original board during the next inference.
+    // Permit exactly that transition, and reject any intervening user write.
+    @MainActor private static var restored: (from: Int, to: Int)?
+    @MainActor static func clipboardReceipt() -> SubmissionReceipt {
+        let initial = NSPasteboard.general.changeCount
+        return SubmissionReceipt {
+            let current = NSPasteboard.general.changeCount
+            return current == initial || (restored?.from == initial && restored?.to == current)
+        }
+    }
     private let pid: pid_t
     private let element: AXUIElement?
     private let window: AXUIElement?
@@ -34,12 +43,11 @@ final class FocusTarget: @unchecked Sendable {
         guard let url = app?.bundleURL else { return false }
         return FileManager.default.fileExists(atPath: url.appendingPathComponent("Contents/Frameworks/Electron Framework.framework").path)
     }
-    private init(pid: pid_t, disposition: FocusDisposition, element: AXUIElement?, window: AXUIElement?, shiftHeld: Bool, receipt: SubmissionReceipt?, clipboardCount: Int?) {
+    private init(pid: pid_t, disposition: FocusDisposition, element: AXUIElement?, window: AXUIElement?, shiftHeld: Bool, receipt: SubmissionReceipt?) {
         self.receipt = receipt
-        self.clipboardCount = clipboardCount
         self.pid = pid; self.stopDisposition = disposition; self.element = element; self.window = window; self.shiftHeldAtStop = shiftHeld
     }
-    static func capture(frontPID: pid_t?, shiftHeld: Bool = false, receipt: SubmissionReceipt? = nil, clipboardCount: Int? = nil) -> (target: FocusTarget?, secure: Bool) {
+    static func capture(frontPID: pid_t?, shiftHeld: Bool = false, receipt: SubmissionReceipt? = nil) -> (target: FocusTarget?, secure: Bool) {
         let secure = IsSecureEventInputEnabled()
         guard let pid = frontPID else { return (nil, secure) }
         let running = NSRunningApplication(processIdentifier: pid)
@@ -60,7 +68,7 @@ final class FocusTarget: @unchecked Sendable {
             secureInput: secure, isOwnApp: pid == ProcessInfo.processInfo.processIdentifier || running?.bundleIdentifier == Bundle.main.bundleIdentifier,
             isFinder: running?.bundleIdentifier == "com.apple.finder", isOpaqueApp: opaque)
         let window = focusedWindow(app)
-        return (FocusTarget(pid: pid, disposition: disposition, element: element, window: window, shiftHeld: shiftHeld, receipt: receipt, clipboardCount: clipboardCount), secure)
+        return (FocusTarget(pid: pid, disposition: disposition, element: element, window: window, shiftHeld: shiftHeld, receipt: receipt), secure)
     }
     private static func focusedWindow(_ app: AXUIElement) -> AXUIElement? {
         guard let value = attribute(app, kAXFocusedWindowAttribute), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
@@ -88,7 +96,10 @@ final class FocusTarget: @unchecked Sendable {
         let source = CGEventSource(stateID: .hidSystemState)
         try DispatchQueue.main.sync {
             guard isCurrent() else { throw FocusError.cancelled }
-            for down in [true, false] { let event = CGEvent(keyboardEventSource: source, virtualKey: 36, keyDown: down); event?.flags = []; event?.post(tap: .cghidEventTap) }
+            guard frontmostPID() == pid, !IsSecureEventInputEnabled() else { throw FocusError.changed }
+            guard let down = CGEvent(keyboardEventSource: source, virtualKey: 36, keyDown: true),
+                  let up = CGEvent(keyboardEventSource: source, virtualKey: 36, keyDown: false) else { throw FocusError.eventCreationFailed }
+            for event in [down, up] { event.flags = []; event.post(tap: .cghidEventTap) }
         }
     }
     func paste(_ text: String, restoreClipboard: Bool, allowClipboardHistory: Bool, isCurrent: () -> Bool = { true }) throws {
@@ -103,8 +114,7 @@ final class FocusTarget: @unchecked Sendable {
         let board = NSPasteboard.general
         guard isCurrent() else { throw FocusError.cancelled }
         let before = board.changeCount
-        if let clipboardCount, clipboardCount != before { throw FocusError.superseded }
-        let snapshot: ClipboardSnapshot = (board.pasteboardItems ?? []).map { item in
+        let snapshot: ClipboardSnapshot = !restoreClipboard ? [] : (board.pasteboardItems ?? []).map { item in
             item.types.compactMap { type in item.data(forType: type).map { (type, $0) } }
         }
         try requireSafeFocus()
@@ -115,7 +125,7 @@ final class FocusTarget: @unchecked Sendable {
         let count = try DispatchQueue.main.sync { () throws -> Int in
             guard isCurrent() else { throw FocusError.cancelled }
             guard frontmostPID() == pid, !IsSecureEventInputEnabled() else { throw FocusError.changed }
-            guard board.changeCount == before else { throw FocusError.superseded }
+            guard board.changeCount == before, receipt?.mayPublish() != false else { throw FocusError.superseded }
             let saved = Self.restoration.original(currentCount: before) { snapshot }
             let item = transcriptPasteboardItem(text, allowClipboardHistory: allowClipboardHistory)
             board.clearContents()
@@ -139,7 +149,9 @@ final class FocusTarget: @unchecked Sendable {
                     return item
                 }
                 board.clearContents()
-                if !items.isEmpty { board.writeObjects(items) }
+                if items.isEmpty || board.writeObjects(items) {
+                    Self.restored = (count, board.changeCount)
+                }
             }
         }
     }

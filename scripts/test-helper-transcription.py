@@ -12,7 +12,7 @@ import tempfile
 import time
 import wave
 
-helper, wav = sys.argv[1:]
+helper, wav, *output = sys.argv[1:]
 model_path = pathlib.Path.home() / 'Library/Application Support/LightTTS/Models/whisper-tiny.en'
 if not model_path.is_file():
     raise SystemExit("Required Whisper Tiny EN model missing")
@@ -42,6 +42,8 @@ with tempfile.TemporaryDirectory(prefix='lighttts-transcription-') as temp:
             return result
         request(dict(action='warm', model=dict(id='whisper-tiny.en', name='Whisper Tiny EN', engine='whisper')))
         result = request(dict(action='transcribe', audio=str(audio)))
+        if output:
+            pathlib.Path(output[0]).write_bytes(result.get('text', '').encode())
         words = re.findall(r'\w+', result.get('text', '').lower())
         expected = 'the quick brown fox jumps over the lazy dog'.split()
         if not any(words[i:i + len(expected)] == expected for i in range(len(words))):

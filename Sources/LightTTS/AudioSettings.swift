@@ -16,19 +16,15 @@ final class AudioSettings: @unchecked Sendable {
 
     static func device(for uid: String, scope: AudioObjectPropertyScope) -> AudioDeviceID? {
         if uid.isEmpty { return defaultDevice(scope: scope) }
+        return deviceIDs.first { InputDevice.uid(of: $0) == uid }
+    }
+    static var deviceIDs: [AudioDeviceID] {
         var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
         var size: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size) == noErr else { return nil }
+        guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size) == noErr else { return [] }
         var devices = [AudioDeviceID](repeating: 0, count: Int(size) / MemoryLayout<AudioDeviceID>.size)
-        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &devices) == noErr else { return nil }
-        for device in devices {
-            var property = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyDeviceUID, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-            var value: CFString = "" as CFString
-            var length = UInt32(MemoryLayout<CFString>.size)
-            let status = withUnsafeMutablePointer(to: &value) { pointer in AudioObjectGetPropertyData(device, &property, 0, nil, &length, pointer) }
-            if status == noErr, value as String == uid { return device }
-        }
-        return nil
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &devices) == noErr else { return [] }
+        return Array(devices.prefix(Int(size) / MemoryLayout<AudioDeviceID>.size))
     }
     private static func defaultDevice(scope: AudioObjectPropertyScope) -> AudioDeviceID? {
         var address = AudioObjectPropertyAddress(mSelector: scope == kAudioDevicePropertyScopeInput ? kAudioHardwarePropertyDefaultInputDevice : kAudioHardwarePropertyDefaultOutputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
@@ -118,7 +114,12 @@ final class AudioSettings: @unchecked Sendable {
         sessionQueue.async { [self] in gate.setOperation(token); endSession() }
     }
     private func endSession() {
-        volumeSession?.end()
+        switch volumeSession?.end() {
+        case .restored: Diagnostics.shared.record(.volumeRestored)
+        case .userAdjusted: Diagnostics.shared.record(.volumeAdjusted)
+        case .unconfirmed: Diagnostics.shared.record(.volumeUnconfirmed)
+        case .unchanged, nil: break
+        }
         volumeSession = nil
         if let boosted, Self.volume(boosted.device, scope: kAudioDevicePropertyScopeInput) == boosted.applied {
             _ = Self.volume(boosted.device, scope: kAudioDevicePropertyScopeInput, set: boosted.original)

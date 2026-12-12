@@ -33,6 +33,12 @@ public final class InsertionService: InsertionServicing {
     ) async -> InsertionOutcome {
         guard isCurrent() else { return InsertionOutcome(delivery: .skipped) }
         func copy(warning: String? = nil) -> InsertionOutcome {
+            guard focus.receipt.mayPublish() else {
+                Diagnostics.shared.record(.clipboardConflict)
+                return InsertionOutcome(
+                    delivery: .historyOnly,
+                    warning: "Clipboard changed. Find the transcript in Library.")
+            }
             do {
                 try clipboard.write(text, allowClipboardHistory: options().allowClipboardHistory)
                 focus.receipt.submit()

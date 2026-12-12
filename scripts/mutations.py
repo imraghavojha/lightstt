@@ -6,6 +6,7 @@ import sys
 tmp = pathlib.Path(sys.argv[1])
 files = list(map(pathlib.Path, sys.argv[2:]))
 for file, before, after, invariant in [
+    ('InsertionService.swift', 'guard focus.receipt.mayPublish()', 'guard true', 'overwrote newer clipboard'),
     ('RecordingSession.swift', ', !claimed else', ' else', 'duplicate claim'),
     ('RecordingTriggerRouter.swift', 'recording.snapshot.sessionID == session', 'true', 'release stopped another take'),
     ('MediaPauseSession.swift', 'state == "paused", players.ownershipValid(player)', 'state == "paused"', 'unintended or missing resume'),

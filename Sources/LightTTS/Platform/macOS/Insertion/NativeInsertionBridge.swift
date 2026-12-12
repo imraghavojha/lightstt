@@ -6,12 +6,16 @@ extension FocusTarget: TextTarget {}
 
 @MainActor
 struct NativeFocusCapture: FocusCapturing {
+    static func copyTicket() -> FocusTicket {
+        FocusTicket(receipt: FocusTarget.clipboardReceipt()) {
+            FocusResult(target: nil, disposition: .unavailable)
+        }
+    }
     func captureAtStop() -> FocusTicket {
         let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        let receipt = SubmissionReceipt()
-        let count = NSPasteboard.general.changeCount
+        let receipt = FocusTarget.clipboardReceipt()
         let task = Task.detached(priority: .userInitiated) {
-            FocusTarget.capture(frontPID: pid, receipt: receipt, clipboardCount: count)
+            FocusTarget.capture(frontPID: pid, receipt: receipt)
         }
         return FocusTicket(receipt: receipt) {
             let capture = await task.value

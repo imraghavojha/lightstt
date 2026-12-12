@@ -12,10 +12,20 @@ struct InputDevice: Identifiable, Equatable {
     /// Core Audio creates for voice processing or default-device routing.
     static var available: [InputDevice] {
         var seen = Set<String>()
-        return AVCaptureDevice.DiscoverySession(deviceTypes: [.microphone, .external], mediaType: .audio, position: .unspecified).devices.compactMap { device in
-            guard !isHiddenSystemDevice(uid: device.uniqueID, name: device.localizedName), seen.insert(device.uniqueID).inserted else { return nil }
-            return InputDevice(id: device.uniqueID, name: device.localizedName)
+        return AudioSettings.deviceIDs.compactMap { device in
+            var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreams, mScope: kAudioDevicePropertyScopeInput, mElement: kAudioObjectPropertyElementMain)
+            var size: UInt32 = 0
+            guard AudioObjectGetPropertyDataSize(device, &address, 0, nil, &size) == noErr, size > 0,
+                  let input = describe(device), seen.insert(input.id).inserted else { return nil }
+            return input
         }
+    }
+
+    private static func describe(_ device: AudioDeviceID) -> InputDevice? {
+        guard device != kAudioObjectUnknown, let uid = uid(of: device), !uid.isEmpty else { return nil }
+        let label = name(of: device)
+        guard !isHiddenSystemDevice(uid: uid, name: label) else { return nil }
+        return InputDevice(id: uid, name: label)
     }
     static func isHiddenSystemDevice(uid: String, name: String) -> Bool {
         let prefixes = ["CADefaultDeviceAggregate", "VPAUAggregateAudioDevice", "CAVoiceProcessing"]
@@ -23,8 +33,7 @@ struct InputDevice: Identifiable, Equatable {
     }
     /// The current system default input, used to label the "follow default" choice.
     static var systemDefault: InputDevice? {
-        guard let device = AVCaptureDevice.default(for: .audio), !isHiddenSystemDevice(uid: device.uniqueID, name: device.localizedName) else { return nil }
-        return InputDevice(id: device.uniqueID, name: device.localizedName)
+        AudioSettings.device(for: "", scope: kAudioDevicePropertyScopeInput).flatMap(describe)
     }
     /// One entry per microphone: the system default appears once, as the "follow default"
     /// choice (empty ID), followed by every other input.
@@ -33,7 +42,15 @@ struct InputDevice: Identifiable, Equatable {
         return [followDefault] + available.filter { $0.id != systemDefault?.id }
     }
     static func options(available: [InputDevice], systemDefault: InputDevice?, selected: String) -> [InputDevice] {
-        var result = choices(available: available, systemDefault: systemDefault)
+        // Number homonyms by stable local UID order, independent of discovery and default order.
+        let names = Dictionary(grouping: available, by: \.name)
+        func label(_ device: InputDevice) -> InputDevice {
+            guard let group = names[device.name], group.count > 1,
+                let index = group.map(\.id).sorted().firstIndex(of: device.id) else { return device }
+            return InputDevice(id: device.id, name: device.name + " (" + String(index + 1) + ")")
+        }
+        let systemDefault = systemDefault.map(label)
+        var result = choices(available: available.map(label), systemDefault: systemDefault)
         if let systemDefault {
             result[0] = InputDevice(id: "", name: "System Default · " + systemDefault.name)
             result.insert(InputDevice(id: systemDefault.id, name: "Pin " + systemDefault.name), at: 1)
@@ -64,13 +81,19 @@ struct InputDevice: Identifiable, Equatable {
     }
 
     static func name(of device: AudioDeviceID) -> String {
-        var address = AudioObjectPropertyAddress(mSelector: kAudioObjectPropertyName, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        stringProperty(device, kAudioObjectPropertyName) ?? "Microphone"
+    }
+    static func uid(of device: AudioDeviceID) -> String? {
+        stringProperty(device, kAudioDevicePropertyDeviceUID)
+    }
+    private static func stringProperty(_ device: AudioDeviceID, _ selector: AudioObjectPropertySelector) -> String? {
+        var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
         var value: CFString = "" as CFString
         var size = UInt32(MemoryLayout<CFString>.size)
         let status = withUnsafeMutablePointer(to: &value) {
             AudioObjectGetPropertyData(device, &address, 0, nil, &size, $0)
         }
-        return status == noErr ? value as String : "Microphone"
+        return status == noErr ? value as String : nil
     }
 }
 
@@ -102,8 +125,8 @@ struct InputDevice: Identifiable, Equatable {
                 (InputDevice.available, InputDevice.systemDefault)
             }.value
             guard token == request else { return }
-            available = result.0
-            systemDefault = result.1
+            if available != result.0 { available = result.0 }
+            if systemDefault != result.1 { systemDefault = result.1 }
         }
     }
 }

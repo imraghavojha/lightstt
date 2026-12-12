@@ -33,9 +33,16 @@ jobs:
       - run: swift test
       - run: scripts/ci-inference.sh
       - if: always() && steps.build.outcome == 'success'
-        run: scripts/voice-control.sh
-      - if: always() && steps.build.outcome == 'success'
         run: LIGHTTTS_TEST_ADHOC=1 scripts/build-app.sh
+  original-speech:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: scripts/compare-default-voice.sh
   release-pair:
     if: contains(github.event.head_commit.message, '[measure]')
     runs-on: macos-26
