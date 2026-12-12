@@ -494,7 +494,7 @@ import Darwin
     func finishQuit() async {
         await audioDucking.waitForRestoration()
         await ClipboardSession.shared.finish()
-        await recordings.flush()
+        await recordings.finishApprovedQuit()
         await library.finishDownload()
         await modelSession.finishShutdown()
     }

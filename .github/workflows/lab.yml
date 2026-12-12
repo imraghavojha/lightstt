@@ -520,3 +520,24 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: test "$(uname -m)" = arm64 && scripts/model-files.sh --mutate && scripts/lab/asset-cost.sh
+  quit-alert:
+    if: contains(github.event.head_commit.message, '[quit-alert]')
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/lab/quit-alert.sh
+  quit-safety:
+    if: contains(github.event.head_commit.message, '[quit-safety]')
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          test "$(uname -m)" = arm64
+          Tests/LightTTSTests/run-checks.sh
+          swift test --filter History
