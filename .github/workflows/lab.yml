@@ -151,3 +151,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: scripts/native/routes.sh
+  auhal:
+    if: contains(github.event.head_commit.message, '[auhal]')
+    runs-on: macos-26
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/native/auhal.sh
