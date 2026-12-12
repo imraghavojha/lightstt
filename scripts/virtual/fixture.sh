@@ -16,9 +16,12 @@ git init -q "$src"
 git -C "$src" fetch -q --depth=1 https://github.com/gavv/libASPL.git "$pin"
 git -C "$src" checkout --quiet --detach FETCH_HEAD
 test "$(git -C "$src" rev-parse HEAD)" = "$pin"
+if [[ ${1:-} == speech ]]; then
+    python3 scripts/virtual/sentence.py "$tmp"
+fi
 # Build the pinned library and this test source directly. No upstream install scripts.
 clang++ -Wno-reorder-init-list -std=c++17 -O1 -bundle -framework CoreAudio -framework CoreFoundation \
-    -I"$src/include" "$src"/src/*.cpp Tests/VirtualInput/Signal.cpp -o "$binary"
+    -I"$tmp" -I"$src/include" "$src"/src/*.cpp Tests/VirtualInput/Signal.cpp -o "$binary"
 swiftc Tests/VirtualInput/Check.swift -o "$tmp/check"
 python3 - "$driver/Contents/Info.plist" <<'PY'
 import sys,plistlib
@@ -43,7 +46,7 @@ if ! sudo -n /bin/launchctl kickstart -k system/com.apple.audio.coreaudiod; then
     sudo -n /usr/bin/killall -TERM coreaudiod
 fi
 for n in {1..25}; do
-    if "$tmp/check"; then exit 0; fi
+    if "$tmp/check" "${1:-}"; then exit 0; fi
     sleep 1
 done
 echo "Fixture was not registered" >&2

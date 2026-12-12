@@ -1,6 +1,7 @@
 // Disposable GitHub-hosted VM fixture. No outputs, networking or disk access.
 // Each input has a stable signature and shares a display name with another.
 #include <aspl/Driver.hpp>
+#include <atomic>
 #include <cmath>
 #include <memory>
 #include <string>
@@ -26,6 +27,35 @@ public:
     }
 };
 
+#if __has_include("TestUtterance.inc")
+#include "TestUtterance.inc"
+
+// The generated sentence exists only in the temporary build directory.
+// The driver has no output streams and never opens a file.
+class Speech final : public aspl::IORequestHandler, public aspl::ControlRequestHandler {
+    std::atomic_uint32_t position{0};
+
+public:
+    OSStatus OnStartIO() override {
+        position.store(0);
+        return kAudioHardwareNoError;
+    }
+
+    void OnReadClientInput(const std::shared_ptr<aspl::Client>&,
+        const std::shared_ptr<aspl::Stream>&, Float64, Float64, void* data,
+        UInt32 length) override {
+        auto* samples = static_cast<SInt16*>(data);
+        const UInt32 n = length / sizeof(SInt16);
+        const auto base = position.fetch_add(n);
+        for (UInt32 i = 0; i < n; ++i) {
+            auto offset = base + i;
+            samples[i] = offset >= 8000 && offset - 8000 < std::size(sentence)
+                ? sentence[offset - 8000] : 0;
+        }
+    }
+};
+#endif
+
 std::shared_ptr<aspl::Driver> makeFixture() {
     auto context = std::make_shared<aspl::Context>();
     auto plugin = std::make_shared<aspl::Plugin>(context);
@@ -33,14 +63,23 @@ std::shared_ptr<aspl::Driver> makeFixture() {
     auto add = [&](int index, UInt32 hz, UInt32 rate, UInt32 count) {
         aspl::DeviceParameters params;
         params.DeviceUID = "org.lighttts.ci.signal." + std::to_string(index);
-        params.Name = index < 2 ? "Test input" : "Virtual input";
+        params.Name = index == 5 ? "Fixture speech" : index < 2 ? "Test input" : "Virtual input";
         params.CanBeDefault = false;
         params.CanBeDefaultForSystemSounds = false;
         params.SampleRate = rate;
         params.ChannelCount = count;
         auto device = std::make_shared<aspl::Device>(context, params);
         device->AddStreamAsync(aspl::Direction::Input);
-        device->SetIOHandler(std::make_shared<Input>(hz, rate, count));
+#if __has_include("TestUtterance.inc")
+        if (index == 5) {
+            auto speech = std::make_shared<Speech>();
+            device->SetControlHandler(speech);
+            device->SetIOHandler(speech);
+        } else
+#endif
+        {
+            device->SetIOHandler(std::make_shared<Input>(hz, rate, count));
+        }
         plugin->AddDevice(device);
     };
     add(0, 500, 16000, 1);
@@ -48,6 +87,9 @@ std::shared_ptr<aspl::Driver> makeFixture() {
     add(2, 750, 8000, 1);
     add(3, 875, 44100, 2);
     add(4, 0, 32000, 1);
+#if __has_include("TestUtterance.inc")
+    add(5, 0, 16000, 1);
+#endif
     return std::make_shared<aspl::Driver>(context, plugin);
 }
 } // namespace
