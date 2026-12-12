@@ -15,8 +15,7 @@ import wave
 helper, wav = sys.argv[1:]
 model_path = pathlib.Path.home() / 'Library/Application Support/LightTTS/Models/whisper-tiny.en'
 if not model_path.is_file():
-    print('SKIP: Whisper Tiny EN model is not downloaded')
-    sys.exit(0)
+    raise SystemExit("Required Whisper Tiny EN model missing")
 with wave.open(wav, 'rb') as source:
     assert (source.getnchannels(), source.getsampwidth(), source.getframerate()) == (1, 2, 16000)
     data = source.readframes(source.getnframes())
@@ -46,7 +45,7 @@ with tempfile.TemporaryDirectory(prefix='lighttts-transcription-') as temp:
         words = re.findall(r'\w+', result.get('text', '').lower())
         expected = 'the quick brown fox jumps over the lazy dog'.split()
         if not any(words[i:i + len(expected)] == expected for i in range(len(words))):
-            raise RuntimeError('Incomplete sentence: ' + repr(result.get('text')))
+            raise RuntimeError("Incomplete sentence")
         print('Whisper Tiny EN: complete sentence passed')
         process.stdin.close()
         process.wait(timeout=10)

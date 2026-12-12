@@ -5,6 +5,14 @@ on:
 permissions:
   contents: read
 jobs:
+  portable:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: swift --version && scripts/portable.sh --mutate
   native:
     runs-on: macos-26
     timeout-minutes: 35
@@ -17,7 +25,12 @@ jobs:
           xcodebuild -version
           swift --version
       - run: scripts/ci-model.sh
-      - run: scripts/check.sh
+      - run: scripts/portable.sh
+      - run: scripts/check-format.sh
+      - run: Tests/LightTTSTests/run-checks.sh
+      - run: swift build
+      - run: swift test
+      - run: scripts/ci-inference.sh
       - run: LIGHTTTS_TEST_ADHOC=1 scripts/build-app.sh
   release-pair:
     if: contains(github.event.head_commit.message, '[measure]')

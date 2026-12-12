@@ -58,7 +58,6 @@ class App:
         self.launch = clock()
         with self.log.open('wb') as log:
             self.p = subprocess.Popen([f'./{name}.app/Contents/MacOS/LightTTS',
-                '-autoPaste','NO','-closeAfterTranscription','YES','-keepModelLoaded','YES',
                 '-modelIdleTimeoutSeconds','300','-soundEffects','Off'], env=env,
                 stdout=subprocess.DEVNULL,stderr=log)
         while not marker.exists():
@@ -79,7 +78,9 @@ class App:
         probe.toggle(self.bundle)
         time.sleep(duration + .65)
         if not self.helper:
-            self.helper, = children(self.p.pid)
+            pids = children(self.p.pid)
+            assert len(pids)==1, 'unexpected helper count'
+            self.helper, = pids
         probe.toggle(self.bundle)
         deadline = clock()+60
         while True:
@@ -102,6 +103,7 @@ class App:
         row = [self.ready,inference,request-inference,total-request,total]
         assert min(row) >= 0
         self.rows.append(row)
+        assert self.log.read_bytes()[pos:].count(b'LightTTS trace: text-inserted ') == 1
         return text.value
 
     def stages(self,pos):
