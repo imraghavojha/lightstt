@@ -97,7 +97,7 @@ final class FocusTarget: @unchecked Sendable {
             guard let down = CGEvent(keyboardEventSource: source, virtualKey: 36, keyDown: true),
                   let up = CGEvent(keyboardEventSource: source, virtualKey: 36, keyDown: false) else { throw FocusError.eventCreationFailed }
             for event in [down, up] { event.flags = []; event.post(tap: .cghidEventTap) }
-            Diagnostics.shared.record(.returnPosted)
+            Diagnostics.shared.record(.returnPosted, attempt: receipt?.attempt)
         }
     }
     func paste(_ text: String, restoreClipboard: Bool, allowClipboardHistory: Bool, isCurrent: () -> Bool = { true }) throws {
@@ -118,16 +118,17 @@ final class FocusTarget: @unchecked Sendable {
               let keyUp = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: false) else { throw FocusError.eventCreationFailed }
         keyDown.flags = .maskCommand; keyUp.flags = .maskCommand
         let before = stopDisposition == .editable ? element.flatMap(AccessibilityReadback.snapshot) : nil
+        let attempt = receipt?.attempt
         let observation = try DispatchQueue.main.sync { () throws -> PasteObservation? in
             guard isCurrent() else { throw FocusError.cancelled }
             guard frontmostPID() == pid, !IsSecureEventInputEnabled() else { throw FocusError.changed }
             try ClipboardSession.shared.publish(text, allowClipboardHistory: allowClipboardHistory,
                                                 capture: snapshot, receipt: receipt)
             keyDown.post(tap: .cgAnnotatedSessionEventTap)
-            Diagnostics.shared.record(.pastePosted)
+            Diagnostics.shared.record(.pastePosted, attempt: attempt)
             let observation = before.map { _ in
                 PasteObservation { matched in
-                    Diagnostics.shared.record(matched ? .pasteObserved : .pasteUnconfirmed)
+                    Diagnostics.shared.record(matched ? .pasteObserved : .pasteUnconfirmed, attempt: attempt)
                 }
             }
             receipt?.submit(observing: observation)
@@ -136,7 +137,7 @@ final class FocusTarget: @unchecked Sendable {
         Thread.sleep(forTimeInterval: 0.01)
         keyUp.post(tap: .cgAnnotatedSessionEventTap)
         guard let before, let observation, element != nil else {
-            Diagnostics.shared.record(.pasteUnconfirmed)
+            Diagnostics.shared.record(.pasteUnconfirmed, attempt: attempt)
             return
         }
         observation.observe { [self] ticket in

@@ -19,6 +19,7 @@ public struct FocusResult: Sendable {
 /// Firing this receipt records the irreversible side effect before the main
 /// actor can process a cancellation. A posted event does not prove target acceptance.
 @MainActor public final class SubmissionReceipt {
+    public nonisolated let attempt = Diagnostics.shared.currentAttempt()
     public private(set) var submitted = false
     private var attempting = false
 

@@ -93,7 +93,7 @@ public final class InsertionService: InsertionServicing {
             } catch {
                 if focus.receipt.submitted {
                     if send && isCurrent() {
-                        Diagnostics.shared.record(.returnWithheld)
+                        Diagnostics.shared.record(.returnWithheld, attempt: focus.receipt.attempt)
                         return InsertionOutcome(
                             delivery: .posted,
                             warning:

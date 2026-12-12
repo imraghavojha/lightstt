@@ -123,7 +123,8 @@ final class StoppedTake {
         guard !text.isEmpty else { return .noSpeech }
         if fixtureOnly { return .fixture(samples.count) }
         guard claim() else { throw CancellationError() }
-        Diagnostics.shared.record(.deliveryClaimed)
+        let attempt = focus.receipt.attempt
+        Diagnostics.shared.record(.deliveryClaimed, attempt: attempt)
         item.text = text
         item.mode = "Voice to text"
         item.processingDuration = ProcessInfo.processInfo.systemUptime - processingStart
@@ -132,7 +133,7 @@ final class StoppedTake {
         // cancel can stop Return or readback, but must not erase that delivery.
         focus.receipt.onSubmit = { [weak self] in
             if active() {
-                Diagnostics.shared.record(.submitted)
+                Diagnostics.shared.record(.submitted, attempt: attempt)
                 self?.commit()
             }
         }
@@ -144,7 +145,9 @@ final class StoppedTake {
         guard outcome.delivery != .skipped else {
             throw SpeechError.audio("Could not finish inserting text.")
         }
-        if outcome.delivery == .historyOnly { Diagnostics.shared.record(.historyOnly) }
+        if outcome.delivery == .historyOnly {
+            Diagnostics.shared.record(.historyOnly, attempt: attempt)
+        }
         // History-only fallback has no clipboard or key event to submit.
         commit()
         return .completed(outcome)
