@@ -4,6 +4,24 @@ import XCTest
 
 final class CapturePacketsTests: XCTestCase {
     final class Packet { var sample = 0 }
+    func testClockGapsAndMissingTimestampsAreNotQueueOverruns() {
+        var clock = InputClock()
+        clock.observe(0, frames: 512)
+        clock.observe(512.001, frames: 512)
+        clock.observe(nil, frames: 300)
+        clock.observe(8_000, frames: 512)
+        clock.observe(.nan, frames: 512)
+        clock.observe(1, frames: 512)
+        XCTAssertFalse(clock.advanced)
+        XCTAssertFalse(clock.reversed)
+        clock.observe(514, frames: 512)
+        XCTAssertTrue(clock.advanced)
+        clock.observe(0, frames: 512)
+        XCTAssertTrue(clock.reversed)
+        let ring = CapturePackets(slots: [Packet()])
+        XCTAssertEqual(ring.close(), .complete)
+    }
+
     func testSealPublishesOnlyCompletedFramesFromAnUnfinishedBatch() {
         for failure in [false, true] {
             let queue = CapturePackets(slots: [Packet(), Packet()])
@@ -68,6 +86,7 @@ final class CapturePacketsTests: XCTestCase {
                 return true
             }, .closed)
         XCTAssertFalse(queue.seal())
+        XCTAssertEqual(queue.close(), .overflow)
         var read = [Int]()
         queue.drain { read.append($0.sample) }
         queue.drain { XCTFail("duplicate packet \($0.sample)") }
@@ -87,6 +106,7 @@ final class CapturePacketsTests: XCTestCase {
                 return false
             }, .failed)
         XCTAssertFalse(queue.seal())
+        XCTAssertEqual(queue.close(), .failed)
         var read = [Int]()
         queue.drain { read.append($0.sample) }
         XCTAssertEqual(read, [1])
@@ -107,6 +127,7 @@ final class CapturePacketsTests: XCTestCase {
         }
         XCTAssertEqual(entered.wait(timeout: .now() + 3), .success)
         XCTAssertFalse(queue.seal(timeout: .now()))
+        XCTAssertEqual(queue.close(timeout: .now()), .timedOut)
         queue.drain { _ in XCTFail("in-flight data must not be exposed") }
         resume.signal()
         XCTAssertEqual(done.wait(timeout: .now() + 3), .success)

@@ -71,16 +71,36 @@ final class HALInput: @unchecked Sendable {
         render.drain(consume)
     }
     func seal() -> Bool {
-        let complete = render.packets.seal()
+        let status = render.packets.close()
+        switch status {
+        case .complete: break
+        case .overflow: Diagnostics.shared.record(.renderOverrun)
+        case .failed: Diagnostics.shared.record(.renderFailure)
+        case .timedOut: Diagnostics.shared.record(.renderTimeout)
+        }
+        // A timed-out writer still owns the clock. Never race it.
+        if status != .timedOut {
+            if render.clock.advanced { Diagnostics.shared.record(.inputClockGap) }
+            if render.clock.reversed { Diagnostics.shared.record(.inputClockReset) }
+        }
         // Even if draining takes seconds, stop using the device promptly.
         // Retain the unit and its render callback until Stop has returned.
         DispatchQueue.global(qos: .userInitiated).async { [self] in
             hardware.withLock {
                 retired = true
-                if running, AudioOutputUnitStop(unit) == noErr { running = false }
+                if running {
+                    let result = AudioOutputUnitStop(unit)
+                    if result == noErr, Self.readUInt(unit, kAudioOutputUnitProperty_IsRunning) == 0
+                    {
+                        running = false
+                        Diagnostics.shared.record(.captureClosed)
+                    } else {
+                        Diagnostics.shared.record(.deviceStopFailed)
+                    }
+                }
             }
         }
-        return complete
+        return status == .complete
     }
 
     var device: AudioDeviceID? {
@@ -255,6 +275,7 @@ private final class InputRender {
     private let signal: DispatchSourceUserDataOr
     private let stride: UInt32
     private var first = true
+    private(set) var clock = InputClock()
 
     init(
         unit: AudioUnit, format: AVAudioFormat, queue: DispatchQueue,
@@ -315,6 +336,9 @@ private final class InputRender {
                         AudioUnitRender(unit, flags, time, bus, frames, buffers)
                     })
             else { return .failed }
+            let stamp = time.pointee
+            clock.observe(
+                stamp.mFlags.contains(.sampleTimeValid) ? stamp.mSampleTime : nil, frames: frames)
             publish = first || block.full || block.length >= stride
             first = false
             return publish ? .publish : .buffered

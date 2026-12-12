@@ -26,17 +26,30 @@ if len(sys.argv)==2:
     private var invalid=0
     private var position=0
     private var skipped=0
+    private var lastHost:UInt64?
+    private var lastFrames=0
+    private var hostDelta=0
+    private var hostFrames=0
+    private var timedGaps=0
     private var errors=0
     private var overflow=0
     func totals() -> [Int] { [calls,samples,gaps,missing,invalid,Int(ticks/1000),Int(renderCost/1000)] }
-    var extra:[Int] { [position,skipped,errors,overflow] }''')
+    var extra:[Int] { [position,skipped,errors,overflow,hostDelta,hostFrames,timedGaps,clock.advanced ? 1:0,clock.reversed ? 1:0] }''')
     tweak(unit,'        let status = packets.append { block in','''        let begin=clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
         let status = packets.append { block in
             calls+=1
             samples+=Int(frames)
             if time.pointee.mFlags.contains(.sampleTimeValid) {
                 let stamp=time.pointee.mSampleTime
-                if let next,abs(stamp-next)>0.01 {gaps+=1;position=calls;if stamp<next {skipped+=1};missing+=Int(abs(stamp-next))}
+                if let next,abs(stamp-next)>0.01 {gaps+=1;position=calls;if stamp<next {skipped+=1};missing+=Int(abs(stamp-next))
+                    if let lastHost, time.pointee.mFlags.contains(.hostTimeValid), time.pointee.mHostTime>lastHost {
+                        hostDelta+=Int(AudioConvertHostTimeToNanos(time.pointee.mHostTime-lastHost))
+                        hostFrames+=lastFrames
+                        timedGaps+=1
+                    }
+                }
+                lastHost=time.pointee.mFlags.contains(.hostTimeValid) ? time.pointee.mHostTime : nil
+                lastFrames=Int(frames)
                 next=stamp+Double(frames)
             } else {invalid+=1}
             defer {ticks+=clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)-begin}''')
@@ -133,7 +146,10 @@ for i,name in enumerate(controls+controls[::-1]):
                     received = frames
         assert p.wait(timeout=8) == 0
         assert costs and costs[3]==costs[9] and abs(16000*costs[3]/costs[0]-received)<2, (name,costs,received)
-        assert costs[13] == 0 and costs[16:] == [0,0]
+        assert costs[13] == 0 and costs[16:18] == [0,0]
+        assert costs[21:] == [int(costs[4]>costs[15]),int(costs[15]>0)]
+        if costs[4]>0 and costs[20]==costs[4]:
+            report("gap."+name,[costs[4],costs[5],round(costs[18]*costs[0]/1e9-costs[19],2)])
         elapsed = marks[4] - marks[3]
         report('live.interval', [i, round(elapsed, 4), received])
         assert 29.95 <= elapsed <= 31, (elapsed, received)

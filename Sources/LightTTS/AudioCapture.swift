@@ -170,7 +170,10 @@ final class AudioCapture: @unchecked Sendable {
     private func finalSamples() -> [Float] {
         if source != nil { _ = drainBuffers() }
         stream?.finish(into: &samples)
-        if stream?.failed == true { lock.withLock { broken = true } }
+        if stream?.failed == true {
+            Diagnostics.shared.record(.conversionFailure)
+            lock.withLock { broken = true }
+        }
         let result = samples
         stream = nil
         samples = []
