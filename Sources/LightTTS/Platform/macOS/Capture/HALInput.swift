@@ -102,6 +102,8 @@ final class HALInput: @unchecked Sendable {
     func drain(_ consume: (AVAudioPCMBuffer) -> Void) {
         render.drain(consume)
     }
+    private(set) var timingGap = InputClock.Interval.none
+
     func seal() -> Bool {
         let status = render.packets.close()
         switch status {
@@ -116,7 +118,8 @@ final class HALInput: @unchecked Sendable {
                 LaunchTrace.mark("capture-clock-gap")
                 Diagnostics.shared.record(.inputClockGap)
             }
-            switch render.clock.longest {
+            timingGap = render.clock.longest
+            switch timingGap {
             case .none: break
             case .atLeast10ms: Diagnostics.shared.record(.hostGap10ms)
             case .atLeast100ms: Diagnostics.shared.record(.hostGap100ms)

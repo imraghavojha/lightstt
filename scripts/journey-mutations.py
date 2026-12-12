@@ -14,7 +14,9 @@ changes = [
      'finished.completion(', 'second or late drain'),
     ('TranscriptionService.swift', 'deferredSelection = Selection(configuration: configuration)',
      'deferredSelection = nil', 'deferred model was lost'),
-    ('MediaPauseSession.swift', 'if observe("playing", for: player)', 'if true',
+    ('CaptureContracts.swift', 'timingGap = driver.timingGap', 'timingGap = .none',
+     'lost capture timing evidence'),
+    ('MediaPauseSession.swift', 'if reply && observe("playing", for: player)', 'if reply',
      'resume unobserved'),
 ]
 for name, old, new, reason in changes:

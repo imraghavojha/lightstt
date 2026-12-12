@@ -4,6 +4,7 @@ import XCTest
 @MainActor
 private final class CaptureFakeDriver: CaptureDriver {
     enum Failure: Error { case start }
+    var timingGap = InputClock.Interval.none
     var receivedUID: String?
     var level: (@Sendable (Float) -> Void)?
     var stopCount = 0
@@ -184,6 +185,25 @@ extension CaptureServiceTests {
             XCTAssertNil(owner)
             XCTAssertNil(driver)
             late?(PCM16k(samples: [0.7]))
+        }
+    }
+}
+
+extension CaptureServiceTests {
+    func testClockEvidenceBelongsOnlyToTheSealedTakeAndDoesNotChangeSamples() throws {
+        let factory = CaptureFakeFactory()
+        let service = CaptureService(factory: factory)
+        for gap in [InputClock.Interval.atLeast10ms, .atLeast100ms, .atLeast1s, .none] {
+            let device = CaptureFakeDriver()
+            factory.next = device
+            try service.start(deviceUID: "test", onLevel: { _ in })
+            device.timingGap = gap
+            let result = try XCTUnwrap(service.stop())
+            device.timingGap = .none
+            XCTAssertEqual(result.timingGap, gap)
+            XCTAssertFalse(result.interrupted)
+            XCTAssertEqual(result.pcm.samples, [0.25, -0.5])
+            XCTAssertNil(service.stop())
         }
     }
 }
