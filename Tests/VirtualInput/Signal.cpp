@@ -79,6 +79,11 @@ std::shared_ptr<aspl::Driver> makeFixture() {
         auto device = std::make_shared<aspl::Device>(context, params);
 #endif
         device->AddStreamAsync(aspl::Direction::Input);
+#if LIGHTTTS_LEVELS
+        // Input-only, non-default and unattached to sample processing.
+        // HAL performs the same quantization and notifications as a device.
+        if (index == 4) device->AddVolumeControlAsync(kAudioObjectPropertyScopeInput);
+#endif
 #if __has_include("TestUtterance.inc")
         if (index == 5) {
             auto speech = std::make_shared<Speech>();

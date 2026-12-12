@@ -5,12 +5,15 @@ from pathlib import Path
 
 assert os.environ["RUNNER_ENVIRONMENT"] == "github-hosted"
 assert subprocess.check_output(["sysctl", "-n", "hw.model"]).startswith(b"VirtualMac")
+levels = os.getenv("LEVELS") == "1"
 profile = os.getenv("PROFILE") == "1"
 if len(sys.argv) == 2:
     app = Path(sys.argv[1]) / "Sources/LightTTS"
     for file in ["Exercise.swift", "Signature.swift"]:
         shutil.copy(Path("Tests/VirtualInput") / file, app)
 
+    if levels:
+        shutil.copy(Path("Tests/VirtualInput/Levels.swift"), app)
     if profile:
         shutil.copy(Path("Tests/VirtualInput/Profile.swift"), app)
 
@@ -20,6 +23,18 @@ if len(sys.argv) == 2:
         assert data.count(tag) == 1
         p.write_text(data.replace(tag, new))
 
+    if levels:
+        patch(
+            "Platform/macOS/Audio/SystemVolume.swift",
+            "guard attached else { return }",
+            """precondition(scope == kAudioDevicePropertyScopeInput
+            && uid == "org.lighttts.ci.signal.4" && InputDevice.systemDefault?.id != uid)
+        guard attached else { return }""",
+        )
+        with (app / "AppController.swift").open("a") as f:
+            f.write("""\nextension AppController {
+                func testRestoration() async { await audioDucking.waitForRestoration() }
+            }\n""")
     if profile:
         patch(
             "Exercise.swift",
@@ -42,7 +57,7 @@ if len(sys.argv) == 2:
         tag
         + """
             if let controller { Task { @MainActor in await SignalExercise.run(controller, menu: menu) } }""".replace(
-            "SignalExercise", "Profile" if profile else "SignalExercise"
+            "SignalExercise", "Levels" if levels else "Profile" if profile else "SignalExercise"
         ),
     )
     patch(
@@ -75,6 +90,15 @@ if len(sys.argv) == 2:
             SignalWitness.shared.drained(result,frames:source.testFrames,gap:source.testGap)
         }""",
     )
+    if levels:
+        patch(
+            "AudioCapture.swift", "SignalWitness.shared.opened(unit)", "LevelWitness.shared.opened(unit)"
+        )
+        patch(
+            "AudioCapture.swift",
+            "SignalWitness.shared.drained(result,",
+            "LevelWitness.shared.drained(result,source:source,",
+        )
     if profile:
         patch("AudioCapture.swift", "if let source, !interrupted {", "if let source {")
     hal = "Platform/macOS/Capture/HALInput.swift"
@@ -101,7 +125,7 @@ result = subprocess.Popen(
         "-recordingSound",
         "None",
         "-increaseMicVolume",
-        "NO",
+        "YES" if levels else "NO",
         "-recordingWindow",
         "Mini",
     ],
@@ -152,6 +176,12 @@ rows = [
 ]
 for line in rows:
     print(line.decode())
+if levels:
+    assert result.returncode == 0 and rows[-1] == b"LAB signals.levels [36, 0]", result.returncode
+    assert len([line for line in rows if line.startswith(b"LAB signals.adjusted ")]) == 36
+    assert len([line for line in rows if line.startswith(b"LAB signals.actual ")]) == 12
+    assert rows.count(b"LAB signals.silent [18]") == 1
+    sys.exit(0)
 if profile:
     assert result.returncode == 0 and rows[-1] == b"LAB signals.profile [6, 0]", result.returncode
     assert len([line for line in rows if line.startswith(b"LAB signals.recovered ")]) == 4
