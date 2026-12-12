@@ -40,3 +40,11 @@ controller.write_text(code.replace(anchor, '''        if isTestAudio {
             }
         }
 ''' + anchor))
+
+# Both measured versions report actual worker selection for every call.
+engine = app.parent / 'LightTTSInference/Engines.swift'
+code = engine.read_text()
+anchor = '        params.abort_callback_user_data = Unmanaged.passUnretained(flag).toOpaque()'
+assert code.count(anchor) == 1
+engine.write_text(code.replace(anchor, anchor + r'''
+        fputs("LightTTS trace: whisper-workers-\(params.n_threads) mach=\(mach_absolute_time())\n", stderr)'''))

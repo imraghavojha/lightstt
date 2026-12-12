@@ -82,7 +82,8 @@ for state in ['cold', 'warm']:
             values = [records[name+' '+key] for name in names]
             if not any(values):
                 continue
-            if any(len(samples) != 4 for samples in values):
+            expected = one('cold samples per version') if 'cold samples per version' in records else 4
+            if any(len(samples) != expected for samples in values):
                 raise ValueError('Incomplete cold sample')
             if 'CPU' in key:
                 values = [[sum(v) for v in samples] for samples in values]

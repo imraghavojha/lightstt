@@ -121,6 +121,7 @@ class App:
         self.ready = (clock()-self.launch)*1000
         self.helper = None
         self.rows = []
+        self.worker_counts = []
         self.first = True
         self.peak = 0
         self.sampling = threading.Event()
@@ -177,6 +178,8 @@ class App:
         if 'pcm-verified' not in t:
             pcm_failures[self.name] += 1
         assert children(self.p.pid)==[self.helper]
+        workers, = [int(key.split('-')[-1]) for key in t if key.startswith('whisper-workers-')]
+        self.worker_counts.append(workers)
         inference = (t['helper-inference-end']-t['helper-inference-start'])*scale/1e6
         total = (rendered-t['stop-enter'])*scale/1e6
         request = (t['inference-finished']-t['inference-start'])*scale/1e6
@@ -204,7 +207,9 @@ changed = dict.fromkeys(cold,0)
 pcm_failures = dict.fromkeys(cold,0)
 reference = reference_output('main')
 assert reference == reference_output('candidate'), 'different direct inference content'
-for i in range(4):
+cold_count = 12
+report('cold samples per version', cold_count)
+for i in range(cold_count):
     pair = {}
     for name in list(cold)[::1 if i%2==0 else -1]:
         app = App(name)
@@ -212,7 +217,8 @@ for i in range(4):
         report(name+' cold PCM/text/word failures so far',[pcm_failures[name],changed[name],failures[name]])
         cold[name].append(app.rows.pop())
         report(name+' cold app/helper CPU ms',[round(row[0],3) for row in app.sample()])
-        if i<3:
+        assert app.worker_counts == [3], 'unexpected first-call scheduling'
+        if i < cold_count - 1:
             app.quit()
         else:
             pair[name]=app
@@ -233,6 +239,8 @@ report('word-check failures',failures)
 report('PCM mismatches',pcm_failures)
 report('direct helper vs rendered mismatches',changed)
 for name,app in pair.items():
+    report(name+' observed first and warm worker counts',app.worker_counts)
+    assert app.worker_counts == [3] + [3 if name == 'main' else 2]*20
     report(name+' sampled concurrent peak MiB',app.peak)
     report(name+' warm ready,inference,service-overhead,other,render,noninference ms',percentiles(app.rows))
     report(name+' per input minute CPUms,irq,pkg,mJ,endMiB,maxMiB app/helper/sum',
