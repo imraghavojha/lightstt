@@ -11,6 +11,21 @@ final class InputDeviceChoicesTests: XCTestCase {
         XCTAssertEqual(choices.map(\.name), ["MacBook Pro Microphone", "USB Mic"])
     }
 
+    func testPinnedDefaultRemainsDistinctAfterDefaultChangesAndDisconnects() {
+        let a = InputDevice(id: "a", name: "USB")
+        let b = InputDevice(id: "b", name: "USB")
+        for current in [a, b] {
+            let options = InputDevice.options(
+                available: [a, b], systemDefault: current, selected: a.id)
+            XCTAssertEqual(Set(options.map(\.id)), ["", "a", "b"])
+            XCTAssertEqual(options.filter { $0.id == a.id }.count, 1)
+            XCTAssertTrue(options[0].name.contains("System Default"))
+        }
+        let missing = InputDevice.options(available: [b], systemDefault: b, selected: a.id)
+        XCTAssertEqual(missing.last?.id, "a")
+        XCTAssertTrue(missing.last!.name.contains("Unavailable"))
+    }
+
     func testCoreAudioPrivateAggregatesAreHidden() {
         XCTAssertTrue(
             InputDevice.isHiddenSystemDevice(

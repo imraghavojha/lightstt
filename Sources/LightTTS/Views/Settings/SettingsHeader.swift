@@ -5,50 +5,24 @@ import ApplicationServices
 import ServiceManagement
 import LightTTSCore
 
-@MainActor final class SettingsDevices: ObservableObject {
-    @Published var devices: [InputDevice] = []
-    @Published var systemDefault: InputDevice?
-    var choices: [InputDevice] {
-        InputDevice.choices(available: devices, systemDefault: systemDefault)
-    }
-    private var observers: [NSObjectProtocol] = []
-    init() {
-        refresh()
-        for name in [
-            AVCaptureDevice.wasConnectedNotification, AVCaptureDevice.wasDisconnectedNotification,
-        ] {
-            observers.append(
-                NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) {
-                    [weak self] _ in Task { @MainActor in self?.refresh() }
-                })
-        }
-    }
-    deinit { for observer in observers { NotificationCenter.default.removeObserver(observer) } }
-    private func refresh() {
-        DispatchQueue.global(qos: .userInitiated).async {
-            let devices = InputDevice.available
-            let systemDefault = InputDevice.systemDefault
-            DispatchQueue.main.async {
-                self.devices = devices
-                self.systemDefault = systemDefault
-            }
-        }
-    }
-}
-
 extension SettingsView {
     var header: some View {
         HStack {
             Text(controller.settingsSelection).font(.system(size: 13, weight: .bold))
             Spacer()
+            if let status = controller.inputStatus { Text(status).font(.caption).lineLimit(1) }
             Menu {
                 let selected = selectedInput
-                let followsDefault = selected.isEmpty || selected == devices.systemDefault?.id
-                ForEach(devices.choices, id: \.id) { device in
+                if let status = controller.inputStatus {
+                    Text(status)
+                    Text("Changes apply to the next recording")
+                    Divider()
+                }
+                ForEach(devices.choices(for: selected), id: \.id) { device in
                     Button {
                         selectedInput = device.id
                     } label: {
-                        if device.id.isEmpty ? followsDefault : device.id == selected {
+                        if device.id == selected {
                             Label(device.name, systemImage: "checkmark")
                         } else {
                             Text(device.name)

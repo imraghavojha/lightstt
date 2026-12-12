@@ -61,6 +61,10 @@ import IOKit.ps
         self.fail(error)
     })
 
+    @Published private(set) var inputStatus: String?
+    private var inputHealth: InputHealth?
+    private var inputRoute: InputRoute?
+    private var inputWatch: Task<Void, Never>?
     private let captureService = CaptureService(factory: NativeCaptureDriverFactory())
     private let audioDucking = AudioDuckingService(driver: NativeAudioDuckingDriver())
     private let insertionService = makeNativeInsertionService()
@@ -314,33 +318,81 @@ import IOKit.ps
                 return
             }
             #endif
-            let allowed: Bool
-            if isTestAudio { allowed = true } else { allowed = await AVCaptureDevice.requestAccess(for: .audio) }
+            let allowed = await AVCaptureDevice.requestAccess(for: .audio)
             guard current == generation, state == "starting" else { return }
-            guard allowed else { Diagnostics.shared.record(.permissionDenied); fail("Microphone access is required. Enable it in System Settings."); return }
+            guard allowed else {
+                Diagnostics.shared.record(.permissionDenied)
+                fail("Microphone access is required. Enable it in System Settings.")
+                return
+            }
+            let uid = UserDefaults.standard.string(forKey: "inputDeviceUID") ?? ""
+            Diagnostics.shared.record(uid.isEmpty ? .followingDefault : .pinned)
             do {
-                let manageAudio = !isTestAudio || ProcessInfo.processInfo.environment["LIGHTTTS_TEST_VOLUME"] == "1"
-                try startCapture()
+                let route = try await captureService.open(deviceUID: uid, onLevel: { [weak self] level in
+                    self?.observeInput(level)
+                }, disconnected: { [weak self] in
+                    Diagnostics.shared.record(.disconnected)
+                    self?.fail("Microphone disconnected or changed. Check the input and try again.")
+                })
+                guard current == generation, state == "starting" else { return }
+                Diagnostics.shared.record(.routeVerified)
+                inputRoute = route
+                inputHealth = InputHealth(now: ProcessInfo.processInfo.systemUptime)
+                inputStatus = route.name + " · Waiting for samples"
+                Diagnostics.shared.record(.waiting)
                 LaunchTrace.mark("capture-started")
                 started = Date()
-                panelDeadline?.cancel(); session.advance(.recording, for: current)
-                if isTestAudio { UserDefaults.standard.set("recording", forKey: "testRecordingState") }
+                panelDeadline?.cancel()
+                session.advance(.recording, for: current)
+                watchInput(current)
                 showPanel()
-                DispatchQueue.main.async { [weak self] in
+                audioDucking.begin(session: SessionID(generation: UInt64(current)), options: duckingOptions()) { [weak self] warning in
                     guard let self, self.generation == current, self.state == "recording" else { return }
-                    if manageAudio {
-                        self.audioDucking.begin(session: SessionID(generation: UInt64(current)), options: self.duckingOptions()) { [weak self] warning in
-                            guard let self, self.generation == current, self.state == "recording" else { return }
-                            self.message = warning ?? ""
-                        }
-                    }
-                    AudioSettings.cue(start: true)
+                    self.message = warning ?? ""
                 }
-            } catch { fail(error.localizedDescription) }
+                AudioSettings.cue(start: true)
+            } catch {
+                guard current == generation else { return }
+                Diagnostics.shared.record(.routeFailed)
+                fail(error.localizedDescription)
+            }
         }
+    }
+
+    private func observeInput(_ level: Float) {
+        guard let route = inputRoute, let previous = inputHealth?.signal else { return }
+        inputHealth?.receive(level: level, now: ProcessInfo.processInfo.systemUptime)
+        hud?.setLevel(level)
+        guard let signal = inputHealth?.signal, previous != signal else { return }
+        let silent = signal == .silent
+        inputStatus = route.name + (silent ? " · Silent samples" : " · Receiving audio")
+        Diagnostics.shared.record(silent ? .silent : .receiving)
+    }
+
+    private func watchInput(_ token: Int) {
+        inputWatch = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(nanoseconds: 1_000_000_000) } catch { return }
+                guard let self, self.generation == token, self.state == "recording" else { return }
+                if self.inputHealth?.stalled(now: ProcessInfo.processInfo.systemUptime) == true {
+                    Diagnostics.shared.record(.inputStalled)
+                    self.fail("Microphone stopped delivering samples. Check the input and retry.")
+                    return
+                }
+            }
+        }
+    }
+
+    private func stopWatchingInput() {
+        inputWatch?.cancel()
+        inputWatch = nil
+        inputHealth = nil
+        inputRoute = nil
+        if inputStatus != nil { inputStatus = nil }
     }
     private func startCapture() throws {
         let deviceUID = UserDefaults.standard.string(forKey: "inputDeviceUID") ?? ""
+        Diagnostics.shared.record(.fileInput)
         try captureService.start(deviceUID: deviceUID) { [weak self] value in
             self?.hud?.setLevel(value)
         }
@@ -357,7 +409,7 @@ import IOKit.ps
         }
         return DuckingOptions(
             mode: mode,
-            increaseMicrophoneVolume: defaults.bool(forKey: "increaseMicVolume")
+            increaseMicrophoneVolume: defaults.bool(forKey: "increaseMicVolume"), inputDevice: inputRoute?.device
         )
     }
 
@@ -379,8 +431,8 @@ import IOKit.ps
         LaunchTrace.mark("capture-stopped")
         let elapsed = Date().timeIntervalSince(started)
         let recordingDate = started, recordDuration = Double(rawSamples.count) / 16000
-        let inputID = UserDefaults.standard.string(forKey: "inputDeviceUID") ?? ""
-        let inputName = inputID.isEmpty ? "System default" : (AVCaptureDevice.devices(for: .audio).first { $0.uniqueID == inputID }?.localizedName ?? "Microphone")
+        let inputName = inputRoute?.name ?? "Audio file"
+        stopWatchingInput()
         let processingStart = Date()
         // AVAudioEngine teardown can block the main thread; retain the stopped capture
         // until after text insertion instead of releasing it on the stop path.
@@ -525,6 +577,7 @@ import IOKit.ps
         session.invalidate(failed: failure != nil)
         processing?.cancel()
         processing = nil
+        stopWatchingInput()
         captureService.cancel()
         testAudio = nil
         recordingUsesPushToTalk = false

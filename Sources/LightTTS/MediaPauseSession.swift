@@ -30,7 +30,11 @@ final class PlayerIntentTracker: @unchecked Sendable {
     private var ownership: [String: (awaitingPause: Bool, valid: Bool)] = [:]
     func begin(_ player: String) { lock.lock(); ownership[player] = (true, true); lock.unlock() }
     func cancel(_ player: String) { lock.lock(); ownership.removeValue(forKey: player); lock.unlock() }
-    func valid(_ player: String) -> Bool { lock.lock(); defer { lock.unlock() }; return ownership[player]?.valid == true }
+    func observedPause(_ player: String) {
+        lock.lock(); defer { lock.unlock() }
+        ownership[player]?.awaitingPause = false
+    }
+    func valid(_ player: String) -> Bool { lock.lock(); defer { lock.unlock() }; return ownership[player]?.valid == true && ownership[player]?.awaitingPause == false }
     func playbackChanged(bundle: String, state: String) {
         lock.lock(); defer { lock.unlock() }
         for player in ownership.keys where player.hasPrefix(bundle + "|") {
@@ -80,11 +84,17 @@ protocol PlayerControlling {
     func pause(_ player: String) -> Bool
     func resume(_ player: String) -> Bool
     func ownershipValid(_ player: String) -> Bool
+    func observedPause(_ player: String)
+}
+
+extension PlayerControlling {
+    func observedPause(_ player: String) {}
 }
 
 struct PlayerPauseError: Error { let paused: [String] }
 
 final class PlayerMediaController: MediaControlling {
+    var onObservedResume: (() -> Void)?
     private let players: any PlayerControlling
     private let gate: MediaGate
     init(players: any PlayerControlling, gate: MediaGate) { self.players = players; self.gate = gate }
@@ -95,8 +105,11 @@ final class PlayerMediaController: MediaControlling {
         for player in running {
             guard players.authorized(player), let state = players.state(player) else { failed = true; continue }
             if state == "playing" {
-                if gate.ifActive({ players.pause(player) }) { paused.append(player) }
-                else { failed = true }
+                if gate.ifActive({ players.pause(player) }),
+                   players.runningPlayers().contains(player), players.state(player) == "paused" {
+                    players.observedPause(player)
+                    paused.append(player)
+                } else { failed = true }
                 // Retain ownership even if the recording ended while pause was in flight.
                 if !gate.operationIsActive() { break }
             }
@@ -108,13 +121,15 @@ final class PlayerMediaController: MediaControlling {
         var pending: [String] = []
         for player in paused {
             guard players.runningPlayers().contains(player) else { continue }
-            guard players.authorized(player), let state = players.state(player) else { pending.append(player); continue }
+            guard players.authorized(player), let state = players.state(player) else { continue }
             guard state == "paused", players.ownershipValid(player) else { continue }
             // The command may complete after another recording starts. Once sent,
             // ownership is discharged even if the generation changes during the reply.
             var sent = false
             _ = gate.ifStopped { sent = players.resume(player); return sent }
-            if !sent { pending.append(player) }
+            if sent {
+                if players.state(player) == "playing" { onObservedResume?() }
+            } else if !gate.operationIsStopped() { pending.append(player) }
         }
         return pending
     }
@@ -128,12 +143,16 @@ final class OutputVolumeSession {
     private let controller: any OutputVolumeControlling
     private var previous: [(channel: UInt32, original: Float, applied: Float)] = []
     init(controller: any OutputVolumeControlling) { self.controller = controller }
-    func begin(factor: Float) {
-        guard previous.isEmpty else { return }
+    @discardableResult func begin(factor: Float) -> Bool {
+        guard previous.isEmpty else { return true }
         let originals = controller.volumes()
         for (channel, value) in originals { controller.setVolume(value * factor, channel: channel) }
         let readback = Dictionary(uniqueKeysWithValues: controller.volumes())
-        previous = originals.compactMap { channel, original in readback[channel].map { (channel, original, $0) } }
+        previous = originals.compactMap { channel, original in
+            guard let applied = readback[channel], abs(applied - original * factor) <= 0.05 else { return nil }
+            return (channel, original, applied)
+        }
+        return !originals.isEmpty && previous.count == originals.count
     }
     func end() {
         let current = Dictionary(uniqueKeysWithValues: controller.volumes())
