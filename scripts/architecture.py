@@ -43,6 +43,11 @@ for path in ('Recording/StoppedTake.swift', 'AudioCapture.swift', 'AppController
 for path in (app/'Views').rglob('*.swift'):
     forbid(path, [r'SMAppService', r'InputDevice\.(available|systemDefault)', r'AudioUnit(Set|Get)Property',
                   r'\bHelperEngine\(', r'\bHistoryPersistence\('])
+# There must be exactly one clipboard writer. A second direct write can
+# overwrite or be overwritten by a pending restoration.
+for path in app.rglob('*.swift'):
+    if path != app/'Platform/macOS/Insertion/ClipboardSession.swift':
+        forbid(path, [r'\.(?:writeObjects|clearContents)\s*\('])
 forbid(runtime/'Support/Diagnostics.swift', [
     r'\brecord\([^)]*\b(String|Data|Error|URL|Any)\b', 'UserDefaults', 'ProcessInfo',
     r'\b(print|NSLog|fputs)\(',
