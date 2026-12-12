@@ -46,10 +46,11 @@ private final class MixerFixture: OutputVolumeControlling {
 
     func volumes() -> [(UInt32, Float)] { levels }
 
-    func setVolume(_ value: Float, channel: UInt32) {
+    func setVolume(_ value: Float, channel: UInt32) -> Bool {
         writes += 1
         pending[channel] = value
         if !delayed { apply() }
+        return true
     }
 
     func apply() {
@@ -238,7 +239,8 @@ func checkMediaScenarios() throws {
         mixer.levels[0].1 = applied
         volume.observe(1, value: applied)
         precondition(volume.end() == .userAdjusted, "overwrote user volume")
-        precondition(mixer.levels[0].1 == applied && mixer.levels[1].1 == 0.25)
+        precondition(
+            mixer.levels[0].1 == applied && mixer.levels[1].1 == 0.25, "overwrote user volume")
         precondition(mixer.writes == 3 && volume.end() == .unchanged)
     }
     let badMixer = MixerFixture()
