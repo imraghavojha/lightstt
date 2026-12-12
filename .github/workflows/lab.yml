@@ -398,7 +398,8 @@ jobs:
         with:
           persist-credentials: false
       - run: scripts/runtime-tests.sh --filter PasteObservationTests
-      - run: SEND_TRIALS=1 scripts/lab/delivery.sh
+      - if: always()
+        run: SEND_TRIALS=1 scripts/lab/delivery.sh
   raw-continuity:
     if: contains(github.event.head_commit.message, '[raw-continuity]')
     runs-on: macos-26
@@ -449,3 +450,14 @@ jobs:
         with:
           persist-credentials: false
       - run: scripts/lab/clipboard-race.sh
+
+  proof-windows:
+    if: contains(github.event.head_commit.message, '[proof-windows]')
+    runs-on: macos-26
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: scripts/lab/return-budget.sh

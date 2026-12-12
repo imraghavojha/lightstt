@@ -93,13 +93,13 @@ public final class PasteObservation: @unchecked Sendable {
         changed: (@Sendable () -> Bool)? = nil,
         _ attempt: @escaping @Sendable (PasteObservation) -> Result
     ) {
-        queue.asyncAfter(deadline: .now() + .milliseconds(45)) { [self] in
+        scheduleProof(at: .now() + .milliseconds(45)) { [self] in
             guard current else { return finish(false) }
             switch attempt(self) {
             case .observed: finish(true)
             case .rejected: finish(false)
             case .pending, .unchanged:
-                queue.asyncAfter(deadline: .now() + .milliseconds(135)) { [self] in
+                scheduleProof(at: .now() + .milliseconds(135)) { [self] in
                     guard current else { return finish(false) }
                     // Two reads before 200 ms miss deferred editors. Reserve
                     // the second for the Return window if the cursor has not
@@ -118,8 +118,7 @@ public final class PasteObservation: @unchecked Sendable {
         }
     }
 
-    /// Only arm a precise one-shot when Shift is waiting on a delayed
-    /// editor. Dispatch's default timer coalescing can use most of the time
+    /// Each check that can authorize Return uses a single precise timer. Dispatch's default timer coalescing can use most of the time
     /// needed for the final AX calls. The deadline after proof is unchanged.
     private func scheduleProof(at target: DispatchTime, _ work: @escaping @Sendable () -> Void) {
         let timer = DispatchSource.makeTimerSource(flags: .strict, queue: queue)
