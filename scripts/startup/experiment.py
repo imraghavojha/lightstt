@@ -46,8 +46,16 @@ if len(sys.argv) == 2:
 
 from resources import rounded, report, sample
 
-cases = ["stock", "pool", "space", "both"]
-order = [cases[i:] + cases[:i] for i in range(4)]
+cases = ["pool", "nano", "space", "magazine", "nano_space", "aggressive"]
+options = {
+    "pool": {},
+    "nano": {"MallocNanoZone": "0"},
+    "space": {"MallocSpaceEfficient": "1"},
+    "magazine": {"MallocMaxMagazines": "1"},
+    "nano_space": {"MallocNanoZone": "0", "MallocSpaceEfficient": "1"},
+    "aggressive": {"MallocAggressiveMadvise": "1"},
+}
+order = [cases[i:] + cases[:i] for i in range(len(cases))]
 sequence = sum(order + [block[::-1] for block in order], [])
 for i, name in enumerate(sequence):
     t = time.monotonic()
@@ -67,7 +75,7 @@ for i, name in enumerate(sequence):
             os.environ,
             LIGHTTTS_BOOT=name,
             LIGHTTTS_TEST_MODEL="uninstalled",
-            **({"MallocSpaceEfficient": "1"} if name in ("space", "both") else {}),
+            **options[name],
         ),
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,

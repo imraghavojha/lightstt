@@ -3,7 +3,7 @@ import LightTTSRuntime
 
 enum Boot {
     static let mode: String = ProcessInfo.processInfo.environment["LIGHTTTS_BOOT"]!
-    static let pool = mode == "pool" || mode == "both"
+    static let pool = !mode.isEmpty
 }
 
 extension MenuBarController {
