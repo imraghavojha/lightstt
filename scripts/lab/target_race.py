@@ -36,22 +36,17 @@ try:
             Path("switched").unlink(missing_ok=True)
             ack(a, 1)
             ack(sender, 2)
-            if mode == 2:
-                print("LAB recipient.action", sender.expect("method", bytes([146])))
-                assert sender.expect("handoff") == mode
-            else:
-                assert sender.expect("handoff", bytes([144 + mode])) == mode
+            assert sender.expect("handoff", bytes([144 + mode])) == mode
             ack(b, 7)
             Path("switched").touch()
-            if mode != 0:
-                # The return handoff has already occurred when mode == 2.
-                if mode == 1: print("LAB recipient.action", sender.expect("method"))
             publication = sender.expect("posted")
             assert sender.expect("ack") == 144 + mode
             time.sleep(0.15)
             seen = []
             for p in hosts:
-                seen.append(p.expect("receipt", bytes([128 + mode])))
+                route = p.expect("route", bytes([128 + mode]))
+                print("LAB recipient.route",[trial,mode,len(seen),route])
+                seen.append(p.expect("receipt"))
                 assert p.expect("ack") == 128 + mode
             # Each control reports Return count, paste count and exact final text.
             row = [publication, *seen]

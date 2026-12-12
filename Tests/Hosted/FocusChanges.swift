@@ -74,7 +74,17 @@ import LightTTSRuntime
     private final class Target: NSTextView {
         var received = 0
         var returns = 0
+        var keyPress = 0
+        var occurrences = 0
+        var local = 0
+        var enabled = 0
+        var menu = 0
+        override func performKeyEquivalent(with event: NSEvent) -> Bool {
+            if event.keyCode == 9 { occurrences += 1 }
+            return super.performKeyEquivalent(with:event)
+        }
         override func keyDown(with event: NSEvent) {
+            if event.keyCode == 9 { keyPress += 1 }
             if event.keyCode == 36 {
                 returns += 1
                 return
@@ -131,6 +141,14 @@ import LightTTSRuntime
             item.submenu = edit
             menu.addItem(item)
             NSApp.mainMenu = menu
+            NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                if let self, event.keyCode == 9 {
+                    self.editor.local += 1
+                    if event.modifierFlags.contains(.command) { self.editor.menu += 1 }
+                    if edit.item(at:0)?.isEnabled == true { self.editor.enabled += 1 }
+                }
+                return event
+            }
         }
         private func focus(_ target: NSView) async {
             let window = target.window!
@@ -153,6 +171,11 @@ import LightTTSRuntime
             case 1:
                 editor.received = 0
                 editor.returns = 0
+                editor.keyPress = 0
+                editor.occurrences = 0
+                editor.local = 0
+                editor.menu = 0
+                editor.enabled = 0
                 editor.string = ""
                 editor.userCopy = mode == .afterPaste
                 editor.block = mode == .blocked
@@ -162,6 +185,11 @@ import LightTTSRuntime
             case 7:
                 editor.received = 0
                 editor.returns = 0
+                editor.keyPress = 0
+                editor.occurrences = 0
+                editor.local = 0
+                editor.menu = 0
+                editor.enabled = 0
                 editor.string = ""
                 await focus(editor)
             case 8:
@@ -169,6 +197,9 @@ import LightTTSRuntime
                 let inserted = editor.string.utf8.elementsEqual(token.utf8)
                 require(editor.string.isEmpty || inserted)
                 require(board.string(forType: .string) == sentinel)
+                let hostFlags = (panel.isKeyWindow ? 1 : 0) + (panel.firstResponder === editor ? 2 : 0)
+                let vCounts = editor.local * 10000 + editor.menu * 1000 + editor.enabled * 100 + editor.occurrences * 10 + editor.keyPress
+                signal("route", hostFlags * 100000 + vCounts)
                 signal("receipt", 100 * editor.returns + 10 * editor.received + (inserted ? 1 : 0))
             case 3:
                 switch mode {

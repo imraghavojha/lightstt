@@ -25,7 +25,7 @@ if os.environ.get("TARGET_RACE") == "1":
     p=out/"FocusTarget.swift"
     data=p.read_text()
     # In the ordinary suite no fault hooks are installed at these last instructions.
-    for tag,edge in [('guard unchanged, frontmostPID()',0),('let action: Int',1),('for event in [down, up]',2)]:
+    for tag,edge in [('guard unchanged, frontmostPID()',0),('keyDown.post',1),('for event in [down, up]',2)]:
         assert data.count(tag)==1
         data=data.replace(tag,'FocusChanges.interleave('+str(edge)+')\n            '+tag)
     p.write_text(data)

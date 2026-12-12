@@ -153,23 +153,6 @@ final class FocusTarget: @unchecked Sendable {
         var process: pid_t = 0
         return AXUIElementGetPid(value as! AXUIElement, &process) == .success && process == pid
     }
-    private func menuPaste() -> AXUIElement? {
-        func children(_ item: AXUIElement) -> [AXUIElement] {
-            Self.attribute(item, kAXChildrenAttribute) as? [AXUIElement] ?? []
-        }
-        let app = AXUIElementCreateApplication(pid)
-        guard let v = Self.attribute(app,kAXMenuBarAttribute), CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }
-        let groups = children(v as! AXUIElement)
-        for group in groups {
-            for menu in children(group) {
-                for action in children(menu) {
-                    if let command = Self.attribute(action, kAXMenuItemCmdCharAttribute) as? String, command.lowercased() == "v",
-                        (Self.attribute(action, kAXMenuItemCmdModifiersAttribute) as? Int) == 0 { return action }
-                }
-            }
-        }
-        return nil
-    }
     private func frontmostPID() -> pid_t? {
         NSWorkspace.shared.frontmostApplication?.processIdentifier
     }
@@ -247,7 +230,6 @@ final class FocusTarget: @unchecked Sendable {
         // A different control or window can gain focus without changing
         // the frontmost PID. Do the fresh Accessibility IPC off the UI
         // thread, then fence both cancellation and clipboard ownership.
-        let menu = menuPaste()
         let unchanged = (try? requireSafeFocus()) != nil
         let observation = try DispatchQueue.main.sync { () throws -> PasteObservation? in
             guard isCurrent() else { throw FocusError.cancelled }
@@ -256,16 +238,8 @@ final class FocusTarget: @unchecked Sendable {
                 if !restoreClipboard { receipt?.submit() }
                 throw FocusError.destinationMoved
             }
-            let action: Int
-            if let menu {
-                action = Int(-AXUIElementPerformAction(menu, kAXPressAction as CFString).rawValue)
-            } else {
-                keyDown.postToPid(pid)
-                keyUp.postToPid(pid)
-                action = 500
-            }
-            print("method", action)
-            fflush(stdout)
+            keyDown.postToPid(pid)
+            keyUp.postToPid(pid)
             Diagnostics.shared.record(.pastePosted, attempt: attempt)
             let observation = before.map { _ in
                 PasteObservation(duration: .milliseconds(2400)) { matched in
