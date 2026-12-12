@@ -76,6 +76,15 @@ final class PickerDriver {
         if answer != .success { emit("press", [Int(answer.rawValue)]) }
     }
     func choose(_ index: Int, _ previous: Int) {
+        // Cancellation finishes in the controller before SwiftUI has necessarily
+        // rendered its idle header. Require the actual visible change as well.
+        _ = wait {
+            guard
+                self.find(app, { string($0, kAXIdentifierAttribute) == "lighttts.inputStatus" })
+                    == nil
+            else { return nil }
+            return self.find(app) { string($0, kAXIdentifierAttribute) == "lighttts.microphone" }
+        }
         let menuButton = picker()
         let prior = text(menuButton)
         emit("before", [previous, choices.firstIndex(of: prior) ?? -1])
