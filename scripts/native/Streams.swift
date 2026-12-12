@@ -2,6 +2,15 @@ import AVFoundation
 import CoreAudio
 import Darwin
 
+@inline(never)
+func check(_ ok: Bool, _ detail: [Int] = [], line: Int = #line) {
+    guard ok else {
+        print("LAB stream.fault", [line] + detail)
+        fflush(stdout)
+        exit(2)
+    }
+}
+
 protocol Stream: AnyObject {
     init?(_ format: AVAudioFormat)
     var failed: Bool { get }
@@ -11,7 +20,7 @@ protocol Stream: AnyObject {
 
 func cpu() -> Double {
     var u = rusage()
-    precondition(getrusage(0, &u) == 0)
+    check(getrusage(0, &u) == 0)
     func ms(_ t: timeval) -> Double { Double(t.tv_sec) * 1000 + Double(t.tv_usec) * 0.001 }
     return ms(u.ru_utime) + ms(u.ru_stime)
 }
@@ -44,12 +53,14 @@ func measure(_ source: Stream.Type, templates: [AVAudioPCMBuffer], length: Int) 
     stream.finish(into: &pcm)
     let end = DispatchTime.now().uptimeNanoseconds
     let charged = cpu() - startCPU
-    precondition(!stream.failed && !pcm.isEmpty && !meters.isEmpty)
+    check(!stream.failed && !pcm.isEmpty && !meters.isEmpty, [stream.failed ? 1 : 0,pcm.count,meters.count])
     return Take(pcm: pcm, levels: meters, cpu: charged, wall: Double(end - start)/1e6,
                 stop: Double(end - stopped)/1e6)
 }
 
 func compare(rate: Int, channels: Int, step: Int, seconds: Int, silent: Bool) {
+    print("CASE", rate, channels, step, seconds, silent ? 1 : 0)
+    fflush(stdout)
     let format = AVAudioFormat(standardFormatWithSampleRate: Double(rate), channels: AVAudioChannelCount(channels))!
     let templates = (0..<13).map { part in
         let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(step))!
@@ -71,11 +82,11 @@ func compare(rate: Int, channels: Int, step: Int, seconds: Int, silent: Bool) {
         print("LAB stream.frames", "[\(rate),\(channels),\(step),\(reference.pcm.count),\(expected)]")
         fflush(stdout)
     }
-    precondition(reference.pcm.count == expected)
+    check(reference.pcm.count == expected)
     if silent {
-        precondition(reference.pcm.allSatisfy { $0 == 0 })
+        check(reference.pcm.allSatisfy { $0 == 0 })
     } else {
-        precondition(reference.pcm.prefix(256).contains { abs($0) > 0.01 } && reference.pcm.suffix(256).contains { abs($0) > 0.01 })
+        check(reference.pcm.prefix(256).contains { abs($0) > 0.01 } && reference.pcm.suffix(256).contains { abs($0) > 0.01 })
     }
     let rounds = seconds > 2 ? 10 : 1
     for trial in 0..<rounds {
@@ -91,10 +102,10 @@ func compare(rate: Int, channels: Int, step: Int, seconds: Int, silent: Bool) {
                 }
                 let lost = expected-actual.pcm.count
                 if index != 0 {
-                    precondition(equal && lost == 0 && actual.levels.count == reference.levels.count)
+                    check(equal && lost == 0 && actual.levels.count == reference.levels.count,[index,lost,equal ? 1 : 0,actual.levels.count,reference.levels.count])
                 }
                 let levelError = zip(actual.levels, reference.levels).map { abs($0-$1) }.max() ?? 0
-                if index != 0 { precondition(levelError < 0.0001) }
+                if index != 0 { check(levelError < 0.0001,[index, Int(levelError * 1e6)]) }
                 let row: [Double] = [Double(rate),Double(channels),Double(step),Double(seconds),silent ? 1 : 0,Double(trial),Double(index),actual.cpu,actual.wall,actual.stop,Double(lost),equal ? 1 : 0,Double(levelError)]
                 print("ROW", String(decoding: try! JSONEncoder().encode(row), as: UTF8.self))
             }

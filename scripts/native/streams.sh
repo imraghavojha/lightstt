@@ -22,6 +22,11 @@ for line in a.stdout.splitlines():
 for k,v in data.items():
     print('LAB stream.'+k, json.dumps([round(statistics.median(col),6) for col in zip(*v)]))
 if all_rows: print('LAB stream.request_count',len(all_rows))
+if a.returncode != 0:
+    import re
+    for l in [l for l in a.stdout.splitlines() if re.fullmatch(rb'CASE [0-9 ]+',l)][-1:]:
+        print(l.decode())
+    print(re.findall(rb'([A-Za-z0-9]+.swift:[0-9]+)',a.stderr)[:6])
 assert a.returncode == 0, ('stream status',a.returncode)
 assert len(all_rows) == 860
 controls=[r for r in all_rows if r[6]==0]
