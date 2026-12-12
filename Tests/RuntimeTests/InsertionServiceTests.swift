@@ -8,12 +8,14 @@ import XCTest
 private final class FakeTarget: TextTarget, @unchecked Sendable {
     var calls: [String] = []
     var error: FocusError?
+    var whenPosting: (() -> Void)?
     var ranOnMainThread: Bool?
     var restores: [Bool] = []
     func paste(
         _ text: String, restoreClipboard: Bool, allowClipboardHistory: Bool, isCurrent: () -> Bool
     ) throws {
         restores.append(restoreClipboard)
+        whenPosting?()
         try record("paste: \(text)")
     }
     func sendReturn(isCurrent: () -> Bool) throws { try record("return") }
@@ -434,6 +436,34 @@ extension InsertionServiceTests {
             XCTAssertEqual(outcome.delivery, .skipped)
             XCTAssertTrue(clipboard.writes.isEmpty && target.calls.isEmpty)
             XCTAssertFalse(ticket.receipt.submitted)
+        }
+    }
+}
+
+extension InsertionServiceTests {
+    func testFocusLossAfterARealPostWarnsWithoutSendingAgainOrOverwritingClipboard() async {
+        for shift in [false, true] {
+            let target = FakeTarget()
+            let clipboard = FakeClipboard()
+            let service = makeService(
+                result: FocusResult(target: target, disposition: .editable),
+                clipboard: clipboard, send: true, shift: shift)
+            let ticket = service.captureAtStop()
+            let submission = ticket.receipt
+            var commits = 0
+            submission.onSubmit = { commits += 1 }
+            target.whenPosting = { DispatchQueue.main.sync { submission.submit() } }
+            target.error = .focusLostAfterPost
+            let outcome = await service.deliver("test", to: ticket, autoPaste: true) { true }
+            XCTAssertEqual(outcome.delivery, .posted)
+            XCTAssertTrue(outcome.warning?.contains("Library") == true)
+            let verified = await submission.observedPaste()
+            XCTAssertFalse(verified)
+            let repeated = await service.deliver("test", to: ticket, autoPaste: true) { true }
+            XCTAssertEqual(repeated.delivery, .skipped)
+            XCTAssertEqual(target.calls, ["paste: test"])
+            XCTAssertEqual(commits, 1)
+            XCTAssertTrue(clipboard.writes.isEmpty)
         }
     }
 }

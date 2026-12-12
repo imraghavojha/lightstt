@@ -27,6 +27,7 @@ final class StoppedTake {
     init(
         request: ModelSession.Request?, focus: FocusTicket, autoPaste: Bool, inputName: String,
         started: Date, processingStart: TimeInterval, samples: PCM16k, archiveAudio: PCM16k?,
+        timingGap: InputClock.Interval = .none,
         save: @escaping (HistoryEntry, PCM16k?) -> Void
     ) {
         self.request = request
@@ -41,6 +42,7 @@ final class StoppedTake {
         item.modelName = request?.model.name
         item.recordingDuration = Double(samples.count) / 16_000
         item.mode = "Transcription failed"
+        item.inputGapMinimumMS = timingGap.minimumMilliseconds
     }
 
     private func commit() {
@@ -142,13 +144,7 @@ final class StoppedTake {
         let samples: PCM16k
         if remove || normalize {
             samples = await Task.detached(priority: .userInitiated) { [original] in
-                original.withSamples { frames in
-                    guard
-                        let changes = AudioProcessing.transform(
-                            frames, removeSilence: remove, normalize: normalize)
-                    else { return original }
-                    return PCM16k(samples: changes)
-                }
+                AudioProcessing.prepare(original, removeSilence: remove, normalize: normalize)
             }.value
         } else {
             samples = original

@@ -1,7 +1,7 @@
 name: Apple Silicon experiments
 on:
   push:
-    branches: [cloud/lightstt-track-dec12, cloud/lightstt-lab-dec12, cloud/lightstt-encoder-dec12, cloud/lightstt-native-dec12, cloud/lightstt-dictation-dec12, cloud/lightstt-media-dec12]
+    branches: [cloud/lightstt-lab-dec12, cloud/lightstt-encoder-dec12, cloud/lightstt-native-dec12, cloud/lightstt-track-dec12, cloud/lightstt-media-dec12]
 permissions:
   contents: read
 jobs:
@@ -461,3 +461,83 @@ jobs:
           SOAK_SOURCE=1 LIGHTTTS_SOAK=extended SUSTAINED_PCM="$RUNNER_TEMP/utterance/signal.pcm" scripts/virtual/speech.sh
       - if: always()
         run: python3 scripts/lab/model.py
+  clipboard-race:
+    if: contains(github.event.head_commit.message, '[clipboard-race]')
+    runs-on: macos-26
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/lab/clipboard-race.sh
+  clipboard-compatibility:
+    if: contains(github.event.head_commit.message, '[clipboard-compatibility]')
+    runs-on: macos-15
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/lab/clipboard-race.sh
+  recipient-race:
+    if: contains(github.event.head_commit.message, '[recipient-race]')
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: TARGET_RACE=1 scripts/lab/focus-changes.sh
+  recipient-safety:
+    if: contains(github.event.head_commit.message, '[recipient-safety]')
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-26]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: TARGET_SAFETY=1 TARGET_RACE=1 scripts/lab/focus-changes.sh
+  migration:
+    if: contains(github.event.head_commit.message, '[migration]')
+    runs-on: macos-26
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/compare-index.sh
+  asset-probe:
+    if: contains(github.event.head_commit.message, '[asset-probe]')
+    runs-on: macos-26
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: test "$(uname -m)" = arm64 && scripts/model-files.sh --mutate && scripts/lab/asset-cost.sh
+  quit-alert:
+    if: contains(github.event.head_commit.message, '[quit-alert]')
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/lab/quit-alert.sh
+  quit-safety:
+    if: contains(github.event.head_commit.message, '[quit-safety]')
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          test "$(uname -m)" = arm64
+          Tests/LightTTSTests/run-checks.sh
+          swift test --filter History

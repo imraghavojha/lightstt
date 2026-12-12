@@ -2,8 +2,17 @@
 /// interval with no frames. Check the adjacent host timestamps too. Neither
 /// observation proves lost speech or authorizes changing the delivered PCM.
 public struct InputClock {
-    public enum Interval: Int {
+    public enum Interval: Int, Sendable {
         case none, atLeast10ms, atLeast100ms, atLeast1s
+
+        public var minimumMilliseconds: UInt16? {
+            switch self {
+            case .none: return nil
+            case .atLeast10ms: return 10
+            case .atLeast100ms: return 100
+            case .atLeast1s: return 1000
+            }
+        }
     }
     private let rate: Double
     private let framesPerTick: Double
