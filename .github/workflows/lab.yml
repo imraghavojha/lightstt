@@ -1,7 +1,7 @@
 name: Apple Silicon experiments
 on:
   push:
-    branches: [cloud/lightstt-lab-dec12, cloud/lightstt-encoder-dec12, cloud/lightstt-native-dec12, cloud/lightstt-dictation-dec12, cloud/lightstt-media-dec12]
+    branches: [cloud/lightstt-audio-dec12, cloud/lightstt-lab-dec12, cloud/lightstt-encoder-dec12, cloud/lightstt-native-dec12, cloud/lightstt-dictation-dec12, cloud/lightstt-media-dec12]
 permissions:
   contents: read
 jobs:
@@ -200,3 +200,19 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: scripts/lab/capture-stress.sh
+  driver-cost:
+    if: contains(github.event.head_commit.message, '[driver-cost]')
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          test "$(uname -m)" = arm64
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          clang -O2 -fobjc-arc -dynamiclib -framework Foundation scripts/lab/resources.m -o "$RUNNER_TEMP/resources.dylib"
+          clang -O2 -fobjc-arc -framework AudioToolbox -framework AVFoundation -framework CoreAudio -framework Foundation scripts/input/Driver.m -o "$RUNNER_TEMP/driver"
+          cp scripts/input/driver.py scripts/lab/resources.py "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP"
+          python3 -u driver.py
