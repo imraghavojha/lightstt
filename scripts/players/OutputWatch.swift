@@ -5,7 +5,8 @@ import CoreAudio
 enum OutputWatch {
     static func main() {
         precondition(ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted")
-        let device = read(kAudioObjectSystemObject, kAudioHardwarePropertyDefaultOutputDevice)
+        let device = read(
+            AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultOutputDevice)
         precondition(device != 0)
         while getchar() == 83 {
             let a = OutputActivity.snapshot()
