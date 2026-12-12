@@ -11,6 +11,7 @@ final class AudioCapture: @unchecked Sendable {
     private lazy var engine = AVAudioEngine()
     private let lock = NSLock()
     private var samples: [Float] = []
+    private var stream: MicrophoneStream?
     private var active = false
     private var usesTestFile = false
     private let onLevel: (Float) -> Void
@@ -52,18 +53,23 @@ final class AudioCapture: @unchecked Sendable {
         guard !lock.withLock({ closed }) else { throw CancellationError() }
         let expected = try InputDevice.applySelection(to: engine, deviceUID: deviceUID)
         let node = engine.inputNode; let format = node.outputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount > 0, let target = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false), let converter = AVAudioConverter(from: format, to: target) else { throw SpeechError.audio("No microphone input available") }
+        guard let stream = MicrophoneStream(format) else { throw SpeechError.audio("No microphone input available") }
         try lock.withLock {
             guard !closed else { throw CancellationError() }
+            self.stream = stream
             active = true
         }
         installed = true
         node.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
-            guard let self, let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: AVAudioFrameCount(ceil(Double(buffer.frameLength) * 16000 / format.sampleRate)) + 32) else { return }
-            var supplied = false; var error: NSError?
-            converter.convert(to: output, error: &error) { _, status in if supplied { status.pointee = .noDataNow; return nil }; supplied = true; status.pointee = .haveData; return buffer }
-            guard error == nil, let data = output.floatChannelData?[0] else { return }
-            self.append(UnsafeBufferPointer(start: data, count: Int(output.frameLength)))
+            guard let self else { return }
+            self.lock.lock()
+            guard self.active else { self.lock.unlock(); return }
+            let level = stream.receive(buffer, into: &self.samples)
+            let failed = stream.failed
+            if failed { self.active = false }
+            self.lock.unlock()
+            if failed { disconnected() }
+            else if let level { self.onLevel(level) }
         }
         try engine.start()
         guard InputDevice.matches(engine, expected: expected) else {
@@ -91,7 +97,14 @@ final class AudioCapture: @unchecked Sendable {
     var isActive: Bool { lock.lock(); defer { lock.unlock() }; return active }
     func stop() -> [Float] {
         LaunchTrace.mark("capture-stop-start")
-        lock.lock(); active = false; closed = true; let result = samples; samples = []; lock.unlock()
+        lock.lock()
+        active = false
+        closed = true
+        stream?.finish(into: &samples)
+        let result = stream?.failed == true ? [] : samples
+        stream = nil
+        samples = []
+        lock.unlock()
         if !usesTestFile {
             Self.io.async { [self] in
                 if let observer { NotificationCenter.default.removeObserver(observer) }
