@@ -28,7 +28,9 @@ enum RecordingHUDStyle: Equatable {
     private var messageLabel: NSTextField?
     private let closeButton = NSButton()
     private var shapeFrame = NSRect.zero
-    private var level: CGFloat = 0
+    private var motion = MeterMotion()
+    private var level: CGFloat { motion.drawn }
+    private static let linear = CAMediaTimingFunction(name: .linear)
     private var lastLevelTime: CFTimeInterval = 0
 
     private static let miniFill = NSColor(
@@ -109,7 +111,7 @@ enum RecordingHUDStyle: Equatable {
         message = newMessage
         copied = newCopied
         if newState != "recording" && newState != "starting" {
-            level = 0
+            motion = MeterMotion()
             lastLevelTime = 0
             stroke.strokeColor = NSColor.white.cgColor
         }
@@ -145,17 +147,14 @@ enum RecordingHUDStyle: Equatable {
     /// sample, so the bars move continuously instead of jumping at the capture rate.
     func setLevel(_ value: Float) {
         guard state == "recording" else { return }
-        let target = CGFloat(min(1, max(0, value)))
-        // A flat signal needs no render transaction after the first sample.
-        guard lastLevelTime == 0 || target != level else { return }
-        // Rise quickly, fall gently.
-        level = target > level ? target : level * 0.6 + target * 0.4
+        let changed = motion.update(value, scale: stroke.contentsScale, island: isIsland)
         let now = CACurrentMediaTime()
         let interval = lastLevelTime == 0 ? 0.08 : min(0.15, max(0.04, now - lastLevelTime))
         lastLevelTime = now
+        guard changed else { return }
         CATransaction.begin()
         CATransaction.setAnimationDuration(interval)
-        CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .linear))
+        CATransaction.setAnimationTimingFunction(Self.linear)
         drawMeter(duration: interval)
         if case .island = style { dot.opacity = Float(0.55 + 0.45 * min(1, level * 3)) }
         CATransaction.commit()
@@ -406,7 +405,7 @@ enum RecordingHUDStyle: Equatable {
             step.fromValue = stroke.presentation()?.path ?? stroke.path
             step.toValue = path
             step.duration = duration
-            step.timingFunction = CAMediaTimingFunction(name: .linear)
+            step.timingFunction = Self.linear
             stroke.add(step, forKey: "path")
         } else {
             stroke.removeAnimation(forKey: "path")
@@ -547,7 +546,7 @@ enum RecordingHUDStyle: Equatable {
         stopSpinner()
         stroke.removeAnimation(forKey: "path")
         lastLevelTime = 0
-        level = 0
+        motion = MeterMotion()
         messageLabel?.stringValue = ""
         messageLabel?.toolTip = nil
         message = ""
