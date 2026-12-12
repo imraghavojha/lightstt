@@ -112,7 +112,6 @@ private func checkManualChanges() throws {
 
 func checkMediaScenarios() throws {
     try checkManualChanges()
-    try checkRemoteHandoff()
     for value: Any in ["", "0", NSNumber(value: 0), NSNull(), ["ignored"]] {
         let metadata: NSDictionary = [
             "kMRMediaRemoteNowPlayingInfoUniqueIdentifier": value, "title": "test",
@@ -248,6 +247,7 @@ func checkMediaScenarios() throws {
         badMixer.levels = bad
         precondition(!invalid.begin(factor: 0) && badMixer.writes == 0)
     }
+    try checkRemoteHandoff()
     print("PASS simulated system players, callbacks, track replacement and volume ownership")
 }
 
