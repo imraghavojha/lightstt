@@ -21,6 +21,10 @@ swiftc -O -parse-as-library -I "$tmp" "$tmp/HistoryArchive.swift" "$tmp/HistoryI
     Tests/Hosted/IndexComparison.swift -o "$tmp/study"
 if [[ ${1:-} == --cost ]]; then
     [[ "$RUNNER_ENVIRONMENT" == github-hosted && $(uname -m) == arm64 ]]
+    git show '8db7fb75065032203960af1f083ef74ca637a954:Sources/LightTTS/History/HistoryIndex.swift' | sed '/^import LightTTSCore$/d' > "$tmp/PerRow.swift"
+swiftc -O -parse-as-library -I "$tmp" "$tmp/HistoryArchive.swift" "$tmp/PerRow.swift" \
+    Sources/LightTTS/History/RecordingCleanup.swift Sources/LightTTSRuntime/Capture/PCM16k.swift Sources/LightTTSRuntime/Audio/{AudioProcessing,RecordingWAV}.swift Sources/LightTTSCore/HistoryPersistence.swift \
+    Tests/Hosted/IndexComparison.swift -o "$tmp/study-row"
     root=$PWD
     clang -O2 -dynamiclib -framework Foundation scripts/lab/resources.m -o "$tmp/resources.dylib"
     cd "$tmp"
