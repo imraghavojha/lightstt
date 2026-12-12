@@ -69,6 +69,7 @@ import LightTTSInference
             exit(1)
         }
         let replyChannel = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
+        let privatePCM = ProcessInfo.processInfo.environment["LIGHTTTS_PCM_FD"] == "4" && fd != 4
         var engine: (any TranscriptionEngine)?
         while let line = readLine(), let data = line.data(using: .utf8) {
             guard let command = try? JSONDecoder().decode(Command.self, from: data) else {
@@ -101,16 +102,25 @@ import LightTTSInference
                             for: model, canaryLanguage: command.language ?? "en")
                     #endif
                 case "transcribe":
-                    guard let engine, let path = command.audio else {
-                        throw SpeechError.model("Engine is not ready")
-                    }
+                    guard let engine else { throw SpeechError.model("Engine is not ready") }
                     trace("helper-pcm-read-start")
-                    let data = try Data(
-                        contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe)
-                    guard data.count % MemoryLayout<Float>.size == 0 else {
-                        throw SpeechError.audio("Invalid PCM data")
+                    let samples: [Float]
+                    if let frames = command.sharedFrames {
+                        guard privatePCM, command.audio == nil else {
+                            throw SpeechError.audio("Invalid audio transfer")
+                        }
+                        samples = try PCMExchange.read(frames: frames, from: 4)
+                    } else if let path = command.audio {
+                        // Standalone CLI clients still use a path.
+                        let data = try Data(
+                            contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe)
+                        guard data.count % MemoryLayout<Float>.size == 0 else {
+                            throw SpeechError.audio("Invalid PCM data")
+                        }
+                        samples = data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+                    } else {
+                        throw SpeechError.audio("Missing PCM data")
                     }
-                    let samples = data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
                     trace("helper-pcm-read-end")
                     trace("helper-inference-start")
                     response.text = try await engine.transcribe(samples: samples)
@@ -133,6 +143,7 @@ struct Command: Codable {
     let action: String
     var model: Model?
     var audio: String?
+    var sharedFrames: Int?
     var language: String?
 }
 struct Reply: Codable {

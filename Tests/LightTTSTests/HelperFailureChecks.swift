@@ -74,6 +74,47 @@ enum LaunchTrace { static func mark(_ text: String) {} }
             precondition(recovered == "ok", "reader must recover after bad frame")
         }
         responsive.terminate()
+        let audioScript = try script(#"""
+        exec /usr/bin/python3 -c '
+        import json, os, stat, struct, sys, time
+        fd = int(os.environ["LIGHTTTS_PCM_FD"])
+        out = int(os.environ["LIGHTTTS_REPLY_FD"])
+        assert (out,fd)==(3,4)
+        for line in sys.stdin:
+            request = json.loads(line)
+            if request["action"] == "transcribe":
+                assert "audio" not in request
+                frames = request["sharedFrames"]
+                info = os.fstat(fd)
+                assert stat.S_ISREG(info.st_mode) and info.st_nlink==0 and info.st_size==frames*4
+                payload = os.pread(fd, frames * 4, 0)
+                number = int(struct.unpack("<f",payload[:4])[0])
+                assert payload == struct.pack("<f",number)*frames and frames == number*257
+                time.sleep(.003)
+                assert os.pread(fd, frames*4, 0) == payload
+                os.ftruncate(fd,0)
+                text = str(number)
+            else:
+                assert os.fstat(fd).st_size==0
+                text = "cleared"
+            os.write(out,json.dumps({"id":request["id"],"text":text}).encode()+b"\n")
+        '
+        """#)
+        defer { try? FileManager.default.removeItem(at: audioScript) }
+        let channel = try HelperEngine(executableURL: audioScript, transcribeTimeout: 15)
+        try await withThrowingTaskGroup(of: Void.self) { submissions in
+            for i in 1...48 {
+                submissions.addTask {
+                    let answer = try await channel.transcribe(samples: Array(repeating: Float(i), count: i * 257))
+                    precondition(answer == String(i))
+                }
+            }
+            try await submissions.waitForAll()
+        }
+        let cleared = try await channel.request(action:"check")
+        precondition(cleared == "cleared")
+        channel.terminate()
+        print("48 overlapping requests isolated through private helper descriptor")
         let exitScript = try script("read line\nexit 1")
         defer { try? FileManager.default.removeItem(at: exitScript) }
         let exited = try HelperEngine(executableURL: exitScript, warmTimeout: 3)

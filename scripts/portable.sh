@@ -7,6 +7,7 @@ export CLANG_MODULE_CACHE_PATH="${CLANG_MODULE_CACHE_PATH:-$tmp/cache}"
 ulimit -c 0
 python3 scripts/architecture.py
 scripts/test-audio-processing.sh
+scripts/test-pcm.sh
 files=()
 while IFS= read -r file; do files+=("$file"); done < <(find Sources/LightTTSRuntime -name '*.swift' ! -name TranscriptPasteboardItem.swift | sort)
 files+=(Sources/LightTTS/MediaPauseSession.swift Sources/LightTTS/Playback/*.swift Tests/Portable/*.swift)

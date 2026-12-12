@@ -11,16 +11,24 @@ capture.write_text(code.replace(anchor, '''if file.framePosition == file.length 
                         LaunchTrace.mark("fixture-eof")
                     }
                     ''' + anchor))
-helper = app / 'HelperEngine.swift'
-code = helper.read_text()
-anchor = 'LaunchTrace.mark("pcm-write-end")'
+# Check the samples the helper actually received, including the legacy path.
+worker = app.parent/'LightTTSEngine/Helper.swift'
+if not worker.exists():
+    worker = worker.parent/'main.swift'
+code = worker.read_text()
+anchor = 'trace("helper-pcm-read-end")'
 assert code.count(anchor) == 1
-helper.write_text(code.replace(anchor, anchor + '''
-        if let path = ProcessInfo.processInfo.environment["LIGHTTTS_CONTROL_PCM"] {
-            let expected = try Data(contentsOf: URL(fileURLWithPath: path))
-            let received = try Data(contentsOf: audio)
-            LaunchTrace.mark(received == expected ? "pcm-verified" : "pcm-mismatch")
-        }'''))
+worker.write_text(code.replace(anchor, anchor + '''
+                    if let path = ProcessInfo.processInfo.environment["LIGHTTTS_CONTROL_PCM"] {
+                        let expected = try Data(contentsOf: URL(fileURLWithPath: path))
+                        let same = samples.withUnsafeBytes { received in
+                            expected.withUnsafeBytes { (control: UnsafeRawBufferPointer) in
+                                received.count == control.count && received.count > 0
+                                && memcmp(received.baseAddress!, control.baseAddress!, control.count) == 0
+                            }
+                        }
+                        trace(same ? "pcm-verified" : "pcm-mismatch")
+                    }'''))
 
 # Distributed notifications can vanish during rapid process replacement.
 # Measure the app from the same toggle handler using a process-scoped input.
