@@ -39,10 +39,13 @@ for name in ['Current','Vector','Direct','Both']:
         return min(1, level * 8)
 ''' + source[source.index('    }\n\n    func finish'):]
     if name in ['Direct','Both']:
-        source = source.replace('    private let converter:', '    private let direct: Bool\n    private let converter:')
+        source = source.replace('    private let converter:', '    private var direct: Bool\n    private let converter:')
         source = source.replace('        self.converter = converter', '''        direct = format.commonFormat == .pcmFormatFloat32 && format.sampleRate == 16000 && format.channelCount == 1 && !format.isInterleaved
         self.converter = converter''')
-        source = source.replace('        convert(buffer, into: &samples)','''        if direct {
+        source = source.replace('        convert(buffer, into: &samples)','''        // AVAudioConverter can delay part of a large callback into the
+        // next one, even at 16 kHz. Keep those meter boundaries unchanged.
+        if buffer.frameLength > 1024 { direct = false }
+        if direct {
             samples.append(contentsOf: UnsafeBufferPointer(start: buffer.floatChannelData![0], count: Int(buffer.frameLength)))
         } else { convert(buffer, into: &samples) }''')
         source = source.replace('        convert(nil, into: &samples)','        if !direct { convert(nil, into: &samples) }')
