@@ -48,7 +48,7 @@ final class SystemMediaController: MediaControlling {
             if !owned.isEmpty { return owned }
         } catch let error as PlayerPauseError {
             // Keep partial claims. A second pause must not target a replacement client.
-            if !error.paused.isEmpty { throw error }
+            if !error.canTryOtherPlayer { throw error }
             directFailed = true
         }
         guard gate.operationIsActive() else { return [] }

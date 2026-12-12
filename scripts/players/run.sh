@@ -1,5 +1,11 @@
 #!/bin/bash
 set -euo pipefail
+ports=(Sources/LightTTS/MediaPauseSession.swift
+       Sources/LightTTSRuntime/{Recording/RecordingContracts,Shortcuts/ShortcutsContracts,Support/Diagnostics}.swift)
+if [[ ${1:-} == --check-ports ]]; then
+    swiftc -typecheck "${ports[@]}"
+    exit
+fi
 [[ "$GITHUB_ACTIONS" == true && "$RUNNER_ENVIRONMENT" == github-hosted && $(uname -m) == arm64 ]]
 tmp=$(mktemp -d)
 # Only fixture identifiers can be discovered or addressed. No Automation prompts.
@@ -11,10 +17,10 @@ if [[ ${1:-} == --local || ${1:-} == --port ]]; then
     flags=(-D LOCAL_SENDER)
     if [[ ${1:-} == --port ]]; then flags+=(-D LOCAL_PORT); fi
     swiftc -O -parse-as-library "${flags[@]}" -import-objc-header scripts/players/Local.h "$tmp/Player.o" \
-        Sources/LightTTS/MediaPauseSession.swift Sources/LightTTSRuntime/Support/Diagnostics.swift \
+        "${ports[@]}" \
         Sources/LightTTS/Platform/macOS/Audio/PlayerIdentity.swift "$tmp/Adapter.swift" scripts/players/Observe.swift -o "$tmp/Player"
 else
-swiftc -O -parse-as-library Sources/LightTTS/MediaPauseSession.swift Sources/LightTTSRuntime/Support/Diagnostics.swift \
+swiftc -O -parse-as-library "${ports[@]}" \
     Sources/LightTTS/Platform/macOS/Audio/PlayerIdentity.swift "$tmp/Adapter.swift" scripts/players/Observe.swift -o "$tmp/Observe"
 clang -O2 -framework AppKit -fobjc-arc scripts/players/Player.m -o "$tmp/Player"
 fi

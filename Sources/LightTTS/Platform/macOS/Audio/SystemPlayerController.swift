@@ -109,6 +109,8 @@ final class SystemPlayerController: PlayerControlling {
         guard
             let result = send("core", "getd", player: player, properties: ["pTrk", key])?
                 .paramDescriptor(forKeyword: code("----")),
+            [code("utxt"), code("utf8"), code("ut16"), code("TEXT")].contains(
+                result.descriptorType),
             let value = result.stringValue, !value.isEmpty
         else { return nil }
         return value.hashValue

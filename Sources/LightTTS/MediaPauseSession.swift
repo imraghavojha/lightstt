@@ -87,7 +87,14 @@ extension PlayerControlling {
     func observedPause(_ player: String) {}
 }
 
-struct PlayerPauseError: Error { let paused: [String] }
+struct PlayerPauseError: Error {
+    let paused: [String]
+    var commanded = false
+
+    // The original command might still arrive. Never send a second pause
+    // through a global service that may now address a different application.
+    var canTryOtherPlayer: Bool { paused.isEmpty && !commanded }
+}
 
 final class PlayerMediaController: MediaControlling {
     var onObservedPause: (() -> Void)?
@@ -121,6 +128,7 @@ final class PlayerMediaController: MediaControlling {
         let running = Set(players.runningPlayers()).sorted()
         var paused: [String] = []
         var failed = false
+        var commanded = false
         for player in running {
             guard gate.operationIsActive() else { break }
             guard players.authorized(player), let state = readState(player) else {
@@ -128,7 +136,7 @@ final class PlayerMediaController: MediaControlling {
                 continue
             }
             if state == "playing" {
-                if gate.ifActive({ players.pause(player) }),
+                if gate.ifActive({ commanded = true; return players.pause(player) }),
                    observe("paused", for: player) {
                     players.observedPause(player)
                     onObservedPause?()
@@ -138,7 +146,7 @@ final class PlayerMediaController: MediaControlling {
                 if !gate.operationIsActive() { break }
             }
         }
-        if failed { throw PlayerPauseError(paused: paused) }
+        if failed { throw PlayerPauseError(paused: paused, commanded: commanded) }
         return paused
     }
     private func readState(_ player: String) -> String? {

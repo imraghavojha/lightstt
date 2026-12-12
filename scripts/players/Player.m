@@ -64,6 +64,10 @@
                 return;
             }
             if (scenario == 'm' && reads >= 4) return;
+            if (scenario == 'k') {
+                [reply setParamDescriptor:[NSAppleEventDescriptor descriptorWithTypeCode:'msng'] forKeyword:keyDirectObject];
+                return;
+            }
             NSString *token = [NSString stringWithFormat:@"test-%i",track];
             [reply setParamDescriptor:[NSAppleEventDescriptor descriptorWithString:token] forKeyword:keyDirectObject];
             return;
