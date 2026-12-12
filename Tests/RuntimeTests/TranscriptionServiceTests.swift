@@ -533,4 +533,89 @@ final class TranscriptionServiceTests: XCTestCase {
         XCTAssertEqual(service.snapshot.loaded, b)
         service.shutdown()
     }
+    func testOnlyRepeatedIdleReplacementsWaitAndOnlyLastStarts() async throws {
+        let clock = ManualScheduler()
+        let factory = TestFactory()
+        let service = TranscriptionService(factory: factory, scheduler: clock)
+        service.select(a)
+        XCTAssertEqual(service.snapshot.warming, a)
+        await factory.waitForRequests(1)
+        service.select(b)
+        let obsolete = TestEngine()
+        factory.requests[0].continuation.resume(returning: obsolete)
+        guard service.snapshot.warming == nil else {
+            service.shutdown()
+            return XCTFail("Launched an intermediate worker during a rapid selection change")
+        }
+        await obsolete.waitUntilTerminated()
+        for i in 0..<6 {
+            clock.advance(by: 0.04, includingCancelled: true)
+            service.select(i.isMultiple(of: 2) ? a : b)
+            XCTAssertNil(service.snapshot.warming)
+        }
+        clock.advance(by: 0.04, includingCancelled: true)
+        XCTAssertNil(service.snapshot.warming)
+        service.select(b)  // Duplicate preference notification cannot defer a load.
+        clock.advance(by: 0.045, includingCancelled: true)
+        XCTAssertEqual(service.snapshot.warming, b)
+        await factory.waitForRequests(2)
+        let replacement = TestEngine()
+        XCTAssertEqual(factory.requests.map(\.configuration), [a, b])
+        for request in factory.requests.dropFirst() {
+            request.continuation.resume(returning: replacement)
+        }
+        try await service.prepare(b)
+        XCTAssertEqual(service.snapshot.loaded, b)
+        service.shutdown()
+    }
+
+    func testRecordingAndExplicitPreparationBypassSpeculativeDelay() async throws {
+        let power = ModelResidencyPolicy(keepLoaded: true, onACPower: true, unloadAfter: 1)
+        for beginRecording in [false, true] {
+            let clock = ManualScheduler()
+            let factory = TestFactory()
+            let service = TranscriptionService(factory: factory, scheduler: clock)
+            service.select(a)
+            service.select(b)
+            XCTAssertNil(service.snapshot.warming)
+            if beginRecording {
+                service.updateResidency(policy: power, phase: .starting)
+                XCTAssertEqual(service.snapshot.warming, b)
+            }
+            let demand = Task { try await service.prepare(b) }
+            await factory.waitForRequests(1)
+            XCTAssertEqual(factory.requests[0].configuration, b)
+            let live = TestEngine()
+            factory.requests[0].continuation.resume(returning: live)
+            try await demand.value
+            clock.advance(by: 1, includingCancelled: true)
+            XCTAssertEqual(factory.requests.count, 1)
+            XCTAssertEqual(service.snapshot.loaded, b)
+            service.shutdown()
+        }
+    }
+
+    func testRetiredSpeculativeDelayCannotResurrectAWorker() async {
+        for action in 0..<4 {
+            let clock = ManualScheduler()
+            let factory = TestFactory()
+            let service = TranscriptionService(factory: factory, scheduler: clock)
+            service.select(a)
+            service.select(b)
+            switch action {
+            case 0: service.select(nil)
+            case 1: service.shutdown()
+            case 2: service.invalidate(modelID: b.modelID)
+            default:
+                service.updateResidency(
+                    policy: .init(keepLoaded: true, onACPower: false, unloadAfter: 99), phase: .idle
+                )
+            }
+            clock.advance(by: 1000, includingCancelled: true)
+            XCTAssertNil(service.snapshot.warming)
+            service.shutdown()
+            await Task.yield()
+            XCTAssertTrue(factory.requests.isEmpty)
+        }
+    }
 }

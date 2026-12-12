@@ -66,7 +66,7 @@ import Darwin
     private var defaultsObserver: NSObjectProtocol?
     private(set) lazy var recordings = HistoryLibrary(
         models: modelSession,
-        recording: { [weak self] in self.map { CancelRegistrationState.isActiveSession($0.state) } ?? true },
+        recording: { [weak self] in self.map { $0.quitting || CancelRegistrationState.isActiveSession($0.state) } ?? true },
         report: { [weak self] in self?.message = $0 },
         changed: { [weak self] in self?.objectWillChange.send() })
     var history: [HistoryEntry] { recordings.entries }
@@ -91,6 +91,7 @@ import Darwin
     func refreshModelIdleTimeout() { modelSession.update(phase: session.phase) }
     override init() {
         super.init()
+        hotkey.onContact = { [weak self] in self?.input.progressRequired = $0 }
         library.onChange = { [weak self] in self?.objectWillChange.send() }
         library.onMessage = { [weak self] in self?.message = $0 }
         modelSession.update(phase: .idle)
@@ -102,13 +103,13 @@ import Darwin
                 return catalog + custom
             }.value
 
-            guard !self.quitting else { return }
+            guard !self.modelSession.closed else { return }
             self.library.installCatalog(catalog)
             await self.recordings.finishLoading()
-            guard !self.quitting else { return }
+            guard !self.modelSession.closed else { return }
             if CommandLine.arguments.contains("--history-detail") { self.selectedHistory = self.history.first }
             LaunchTrace.mark("catalog-ready"); self.onCatalogReady?()
-            if !CommandLine.arguments.contains("--ui-fixture") { self.modelSession.warmOnAC() }
+            if !self.quitting && !CommandLine.arguments.contains("--ui-fixture") { self.modelSession.warmOnAC() }
 
             await ModelStore.refreshAppleStatus(); self.objectWillChange.send()
 
@@ -283,7 +284,7 @@ import Darwin
     // interrupted recording under the same retention policy as other Library entries.
     private func interrupted(_ take: CapturedAudio?, from name: String, started: Date, reason: String) {
         Diagnostics.shared.record(.incomplete)
-        guard let samples = take?.pcm, samples.withSamples({ $0.contains(where: { $0.isFinite && $0 != 0 }) }) else {
+        guard let samples = take?.pcm, samples.containsSignal else {
             fail(reason + " Check the input and retry.")
             return
         }
@@ -291,6 +292,7 @@ import Darwin
         item.inputName = name
         item.recordingDuration = Double(samples.count) / 16000
         item.mode = "Interrupted recording"
+        item.inputGapMinimumMS = take?.timingGap.minimumMilliseconds
         recordings.commit(item, audio: samples)
         fail(reason + " Check Library to recover the recording.")
     }
@@ -344,12 +346,12 @@ import Darwin
             }
             let rawSamples = file.map(PCM16k.init(samples:)) ?? finishedCapture?.pcm ?? PCM16k(samples: [])
             if context.elapsed < 0.5 { self.dismissSilently(); return }
-            if let error = rawSamples.withSamples({ AudioProcessing.recordingError(samples: $0, duration: context.elapsed, pushToTalk: context.trigger == .pushToTalk) }) {
+            if let error = AudioProcessing.recordingError(samples: rawSamples, duration: context.elapsed, pushToTalk: context.trigger == .pushToTalk) {
                 self.fail(error)
                 return
             }
             self.process(current, context: context, request: request, focus: stopFocus, inputName: inputName,
-                processingStart: processingStart, rawSamples: rawSamples)
+                processingStart: processingStart, rawSamples: rawSamples, timingGap: finishedCapture?.timingGap ?? .none)
         }
         endDucking()
         AudioSettings.cue(start: false)
@@ -357,11 +359,11 @@ import Darwin
     }
 
     private func process(_ current: Int, context: RecordingLifecycle.Capture, request: ModelSession.Request?, focus stopFocus: FocusTicket,
-        inputName: String, processingStart: TimeInterval, rawSamples: PCM16k) {
+        inputName: String, processingStart: TimeInterval, rawSamples: PCM16k, timingGap: InputClock.Interval) {
         let take = StoppedTake(
             request: request, focus: stopFocus, autoPaste: context.autoPaste, inputName: inputName,
             started: context.started, processingStart: processingStart, samples: rawSamples,
-            archiveAudio: self.isTestAudio ? nil : rawSamples
+            archiveAudio: self.isTestAudio ? nil : rawSamples, timingGap: timingGap
         ) { [weak self] in self?.recordings.commit($0, audio: $1) }
         let fixture = isTestAudio && ProcessInfo.processInfo.environment["LIGHTTTS_TEST_PASTE"] != "1"
         processor.submit(take, for: current, fixtureOnly: fixture) { [weak self] result in
@@ -388,16 +390,13 @@ import Darwin
     }
 
     private func finishDelivery(warning: String?, copied: Bool) {
-        if warning != nil || UserDefaults.standard.bool(forKey: "closeAfterTranscription") {
-            popup.hide()
-            copiedToClipboard = copied
-            if let warning { fail(warning) } else { hide() }
-        } else {
-            popup.presentConfirmation {
-                copiedToClipboard = copied
-                session.delivered(generation, copied: copied)
-                showPanel()
-            }
+        popup.hide()
+        copiedToClipboard = copied
+        if let warning { fail(warning) }
+        else if UserDefaults.standard.bool(forKey: "closeAfterTranscription") { hide() }
+        else {
+            session.delivered(generation, copied: copied)
+            showPanel()
         }
         recordings.resumeIfReady()
         if isTestAudio { UserDefaults.standard.set("done", forKey: "testRecordingState") }
@@ -473,12 +472,24 @@ import Darwin
         quitting = true
         Diagnostics.shared.record(.closing)
         hotkey.stop()
+        recordings.stopPlaybackAndReprocessing()
+        endDucking()
+        if state != "idle" { cancel() }
+    }
+
+    func resolveQuit(onFailure: () -> HistoryLibrary.UnsavedDecision) async -> Bool {
+        guard await recordings.mayQuit(onFailure: onFailure) else {
+            quitting = false
+            installHotkey()
+            if !CommandLine.arguments.contains("--ui-fixture") { modelSession.warmOnAC() }
+            return false
+        }
         if let defaultsObserver { NotificationCenter.default.removeObserver(defaultsObserver) }
         recordings.close()
         modelSession.shutdown()
         library.cancelDownload()
-        endDucking()
-        if state != "idle" { cancel() }
+        await finishQuit()
+        return true
     }
     func finishQuit() async {
         await audioDucking.waitForRestoration()

@@ -19,7 +19,76 @@ enum Memory {
             precondition(expected.withUnsafeBytes { bytes.elementsEqual($0) })
         }
     }
+    static func checkSilence() {
+        let days = PCM16k(positiveZeroFrames: 2 * 24 * 3600 * 16000)
+        precondition(days == days && days.isSilent && !days.containsSignal)
+        var trials = 0
+        for length in [1, 2, 3, 31, 32, 171, 512, 1024, 4096, 8193] {
+            let zeros = [Float](repeating: 0, count: length)
+            for fallback in [false, true] {
+                let buffer =
+                    fallback
+                    ? CaptureStorage(reserve: 256, allocate: { _ in nil })
+                    : CaptureStorage(reserve: 256)
+                append(buffer, zeros)
+                append(buffer, zeros)
+                precondition(buffer.capacity == 0 && buffer.count == 2 * length)
+                let silent = buffer.take()
+                precondition(silent.isZeroFilled && !silent.isEmpty && buffer.take().isEmpty)
+                same(silent, zeros + zeros)
+                precondition(silent.samples == zeros + zeros)
+                let value = PCM16k(samples: zeros + zeros)
+                precondition(value == silent && silent == value)
+                for bits: UInt32 in [1, 0x80000000, 0x3f800000, 0x7fc00001] {
+                    for position in [0, length / 2, length - 1] {
+                        var changed = zeros
+                        changed[position] = Float(bitPattern: bits)
+                        append(buffer, zeros)
+                        append(buffer, changed)
+                        append(buffer, zeros)
+                        let original = buffer.take()
+                        precondition(!original.isZeroFilled)
+                        let observed = changed[position]
+                        precondition(
+                            original.containsSignal == (observed.isFinite && observed != 0))
+                        same(original, zeros + changed + zeros)
+                        trials += 1
+                    }
+                }
+            }
+        }
+        for bad in [-1, 0, 63, 64, Int.max] {
+            let bytes = Data(repeating: 0, count: 256)
+            let invalid = PCM16k(nativeFloats: bytes, signalAt: bad)!
+            precondition(!invalid.containsSignal && invalid.isSilent)
+        }
+        for n in 0..<480 {
+            var calls = 0
+            let storage = CaptureStorage(
+                reserve: 1 + n % 17,
+                allocate: { size in
+                    calls += 1
+                    if calls == n % 7 { return nil }
+                    let ptr = mmap(nil, size, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0)
+                    return ptr == MAP_FAILED ? nil : ptr
+                })
+            var expected: [Float] = []
+            for i in 0..<24 {
+                var block = [Float](repeating: 0, count: 1 + (n * 199 + i * 13) % 3072)
+                if (n + i).isMultiple(of: 6) {
+                    block[block.count - 1] = Float(i % 2 == 0 ? 0.1 : 0.3)
+                }
+                if (n + 3 * i).isMultiple(of: 19) { block[0] = -Float.zero }
+                append(storage, block)
+                expected += block
+            }
+            same(storage.take(), expected)
+        }
+        print("PASS 480 mixed positive zero runs over growth and allocation failure")
+        print("PASS positive zero runs and \(trials) nonempty tails including map failure")
+    }
     static func check() {
+        checkSilence()
         var state: UInt64 = 93
         func pick(_ ceiling: Int) -> Int {
             state = state &* 6364136223846793005 &+ 1

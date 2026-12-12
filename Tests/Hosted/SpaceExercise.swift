@@ -82,6 +82,9 @@ import ApplicationServices
         mark(1)
         check(AXIsProcessTrusted() && CGPreflightPostEventAccess())
         await eventually { active() }
+        await RecordingHUDView.checkPresentation(island: false)
+        await RecordingHUDView.checkPresentation(island: true)
+        check(active())
         check(app.installTestShortcuts())
         let observer = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.activeSpaceDidChangeNotification,

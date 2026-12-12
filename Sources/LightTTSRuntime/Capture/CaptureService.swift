@@ -10,12 +10,32 @@ public enum CaptureServiceError: Error, Equatable {
 public final class CaptureService: CaptureServicing {
     private let factory: any CaptureDriverFactory
     private var driver: (any CaptureDriver)?
-    private var draining: (any CaptureDriver)?
+    // The driver may keep its reply or call it twice. The completion may
+    // own the delivered recording, which in turn owns its driver. Release
+    // the completion here on cancel, restart or the first valid reply.
+    private struct Drain {
+        let driver: any CaptureDriver
+        let completion: @MainActor (CapturedAudio?) -> Void
+    }
+    private var draining: Drain?
     private var deviceUID = ""
     private var generation: UInt64 = 0
 
-    public init(factory: any CaptureDriverFactory) {
+    private let sampleTime: @Sendable () -> TimeInterval
+    private var activity: InputActivity?
+    var health: InputHealth? { activity?.snapshot }
+    var progressRequired = false {
+        didSet { activity?.setProgressRequired(progressRequired) }
+    }
+
+    public init(
+        factory: any CaptureDriverFactory,
+        sampleTime: @escaping @Sendable () -> TimeInterval = {
+            ProcessInfo.processInfo.systemUptime
+        }
+    ) {
         self.factory = factory
+        self.sampleTime = sampleTime
     }
 
     public func start(
@@ -55,6 +75,7 @@ public final class CaptureService: CaptureServicing {
 
     public func stop() -> CapturedAudio? {
         guard let driver else { return nil }
+        activity = nil
         self.driver = nil
         generation &+= 1
         return CapturedAudio(pcm: driver.stop(), deviceUID: deviceUID, driver: driver)
@@ -67,20 +88,23 @@ public final class CaptureService: CaptureServicing {
             completion(nil)
             return
         }
+        activity = nil
         self.driver = nil
         generation &+= 1
         let token = generation
-        draining = driver
+        draining = Drain(driver: driver, completion: completion)
         driver.finish { [weak self] pcm in
             guard let self, self.generation == token, let finished = self.draining else { return }
             self.draining = nil
-            completion(CapturedAudio(pcm: pcm, deviceUID: self.deviceUID, driver: finished))
+            finished.completion(
+                CapturedAudio(pcm: pcm, deviceUID: self.deviceUID, driver: finished.driver))
         }
     }
 
     public func cancel() {
         draining = nil
         guard let driver else { return }
+        activity = nil
         self.driver = nil
         generation &+= 1
         driver.finish { _ in }
@@ -101,15 +125,20 @@ extension CaptureService {
         }
         generation &+= 1
         let token = generation
+        let monitor = InputActivity(now: sampleTime, requireProgress: progressRequired)
+        activity = monitor
         driver = next
         self.deviceUID = deviceUID
         do {
             let route = try await next.open(
                 deviceUID: deviceUID,
                 onLevel: { [weak self] level in
+                    guard monitor.offer(level) else { return }
                     Task { @MainActor in
-                        guard self?.generation == token else { return }
-                        onLevel(level)
+                        guard self?.generation == token, let latest = monitor.drain() else {
+                            return
+                        }
+                        onLevel(latest)
                     }
                 },
                 disconnected: { [weak self] in
@@ -119,6 +148,7 @@ extension CaptureService {
                     }
                 })
             guard generation == token else { throw CancellationError() }
+            monitor.opened()
             return route
         } catch {
             if generation == token { cancel() }

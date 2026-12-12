@@ -30,6 +30,7 @@ final class HistoryLibrary {
     private var unsavedBytes = 0
     private(set) var needsRetry = false
     private var retrying = false
+    private var queuedWrites: UInt64 = 0
     var canAcceptRecording: Bool {
         pending + unsaved < 8 && unsavedBytes < 32 * 1024 * 1024
     }
@@ -39,6 +40,7 @@ final class HistoryLibrary {
     func retry() {
         guard needsRetry, !retrying, migration == nil else { return }
         retrying = true
+        queuedWrites &+= 1
         archive.save(entries, to: url, fallback: fallback) { [weak self] result in
             self?.retrying = false
             self?.saved(result)
@@ -86,9 +88,11 @@ final class HistoryLibrary {
 
     func finishLoading() async {
         let initial = await archive.loaded()
-        archive.installed()
         loading = false
+        // No snapshot was installed. The serial archive must keep merging the
+        // original rows into any pending retry, even after an early quit.
         guard !closed else { return }
+        archive.installed()
         if initial.unreadable {
             Diagnostics.shared.record(.historyFailed)
             warning =
@@ -170,6 +174,7 @@ final class HistoryLibrary {
         else { return save() }
         pending += 1
         let id = item.id
+        queuedWrites &+= 1
         archive.save(
             entries, to: url, fallback: fallback,
             recording: .init(id: id, file: file, samples: samples), prepare: preparationHook
@@ -357,6 +362,7 @@ final class HistoryLibrary {
     }
 
     func save() {
+        queuedWrites &+= 1
         archive.save(entries, to: url, fallback: fallback) { [weak self] result in
             self?.saved(result)
         }
@@ -385,18 +391,54 @@ final class HistoryLibrary {
         }
     }
 
-    func close() {
-        closed = true
+    func stopPlaybackAndReprocessing() {
         playback.stop()
         regeneration?.cancel()
         if regeneration == nil { clearRegeneration() }
     }
 
+    func close() {
+        closed = true
+        stopPlaybackAndReprocessing()
+    }
+
+    private func drain(final: Bool) async {
+        // A folder move or a late initial read can queue a new snapshot in
+        // the main-actor completion of work already ahead of this barrier.
+        var checkpoint: UInt64
+        repeat {
+            checkpoint = queuedWrites
+            await archive.flush(final: final)
+        } while queuedWrites != checkpoint
+    }
+
     func flush() async {
-        await archive.flush(final: closed)
+        await drain(final: closed)
         if closed && needsRetry {
             retry()
-            await archive.flush(final: closed)
+            await drain(final: true)
         }
+    }
+
+    enum UnsavedDecision { case retry, stay, discard }
+
+    /// Keep ownership of every unpersisted take until the write succeeds,
+    /// the user cancels Quit, or they explicitly accept losing changes.
+    func mayQuit(onFailure: () -> UnsavedDecision) async -> Bool {
+        await drain(final: false)
+        if needsRetry {
+            retry()
+            await drain(final: false)
+        }
+        while needsRetry {
+            switch onFailure() {
+            case .stay: return false
+            case .discard: return true
+            case .retry:
+                retry()
+                await drain(final: false)
+            }
+        }
+        return true
     }
 }

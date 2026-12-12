@@ -37,7 +37,7 @@ COLD = [
     "Outside inference",
     "Stop to visible text",
     "External stop request to receipt",
-    "Start to panel order",
+    "Start to initial panel visibility check",
     "Reply to key post",
     "Key post to display",
     "Launch to ready",
@@ -147,7 +147,9 @@ def validate(data):
             "outside_inference",
             "stop_to_visible",
             "pipe_to_visible",
-            "start_to_popup",
+            "start_to_initial_panel"
+            if data.get("manifest", {}).get("version") == 4
+            else "start_to_popup",
             "reply_to_post",
             "post_to_display",
             "ready_cold",
@@ -167,6 +169,7 @@ def validate(data):
     names = sorted(names, key=lambda n: n == "candidate")
     if "manifest" in data:
         validate_manifest(data["manifest"], names)
+        require(data.get("helper_policy") == data["manifest"]["helper_policy"], "helper policy mismatch")
     require(data["resources"] == [COLUMNS, "app", "helper", "sum"], "resource schema")
     require(set(data["audio_seconds"]) == set(CLIPS), "input inventory")
     seconds = numbers([data["audio_seconds"][k] for k in CLIPS], len(CLIPS))
@@ -269,7 +272,10 @@ def timings(pairs):
         left, right = ([r for _, a, b in pairs for clip, r in (a, b)[side][key]] for side in (0, 1))
         for i, (x, y) in enumerate(zip(zip(*left), zip(*right))):
             band = bootstrap(x, y, 95) if i in (0, 3, 4, 5, 9) else "—"
-            table(COLD[i], pair(q(x, 50), q(y, 50)), pair(q(x, 95), q(y, 95)), band)
+            stage = COLD[i]
+            if i == 6 and pairs[0][0]["times_ms"][6] == "start_to_popup":
+                stage = "Start to last panel order (may include confirmation)"
+            table(stage, pair(q(x, 50), q(y, 50)), pair(q(x, 95), q(y, 95)), band)
         if key == "visible":
             print()
             heading(
@@ -433,8 +439,8 @@ def scorecard(a, b):
         missed += int(not ok)
     print(
         "\nMB thresholds use decimal bytes. Helper timing here is inference alone. "
-        "Each percentile is taken on its own distribution. The helper column shows observed costs, "
-        "not a universal lower bound. These numerical tests do not certify hardware behavior or long-term memory stability."
+        "Each percentile is taken on its own distribution. The helper column shows costs observed on these runners. "
+        "These numerical tests do not certify hardware behavior or long-term memory stability."
     )
     return missed
 

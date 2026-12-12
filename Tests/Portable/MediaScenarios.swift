@@ -46,10 +46,11 @@ private final class MixerFixture: OutputVolumeControlling {
 
     func volumes() -> [(UInt32, Float)] { levels }
 
-    func setVolume(_ value: Float, channel: UInt32) {
+    func setVolume(_ value: Float, channel: UInt32) -> Bool {
         writes += 1
         pending[channel] = value
         if !delayed { apply() }
+        return true
     }
 
     func apply() {
@@ -65,6 +66,7 @@ private final class ManualTransport: PlayerControlling {
     var commands = [String]()
     var onItemLookup: (() -> Void)?
     var onVerification: (() -> Void)?
+    var lostReply: (() -> Void)?
     func runningPlayers() -> [String] { ["direct"] }
     func authorized(_ player: String) -> Bool { true }
     func state(_ player: String) -> String? { playback }
@@ -80,6 +82,10 @@ private final class ManualTransport: PlayerControlling {
     }
     func resume(_ player: String) -> Bool {
         commands.append("play")
+        if let lostReply {
+            lostReply()
+            return false
+        }
         playback = "playing"
         return true
     }
@@ -112,6 +118,8 @@ private func checkManualChanges() throws {
 
 func checkMediaScenarios() throws {
     try checkManualChanges()
+    try checkRestartAfterManualPause()
+    try checkLostReplyDuringRestart()
     for value: Any in ["", "0", NSNumber(value: 0), NSNull(), ["ignored"]] {
         let metadata: NSDictionary = [
             "kMRMediaRemoteNowPlayingInfoUniqueIdentifier": value, "title": "test",
@@ -238,7 +246,8 @@ func checkMediaScenarios() throws {
         mixer.levels[0].1 = applied
         volume.observe(1, value: applied)
         precondition(volume.end() == .userAdjusted, "overwrote user volume")
-        precondition(mixer.levels[0].1 == applied && mixer.levels[1].1 == 0.25)
+        precondition(
+            mixer.levels[0].1 == applied && mixer.levels[1].1 == 0.25, "overwrote user volume")
         precondition(mixer.writes == 3 && volume.end() == .unchanged)
     }
     let badMixer = MixerFixture()
@@ -247,5 +256,100 @@ func checkMediaScenarios() throws {
         badMixer.levels = bad
         precondition(!invalid.begin(factor: 0) && badMixer.writes == 0)
     }
+    try checkRemoteHandoff()
     print("PASS simulated system players, callbacks, track replacement and volume ownership")
+}
+
+private func checkRemoteHandoff() throws {
+    // The app stopped A, then started B before the audio queue could
+    // deliver end(). A and B must never consume each other's ownership.
+    for which in 0..<5 {
+        let player = PlaybackFixture()
+        let gate = MediaGate()
+        var resumed = 0
+        let remote = RemotePlayback(client: player, gate: gate, update: {}) { event in
+            if case .resumed = event { resumed += 1 }
+        }
+        let session = MediaPauseSession(controller: remote)
+        gate.setOperation(gate.start())
+        try session.begin()
+        precondition(!player.playing && player.commands == [false])
+        gate.stop()
+        let next = gate.start()
+        session.end()
+        precondition(!player.playing && player.commands == [false])
+        gate.setOperation(next)
+        if which != 2 {
+            player.item = 2
+            player.playing = which != 4
+            if which == 1 { player.identity[0] = "other" }
+        }
+        try session.begin()
+        if which == 3 || which == 4 {
+            // The original paused item reappears without another notification.
+            player.item = 1
+        }
+        gate.stop()
+        session.end()
+        let play = which < 3
+        let expected = which == 2 || which == 4 ? [false] : [false, false]
+        precondition(
+            player.commands == expected + (play ? [true] : []),
+            "another player took the remote pause")
+        precondition(resumed == (play ? 1 : 0) && player.playing == play)
+        precondition(player.observer == nil)
+    }
+}
+
+/// Stop was queued before the next Start. We saw the old player playing
+/// again, and the user paused it before our second command. Notifications
+/// can be missing. Its old pause claim must not authorize a later Play.
+private func checkRestartAfterManualPause() throws {
+    for transition in ["playing", "stopped"] {
+        let gate = MediaGate()
+        let player = ManualTransport()
+        let session = MediaPauseSession(
+            controller: PlayerMediaController(players: player, gate: gate))
+        gate.setOperation(gate.start())
+        try session.begin()
+        precondition(player.commands == ["pause"] && player.playback == "paused")
+        let stop = gate.stop()
+        let next = gate.start()
+        gate.setOperation(stop)
+        session.end()
+        player.playback = transition
+        player.onItemLookup = { [unowned player] in player.playback = "paused" }
+        gate.setOperation(next)
+        try session.begin()
+        player.playback = "paused"
+        gate.setOperation(gate.stop())
+        session.end()
+        session.end()
+        precondition(
+            player.commands == ["pause"] && player.playback == "paused",
+            "reused a superseded pause after rapid restart")
+    }
+}
+
+private func checkLostReplyDuringRestart() throws {
+    let gate = MediaGate()
+    let player = ManualTransport()
+    let controller = PlayerMediaController(players: player, gate: gate)
+    let session = MediaPauseSession(controller: controller)
+    var failures = 0
+    controller.onUnconfirmedResume = { failures += 1 }
+    gate.setOperation(gate.start())
+    try session.begin()
+    var next = 0
+    player.lostReply = { next = gate.start() }
+    gate.setOperation(gate.stop())
+    session.end()
+    player.lostReply = nil
+    gate.setOperation(next)
+    try session.begin()
+    gate.setOperation(gate.stop())
+    session.end()
+    precondition(
+        player.commands == ["pause", "play"] && failures == 1,
+        "issued a second Play after a lost reply")
 }

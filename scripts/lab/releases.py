@@ -22,7 +22,8 @@ names = sys.argv[1:]
 original = os.getenv('LAB_ORIGINAL_PACING') == '1'
 external = os.getenv('LAB_VISIBLE') == '1'
 receiver = None
-assert (len(names) >= 2 or original) and set(names) <= {'main', 'previous', 'verification', 'candidate', 'twin'}
+census = os.getenv('LAB_CENSUS')=='1'
+assert (len(names) >= 2 or original or census) and set(names) <= {'main', 'previous', 'verification', 'candidate', 'twin'}
 clips = ['brief', 'short', 'medium', 'long']
 duration = {key: Path(key + '.pcm').stat().st_size / 64000 for key in clips}
 model = dict(id='parakeet-v3', name='Parakeet TDT 0.6B v3', engine='parakeet', version='v3')
@@ -31,9 +32,17 @@ if external and Path('source-revisions.json').is_file():
 report('audio_seconds', duration)
 
 
+assert "MallocLargeCache" not in os.environ and "MallocSpaceEfficient" not in os.environ
+policies = {name: Path(name + '.policy').read_text().strip() for name in names}
+assert set(policies.values()) <= {'uncached', 'inherited'}
+report('helper_policy', policies)
+
+
 def independent(name):
     reader, writer = os.pipe()
     env = dict(os.environ, LIGHTTTS_REPLY_FD=str(writer))
+    if policies[name] == 'uncached':
+        env['MallocLargeCache'] = '0'
     output = {}
     with os.fdopen(reader, 'rb') as replies:
         engine = subprocess.Popen([f'./{name}.app/Contents/Helpers/LightTTSEngine'],
@@ -229,6 +238,7 @@ class App:
                       'helper-inference-start', 'helper-inference-end', 'pcm-verified'):
             assert tags.count(stage) == 1, 'missing or duplicate ' + stage
         assert 'pcm-mismatch' not in tags
+        assert [k for k in tags if k.startswith('heap-')] == ['heap-' + policies[self.name]]
         t = dict(trace)
         pacing = (t['fixture-eof'] - t['fixture-source-start']) * timebase / 1e6
         if original or self.counter == 1 or key == 'long':
@@ -236,7 +246,9 @@ class App:
         inference = (t['helper-inference-end'] - t['helper-inference-start']) * timebase / 1e6
         visible = (rendered - t['stop-enter']) * timebase / 1e6
         service = (t['inference-finished'] - t['inference-start']) * timebase / 1e6
-        popup = (t['panel-ordered-front'] - t['recording-start-request']) * timebase / 1e6
+        assert 'panel-ordered-front' in t and tags.count('fixture-start-panel') == 1
+        assert t['recording-start-request'] <= t['fixture-start-panel'] <= t['fixture-source-start']
+        popup = (t['fixture-start-panel'] - t['recording-start-request']) * timebase / 1e6
         row = [inference, service - inference, visible - service, visible - inference,
                visible, (first_display - stop_requested) * 1000, popup]
         if receiver:
@@ -319,7 +331,7 @@ def interval(apps, label, seconds, loaded):
 def experiment():
     cold_count = 24 if receiver else 12 if 'candidate' in names else 6
     stages = ['helper', 'service_overhead', 'app_and_observer', 'outside_inference',
-              'stop_to_visible', 'pipe_to_visible', 'start_to_popup']
+              'stop_to_visible', 'pipe_to_visible', 'start_to_initial_panel']
     if receiver:
         stages += ['reply_to_post','post_to_display']
     report('times_ms', stages + ['ready_cold', 'launch_to_visible_cold'])
@@ -419,28 +431,20 @@ for target in names:
 if external:
     from receiver import Receiver
     receiver=Receiver()
-    apps = {}
+    initial=sample(receiver.pid)
+    report('endpoint', 'Command-V into separate AppKit receiver')
     try:
-        for name in names:
-            app = apps[name] = App(name)
-            app.take()
-        plan = ['short', 'brief', 'brief', 'short', 'medium', 'short', 'brief', 'short'] * 6
-        for i, key in enumerate(plan):
-            for name in rotate(i):
-                app = apps[name]
-                offset = app.log.stat().st_size
-                before = app.sample()
-                timing = app.take(key, start_idle=True)
-                time.sleep(0.30)
-                after = app.sample()
-                ordering = [k for k, _ in app.trace(offset)].count('panel-ordered-front')
-                report('mark.'+name,[i,ordering,timing,usage(before, after),usage(app.visible_start[1], after)])
-                assert ordering == (2 if name == 'twin' else 1)
-        assert receiver.count == 98
+        if census:
+            import post_trial
+            post_trial.profile(App, report, usage, receiver, timebase)
+        else:
+            experiment()
+            assert receiver.count==(24+50+1)*len(names)
+        report('receiver.totals',[receiver.count,delta(initial,sample(receiver.pid))])
         receiver.close()
-        report('mark.complete', [receiver.count, 0])
     finally:
-        for app in apps.values():
-            app.quit()
         if receiver.process.poll() is None:
             receiver.process.kill()
+            receiver.process.wait()
+else:
+    experiment()

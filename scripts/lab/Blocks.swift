@@ -30,7 +30,8 @@ enum Blocks {
         guard let ordered = InputBlock(format: format, capacity: UInt32(hz / 10 + 4096)) else {
             return [hz, channels, step, silence ? 1 : 0, -6, -6, -6]
         }
-        let scratch = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4096)!
+        var meters = [UInt32?]()
+        var collected = [UInt32?]()
         let frames = hz * 2
         let stride = hz * 6 / 100
         var expected: [Float] = []
@@ -59,10 +60,15 @@ enum Blocks {
                     }
                     return noErr
                 })
-            _ = baseline.receive(single, into: &expected)
+            meters.append(baseline.receive(single, into: &expected)?.bitPattern)
             at += n
             if calls == 0 || ordered.full || ordered.length >= stride || at == frames {
-                ordered.consume(into: scratch) { _ = blocks.receive($0, into: &actual) }
+                ordered.consume { view in
+                    collected.append(blocks.receive(view, into: &actual)?.bitPattern)
+                }
+                require(collected == meters && actual.count == expected.count)
+                meters.removeAll(keepingCapacity: true)
+                collected.removeAll(keepingCapacity: true)
             }
             calls += 1
         }

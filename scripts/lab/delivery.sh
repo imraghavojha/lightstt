@@ -23,9 +23,12 @@ for kind in field plain rich; do
 <key>CFBundlePackageType</key><string>APPL</string>
 </dict></plist>
 PLIST
+    if [[ "$kind" = plain && ${SEND_TRIALS:-0} == 1 ]]; then
+        python3 -u scripts/lab/return_trials.py "$app/MacOS/Receiver" "$kind" "$tmp/Publisher"
+    fi
     modes=(action keys)
     if [[ "$kind" = plain ]]; then modes+=(drop corrupt late); fi
-    if [[ "$kind" = plain ]]; then modes+=(sendnormal sendlate senddrop sendcorrupt sendcancel sendslow); fi
+    if [[ "$kind" = plain ]]; then modes+=(sendnormal sendlate sendlater senddrop sendcorrupt sendcancel sendslow); fi
     for mode in "${modes[@]}"; do
     LAB_PASTE="$mode" python3 - "$app/MacOS/Receiver" "$kind" "$tmp/Publisher" <<'PY'
 import json, re, subprocess, sys, os
@@ -43,7 +46,7 @@ assert out.returncode == 0, f'paste experiment status {out.returncode}'
 n = 4 if sys.argv[2]=='field' else 5
 mode = os.environ['LAB_PASTE']
 if mode.startswith('send'):
-    valid = int(mode in ('sendnormal','sendlate'))
+    valid = int(mode in ('sendnormal','sendlate','sendlater'))
     observed = int(mode not in ('senddrop','sendcorrupt'))
     assert facts['paste.return'] == [1,valid,valid]
     assert evidence == [[0,1,observed,1-observed,1]]

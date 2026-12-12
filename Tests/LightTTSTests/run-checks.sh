@@ -22,4 +22,4 @@ for target in LightTTSCore LightTTSRuntime; do
 done
 swiftc -parse-as-library -I "$BIN" -I "$BIN/Modules" "${objects[@]}" $(find Sources/LightTTS -name '*.swift' ! -name LightTTSApp.swift) "$TMP/AppDelegate.swift" "$TMP/resource_bundle_accessor.swift" Tests/LightTTSTests/HelperFailureChecks.swift -o "$TMP/checks"
 cp -R "$BIN/LightTTS_LightTTSCore.bundle" "$BIN/LightTTS_LightTTS.bundle" "$TMP/"
-"$TMP/checks" --ui-fixture
+TMPDIR="$TMP/" "$TMP/checks" --ui-fixture

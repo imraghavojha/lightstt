@@ -30,6 +30,7 @@ class Verification(unittest.TestCase):
         edit(lambda d: d["verified_per_version"].update(archive_errors=1))
         edit(lambda d: d["verified_per_version"].update(orphans=1))
         edit(lambda d: d.update(endpoint="posted"))
+        edit(lambda d: d["times_ms"].__setitem__(6, "post_confirmation"))
         edit(lambda d: d.pop(self.base + ".cold.1"))
         edit(lambda d: d.pop(candidate + "idle"))
         edit(lambda d: d["receiver.totals"].__setitem__(0, 149))
@@ -59,7 +60,8 @@ class Verification(unittest.TestCase):
     def test_provenance(self):
         manifest = Path(__file__).with_name("parakeet-v3.sha256")
         first = dict(
-            version=2,
+            version=3,
+            helper_policy=dict(main="inherited", candidate="uncached"),
             close=True,
             order=["main", "candidate"],
             sources=dict(main=BASE, candidate="c" * 40),
@@ -72,10 +74,17 @@ class Verification(unittest.TestCase):
         second = dict(first, order=first["order"][::-1], index=1)
         for record in [first, second]:
             validate_manifest(record, first["order"])
+            validate_manifest(dict(record, version=4), first["order"])
         compare_manifests([first, second])
         with self.assertRaises(ValueError):
             validate_manifest(dict(first, sources=dict(first["sources"], main="d" * 40)), first["order"])
+        with self.assertRaises(ValueError):
+            validate_manifest(
+                dict(first, helper_policy=dict(main="uncached", candidate="uncached")), first["order"]
+            )
         for records in [
+            [first, dict(second, version=4)],
+            [first, dict(second, helper_policy=dict(main="inherited", candidate="inherited"))],
             [first],
             [first, first],
             [first, None],
