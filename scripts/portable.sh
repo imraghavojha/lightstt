@@ -15,6 +15,7 @@ ulimit -c 0
 python3 scripts/architecture.py
 scripts/test-audio-processing.sh
 scripts/test-pcm.sh
+scripts/players/run.sh --check-ports
 files=()
 while IFS= read -r file; do files+=("$file"); done < <(find Sources/LightTTSRuntime -name '*.swift' ! -name TranscriptPasteboardItem.swift | sort)
 files+=(Sources/LightTTS/MediaPauseSession.swift Sources/LightTTS/Playback/*.swift Tests/Portable/*.swift)
