@@ -1,9 +1,9 @@
 from resources import sample,delta,report,rounded
 import subprocess,sys,re,os,json,time,selectors
 assert os.environ['RUNNER_ENVIRONMENT']=='github-hosted'
-for seconds,runs in [(3,1),(60,1),(300,1),(900,1),(3600,1),(0,200)]:
+for seconds,runs in [(3,1),(60,1),(300,1),(900,1),(3600,1),(0,500),(1,1000),(3,200),(60,50)]:
     expected=None
-    for mode in [0,1,1,0]:
+    for mode in [0,1,1,0]*(3 if runs>1 else 1):
         env=dict(os.environ, SECONDS_IN=str(seconds), LOOPS=str(runs), LIGHTTTS_TEST_MODEL='uninstalled')
         with subprocess.Popen([["./array","./pages"][mode],'--ui-fixture','-soundEffects','Off','-recordingSound','None','-increaseMicVolume','NO'],
                               env=env, stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,bufsize=0) as p:
