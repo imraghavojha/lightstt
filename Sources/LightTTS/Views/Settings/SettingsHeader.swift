@@ -27,10 +27,14 @@ private struct StatusHeader: View {
     let selectedInput: String
 
     var body: some View {
+        let choices = devices.choices(for: selectedInput)
         HStack {
             Text(title).font(.system(size: 13, weight: .bold))
             Spacer()
-            if let status = signal.value { Text(status).font(.caption).lineLimit(1) }
+            if let status = signal.value {
+                Text(status).font(.caption).lineLimit(1).accessibilityIdentifier(
+                    "lighttts.inputStatus")
+            }
             Menu {
                 let selected = selectedInput
                 if let status = signal.value {
@@ -38,7 +42,7 @@ private struct StatusHeader: View {
                     Text("Changes apply to the next recording")
                     Divider()
                 }
-                ForEach(devices.choices(for: selected), id: \.id) { device in
+                ForEach(choices, id: \.id) { device in
                     Button {
                         InputSelection.current = device.id
                     } label: {
@@ -61,6 +65,9 @@ private struct StatusHeader: View {
                         endPoint: .bottom), in: Circle()
                 ).overlay(Circle().stroke(Color.primary.opacity(0.16), lineWidth: 0.5)).offset(x: 6)
                 .help("Select microphone")
+                .accessibilityLabel("Select microphone")
+                .accessibilityValue(Text(choices.first { $0.id == selectedInput }?.name ?? ""))
+                .accessibilityIdentifier("lighttts.microphone")
         }.padding(.horizontal, 16).frame(height: 48).background(
             Color(
                 nsColor: dark
