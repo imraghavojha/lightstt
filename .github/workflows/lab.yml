@@ -176,3 +176,18 @@ jobs:
             "$RUNNER_TEMP/keys" "$key" 2>/dev/null | grep -E '^LAB keys.(probe|focus) \[[0-9, -]+\]$' | tee -a "$RUNNER_TEMP/counts"
           done
           test "$(wc -l < "$RUNNER_TEMP/counts")" -eq 36
+  system-idle:
+    if: contains(github.event.head_commit.message, '[idle-system]')
+    runs-on: macos-26
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          test "$(uname -m)" = arm64
+          clang -O2 -fobjc-arc -framework AppKit scripts/native/IdleProbe.m -o "$RUNNER_TEMP/idle"
+          clang -O2 -dynamiclib -framework Foundation scripts/lab/resources.m scripts/native/IdleTask.c -o "$RUNNER_TEMP/resources.dylib"
+          root=$PWD
+          cd "$RUNNER_TEMP"
+          PYTHONPATH="$root/scripts/lab" python3 -u "$root/scripts/native/idle_stages.py"
