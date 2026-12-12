@@ -171,3 +171,12 @@ jobs:
         with:
           persist-credentials: false
       - run: scripts/players/run.sh --port
+  observe-output:
+    if: contains(github.event.head_commit.message, '[observe-output]')
+    runs-on: macos-26
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/players/output.sh
