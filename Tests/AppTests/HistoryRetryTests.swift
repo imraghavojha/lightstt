@@ -1,0 +1,74 @@
+import Foundation
+import LightTTSCore
+import LightTTSRuntime
+import XCTest
+
+@testable import LightTTS
+
+@MainActor
+final class HistoryRetryTests: XCTestCase {
+    func testFullFailedQueueDoesNotGrowOrResurrectADeletedRecording() async throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: base) }
+        let blocked = base.appendingPathComponent("Recordings")
+        try Data([3]).write(to: blocked)
+        let models = ModelSession(library: ModelLibrary(), onFailure: { _ in XCTFail() })
+        defer { models.shutdown() }
+        let library = HistoryLibrary(
+            models: models, recording: { false }, report: { _ in XCTFail() },
+            changed: {}, fixedFolder: base)
+        library.install([])
+        let audio: [Float] = [0, 0.25, 0.5, -0.5, 0]
+        for i in 0..<8 {
+            XCTAssertTrue(library.canAcceptRecording)
+            library.commit(HistoryEntry(text: String(i), date: Date()), samples: audio)
+            await library.flush()
+            XCTAssertTrue(library.needsRetry)
+        }
+        XCTAssertFalse(library.canAcceptRecording)
+        XCTAssertNotNil(library.warning)
+        let deleted = try XCTUnwrap(library.entries.first)
+        library.delete(deleted.id)
+        await library.flush()
+        XCTAssertTrue(library.canAcceptRecording)
+        library.commit(HistoryEntry(text: "new", date: Date()), samples: audio)
+        await library.flush()
+        XCTAssertFalse(library.canAcceptRecording)
+        try fm.moveItem(at: blocked, to: base.appendingPathComponent("previous"))
+        library.retry()
+        library.retry()
+        await library.flush()
+        XCTAssertFalse(library.needsRetry)
+        XCTAssertNil(library.warning)
+        XCTAssertTrue(library.canAcceptRecording)
+        let data = try Data(contentsOf: library.url)
+        let saved = try JSONDecoder().decode([HistoryEntry].self, from: data)
+        XCTAssertEqual(saved.map(\.id), library.entries.map(\.id))
+        XCTAssertEqual(saved.count, 8)
+        XCTAssertFalse(saved.contains { $0.id == deleted.id })
+        let wavs = try fm.contentsOfDirectory(atPath: blocked.path)
+        XCTAssertEqual(Set(wavs), Set(saved.compactMap(\.audioFile)))
+        for entry in saved {
+            let file = try XCTUnwrap(library.audioURL(entry))
+            XCTAssertEqual(try AudioFileReader.read(file), audio)
+        }
+
+        try fm.moveItem(at: blocked, to: base.appendingPathComponent("saved"))
+        try Data([4]).write(to: blocked)
+        let last = HistoryEntry(text: "shutdown", date: Date())
+        library.commit(last, samples: audio)
+        await library.flush()
+        XCTAssertTrue(library.needsRetry)
+        try fm.moveItem(at: blocked, to: base.appendingPathComponent("other"))
+        try fm.moveItem(at: base.appendingPathComponent("saved"), to: blocked)
+        library.close()
+        await library.flush()
+        XCTAssertFalse(library.needsRetry)
+        let finalIndex = try JSONDecoder().decode(
+            [HistoryEntry].self, from: Data(contentsOf: library.url))
+        XCTAssertEqual(finalIndex.filter { $0.id == last.id }.count, 1)
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: blocked.path).count, 9)
+    }
+}

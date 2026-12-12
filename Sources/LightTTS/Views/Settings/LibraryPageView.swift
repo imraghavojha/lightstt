@@ -16,7 +16,11 @@ struct LibraryPageView: View {
             VStack(spacing: 0) {
                 header
                 if let warning = controller.recordings.warning {
-                    HStack { Image(systemName: "exclamationmark.triangle"); Text(warning); Spacer(); Button { controller.recordings.warning = nil } label: { Image(systemName: "xmark") }.buttonStyle(.responsive).help("Dismiss") }
+                    HStack { Image(systemName: "exclamationmark.triangle"); Text(warning); Spacer()
+                        if controller.recordings.needsRetry {
+                            Button("Retry") { controller.recordings.retry() }
+                        }
+                        Button { controller.recordings.warning = nil } label: { Image(systemName: "xmark") }.buttonStyle(.responsive).help("Dismiss") }
                         .font(.system(size: 11)).padding(10).background(Color.orange.opacity(0.15))
                 }
                 content

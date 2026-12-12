@@ -33,6 +33,8 @@ final class HistoryArchive: @unchecked Sendable {
         let fellBack: Bool
         let error: Error?
         let metadata: Metadata?
+        let outstanding: Int
+        let retainedBytes: Int
     }
 
     private let queue = DispatchQueue(label: "com.lighttts.history", qos: .utility)
@@ -40,7 +42,10 @@ final class HistoryArchive: @unchecked Sendable {
     private var pending: [UUID: Metadata] = [:]
 
     func flush() async {
-        await withCheckedContinuation { continuation in queue.async { continuation.resume() } }
+        await withCheckedContinuation { continuation in
+            // Observe the main-actor completions as well as the I/O barrier.
+            queue.async { DispatchQueue.main.async { continuation.resume() } }
+        }
     }
 
     func delete(_ names: [String], in directory: URL) {
@@ -66,7 +71,10 @@ final class HistoryArchive: @unchecked Sendable {
                 pending[recording.id] = Metadata(
                     segments: AudioProcessing.speechSegments(recording.samples),
                     waveform: AudioProcessing.waveform(recording.samples))
-                persistence.enqueueRecording(named: recording.file) { file in
+                persistence.enqueueRecording(
+                    named: recording.file,
+                    bytes: recording.samples.count * MemoryLayout<Float>.stride
+                ) { file in
                     try RecordingWAV.write(recording.samples, to: file)
                 }
             }
@@ -91,9 +99,12 @@ final class HistoryArchive: @unchecked Sendable {
                 let write = persistence.save(
                     data, in: url.deletingLastPathComponent(), fallback: fallback)
                 result = SaveResult(
-                    url: url, fellBack: write.fellBack, error: write.error, metadata: metadata)
+                    url: url, fellBack: write.fellBack, error: write.error, metadata: metadata,
+                    outstanding: persistence.pendingCount, retainedBytes: persistence.pendingBytes)
             } catch {
-                result = SaveResult(url: url, fellBack: false, error: error, metadata: metadata)
+                result = SaveResult(
+                    url: url, fellBack: false, error: error, metadata: metadata,
+                    outstanding: persistence.pendingCount, retainedBytes: persistence.pendingBytes)
             }
             DispatchQueue.main.async { completion(result) }
         }

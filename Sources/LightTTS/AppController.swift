@@ -177,7 +177,13 @@ import Darwin
     func start(pushToTalk: Bool = false) {
         guard !quitting, state == "idle" || state == "done", historyMigration == nil else { return }
         guard recordings.canAcceptRecording else {
-            fail("History is still saving. Try recording again in a moment."); return
+            if recordings.needsRetry {
+                recordings.retry()
+                fail("Some recordings are unsaved. Retrying now. Check Library and available storage.")
+            } else {
+                fail("History is still saving. Try recording again in a moment.")
+            }
+            return
         }
         copiedToClipboard = false
         recordingUsesPushToTalk = pushToTalk

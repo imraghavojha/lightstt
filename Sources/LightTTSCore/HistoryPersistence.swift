@@ -4,7 +4,13 @@ import Foundation
 public final class HistoryPersistence {
     public typealias Writer = (_ data: Data, _ url: URL) throws -> Void
     private let writer: Writer
-    private var pending: [String: (URL) throws -> Void] = [:]
+    private struct Pending {
+        let bytes: Int
+        let write: (URL) throws -> Void
+    }
+    private var pending: [String: Pending] = [:]
+    public var pendingCount: Int { pending.count }
+    public var pendingBytes: Int { pending.values.reduce(0) { $0 + $1.bytes } }
 
     public init(
         writer: @escaping Writer = { data, url in
@@ -17,13 +23,15 @@ public final class HistoryPersistence {
     }
 
     public func enqueueRecording(_ data: Data, named name: String) {
-        pending[name] = { [writer] url in try writer(data, url) }
+        pending[name] = Pending(bytes: data.count) { [writer] url in try writer(data, url) }
     }
 
     /// Retain the immutable source, including on failed writes. Each attempt
     /// stages in the destination directory so the final rename is atomic.
-    public func enqueueRecording(named name: String, write: @escaping (FileHandle) throws -> Void) {
-        pending[name] = { url in
+    public func enqueueRecording(
+        named name: String, bytes: Int = 0, write: @escaping (FileHandle) throws -> Void
+    ) {
+        pending[name] = Pending(bytes: bytes) { url in
             let folder = url.deletingLastPathComponent()
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             var path = folder.appendingPathComponent(".recording-XXXXXX").path.utf8CString
@@ -69,7 +77,7 @@ public final class HistoryPersistence {
 
     private func write(_ history: Data, in folder: URL) throws {
         for (name, save) in pending {
-            try save(
+            try save.write(
                 folder.appendingPathComponent("Recordings", isDirectory: true)
                     .appendingPathComponent(name))
         }

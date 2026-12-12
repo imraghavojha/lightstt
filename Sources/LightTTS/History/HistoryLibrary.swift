@@ -8,6 +8,7 @@ import LightTTSRuntime
 @MainActor
 final class HistoryLibrary {
     private let archive = HistoryArchive()
+    private let fixedFolder: URL?
     private let models: ModelSession
     private let recording: () -> Bool
     private let report: (String) -> Void
@@ -22,7 +23,24 @@ final class HistoryLibrary {
     private var pending = 0
     private var closed = false
     var preparationHook: (() -> Void)?
-    var canAcceptRecording: Bool { pending < 8 }
+    private var unsaved = 0
+    private var unsavedBytes = 0
+    private(set) var needsRetry = false
+    private var retrying = false
+    var canAcceptRecording: Bool {
+        pending + unsaved < 8 && unsavedBytes < 32 * 1024 * 1024
+    }
+
+    /// Preserve every failed write. At capacity, retry on user activity instead
+    /// of accumulating unbounded PCM or polling a disconnected history volume.
+    func retry() {
+        guard needsRetry, !retrying, migration == nil else { return }
+        retrying = true
+        archive.save(entries, to: url, fallback: fallback) { [weak self] result in
+            self?.retrying = false
+            self?.saved(result)
+        }
+    }
 
     private(set) lazy var playback = HistoryPlayback(scheduler: NativeTranscriptionScheduler()) {
         [weak self] change in
@@ -32,8 +50,9 @@ final class HistoryLibrary {
 
     init(
         models: ModelSession, recording: @escaping () -> Bool,
-        report: @escaping (String) -> Void, changed: @escaping () -> Void
+        report: @escaping (String) -> Void, changed: @escaping () -> Void, fixedFolder: URL? = nil
     ) {
+        self.fixedFolder = fixedFolder
         self.models = models
         self.recording = recording
         self.report = report
@@ -44,6 +63,7 @@ final class HistoryLibrary {
         CommandLine.arguments.contains("--ui-fixture")
         || !(ProcessInfo.processInfo.environment["LIGHTTTS_TEST_AUDIO"] ?? "").isEmpty
     var url: URL {
+        if let fixedFolder { return fixedFolder.appendingPathComponent("history.json") }
         let configured = UserDefaults.standard.string(forKey: "historyFolder")
         let folder =
             fixture
@@ -302,7 +322,9 @@ final class HistoryLibrary {
     }
 
     private var fallback: URL? {
-        guard UserDefaults.standard.string(forKey: "historyFolder") != nil, !fixture else {
+        guard fixedFolder == nil, UserDefaults.standard.string(forKey: "historyFolder") != nil,
+            !fixture
+        else {
             return nil
         }
         return ModelStore.directory.deletingLastPathComponent()
@@ -315,6 +337,9 @@ final class HistoryLibrary {
     }
 
     private func saved(_ result: HistoryArchive.SaveResult) {
+        unsaved = result.outstanding
+        unsavedBytes = result.retainedBytes
+        needsRetry = result.error != nil
         let changedFolder =
             result.fellBack
             && UserDefaults.standard.string(forKey: "historyFolder")
@@ -343,5 +368,9 @@ final class HistoryLibrary {
 
     func flush() async {
         await archive.flush()
+        if closed && needsRetry {
+            retry()
+            await archive.flush()
+        }
     }
 }
