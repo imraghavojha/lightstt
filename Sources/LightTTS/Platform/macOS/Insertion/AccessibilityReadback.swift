@@ -6,6 +6,14 @@ import LightTTSRuntime
 /// Best-effort evidence for one paste. No input text, surrounding text, cursor
 /// positions or element identifiers are attached to a diagnostic event.
 enum AccessibilityReadback {
+    private static func knownSubrole(_ field: Any) -> Bool {
+        if field is String { return true }
+        guard CFGetTypeID(field as CFTypeRef) == AXValueGetTypeID() else { return false }
+        let value = field as! AXValue
+        var error = AXError.success
+        return AXValueGetType(value) == .axError && AXValueGetValue(value, .axError, &error)
+            && (error == .attributeUnsupported || error == .noValue)
+    }
     static func snapshot(_ element: AXUIElement) -> PasteReadback? {
         guard !IsSecureEventInputEnabled(),
             AXUIElementSetMessagingTimeout(element, 0.06) == .success
@@ -20,7 +28,7 @@ enum AccessibilityReadback {
                 element, keys as CFArray,
                 AXCopyMultipleAttributeOptions(rawValue: 0), &result) == .success,
             let fields = result as? [Any], fields.count == keys.count,
-            let role = fields[0] as? String,
+            let role = fields[0] as? String, knownSubrole(fields[1]),
             case .editable = focusDisposition(
                 role: role, subrole: fields[1] as? String, secureInput: IsSecureEventInputEnabled()),
             CFGetTypeID(fields[2] as CFTypeRef) == AXValueGetTypeID(),
@@ -36,10 +44,11 @@ enum AccessibilityReadback {
     }
 
     static func check(
-        before: PasteReadback, text: String, element: AXUIElement, ticket: PasteObservation
+        before: PasteReadback, after: PasteReadback?, text: String, element: AXUIElement,
+        ticket: PasteObservation
     ) -> PasteObservation.Result {
         var received = false
-        let matches = before.observes(text, after: snapshot(element)) { slice in
+        let matches = before.observes(text, after: after) { slice in
             var range = CFRange(location: slice.location, length: slice.length)
             var content: CFTypeRef?
             guard ticket.current, !IsSecureEventInputEnabled(),

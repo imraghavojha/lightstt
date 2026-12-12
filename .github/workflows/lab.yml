@@ -1,7 +1,7 @@
 name: Apple Silicon experiments
 on:
   push:
-    branches: [cloud/lightstt-publish-dec12, cloud/lightstt-lab-dec12, cloud/lightstt-encoder-dec12, cloud/lightstt-native-dec12, cloud/lightstt-dictation-dec12, cloud/lightstt-media-dec12]
+    branches: [cloud/lightstt-axbatch-dec12, cloud/lightstt-publish-dec12, cloud/lightstt-lab-dec12, cloud/lightstt-encoder-dec12, cloud/lightstt-native-dec12, cloud/lightstt-dictation-dec12, cloud/lightstt-media-dec12]
 permissions:
   contents: read
 jobs:
@@ -307,3 +307,13 @@ jobs:
           persist-credentials: false
       - run: scripts/virtual/fixture.sh levels
       - run: LEVELS=1 scripts/virtual/run.sh
+  receipt-timings:
+    if: contains(github.event.head_commit.message, '[receipts]')
+    runs-on: macos-26
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: scripts/receipts/run.sh

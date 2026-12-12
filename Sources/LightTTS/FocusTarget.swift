@@ -128,7 +128,10 @@ final class FocusTarget: @unchecked Sendable {
                 shiftHeld: shiftHeld, receipt: receipt), secure
         )
     }
-    private func requireSafeFocus(timeout: Float = 0.5) throws {
+    @discardableResult
+    private func requireSafeFocus(timeout: Float = 0.5, selection: Bool = false) throws
+        -> PasteReadback?
+    {
         guard frontmostPID() == pid else { throw FocusError.changed }
         guard !IsSecureEventInputEnabled() else { throw FocusError.secure }
         let app = AXUIElementCreateApplication(pid)
@@ -139,6 +142,11 @@ final class FocusTarget: @unchecked Sendable {
                 capturedElement: element, currentElement: currentElement, capturedWindow: window,
                 currentWindow: currentWindow, equal: { CFEqual($0, $1) })
         else { throw FocusError.changed }
+        // The selection query already checks the role, subrole and
+        // secure input. Use that same observation for both decisions.
+        if selection, let element, let snapshot = AccessibilityReadback.snapshot(element) {
+            return snapshot
+        }
         if let element = currentElement {
             AXUIElementSetMessagingTimeout(element, min(timeout, 0.25))
             let (role, subrole) = Self.roles(element)
@@ -146,6 +154,7 @@ final class FocusTarget: @unchecked Sendable {
                 throw FocusError.secure
             }
         }
+        return nil
     }
     private func frontmostPID() -> pid_t? {
         NSWorkspace.shared.frontmostApplication?.processIdentifier
@@ -195,15 +204,13 @@ final class FocusTarget: @unchecked Sendable {
         let board = NSPasteboard.general
         guard isCurrent() else { throw FocusError.cancelled }
         let snapshot = try ClipboardSession.capture(board, restore: restoreClipboard)
-        try requireSafeFocus()
+        let before = try requireSafeFocus(selection: stopDisposition == .editable)
         let source = CGEventSource(stateID: .hidSystemState)
         guard let keyDown = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: true),
             let keyUp = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: false)
         else { throw FocusError.eventCreationFailed }
         keyDown.flags = .maskCommand
         keyUp.flags = .maskCommand
-        let before =
-            stopDisposition == .editable ? element.flatMap(AccessibilityReadback.snapshot) : nil
         let attempt = receipt?.attempt
         let observation = try DispatchQueue.main.sync { () throws -> PasteObservation? in
             guard isCurrent() else { throw FocusError.cancelled }
@@ -240,12 +247,15 @@ final class FocusTarget: @unchecked Sendable {
         }
         observation.observe { [self] ticket in
             guard let element, ticket.current, frontmostPID() == pid else { return .rejected }
-            do { try requireSafeFocus(timeout: 0.08) } catch FocusError.secure {
+            let after: PasteReadback?
+            do { after = try requireSafeFocus(timeout: 0.08, selection: true) } catch FocusError
+                .secure
+            {
                 return .rejected
             } catch { return .pending }
             guard ticket.current, frontmostPID() == pid else { return .rejected }
             return AccessibilityReadback.check(
-                before: before, text: text, element: element, ticket: ticket)
+                before: before, after: after, text: text, element: element, ticket: ticket)
         }
     }
 }
