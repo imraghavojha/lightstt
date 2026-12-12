@@ -16,6 +16,7 @@ python3 scripts/architecture.py
 scripts/test-audio-processing.sh
 scripts/test-pcm.sh
 scripts/players/run.sh --check-ports
+scripts/players/preflight.sh "${1:-}"
 if [[ ${1:-} == --seed ]]; then
     scripts/players/overlaps.sh "${2:?Provide a seed in 1...100000}"
 else
