@@ -59,6 +59,7 @@ public final class TranscriptionService: TranscriptionServicing {
         }
         clearLive()
         let token = generation
+        Diagnostics.shared.record(.warming)
         warming = configuration
         publish()
         let factory = self.factory
@@ -72,6 +73,7 @@ public final class TranscriptionService: TranscriptionServicing {
                     throw CancellationError()
                 }
                 self.client = engine
+                Diagnostics.shared.record(.ready)
                 self.loaded = configuration
                 self.warming = nil
                 self.warmTask = nil
@@ -140,6 +142,7 @@ public final class TranscriptionService: TranscriptionServicing {
             do {
                 try await prepare(configuration)
                 guard let engine = client, generation == token else { throw CancellationError() }
+                Diagnostics.shared.record(.inference)
                 let result = try await withTaskCancellationHandler {
                     try await engine.transcribe(audio)
                 } onCancel: {
@@ -149,6 +152,7 @@ public final class TranscriptionService: TranscriptionServicing {
                 }
                 try Task.checkCancellation()
                 guard generation == token else { throw CancellationError() }
+                Diagnostics.shared.record(.reply)
                 if !policy.onACPower && !policy.keepLoaded { clearLive() }
                 return result
             } catch {
@@ -223,6 +227,7 @@ public final class TranscriptionService: TranscriptionServicing {
     private func crashed(token: UUID) {
         guard token == generation else { return }
         clearLive()
+        Diagnostics.shared.record(.engineFailure)
         onFailure("Speech engine exited unexpectedly. Try recording again.")
     }
 
@@ -233,6 +238,7 @@ public final class TranscriptionService: TranscriptionServicing {
         warmTask?.cancel()
         warmTask = nil
         warmWaiters.removeAll()
+        if client != nil { Diagnostics.shared.record(.unloaded) }
         client?.terminate()
         client = nil
         loaded = nil

@@ -5,6 +5,8 @@ root=$PWD
 tmp=$(mktemp -d)
 base=6090f82c45e584e778ac696627fb43e2e1238eeb
 git worktree add --detach "$tmp/main" "$base"
+# SwiftPM treats main.swift as top-level code, incompatible with @main in this multi-file target.
+mv "$tmp/main/Sources/LightTTSEngine/main.swift" "$tmp/main/Sources/LightTTSEngine/Helper.swift"
 scripts/ci-model.sh
 clang -O2 -fobjc-arc -dynamiclib -framework AppKit -framework QuartzCore scripts/measure/probe.m -o "$tmp/probe.dylib"
 say -o "$tmp/in.aiff" 'The quick brown fox jumps over the lazy dog.'
