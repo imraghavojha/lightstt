@@ -170,7 +170,7 @@ final class FocusTarget: @unchecked Sendable {
             guard DispatchTime.now() < deadline else { throw FocusError.unconfirmed }
             for event in [down, up] {
                 event.flags = []
-                event.post(tap: .cghidEventTap)
+                event.postToPid(pid)
             }
             Diagnostics.shared.record(.returnPosted, attempt: receipt?.attempt)
         }
@@ -232,8 +232,8 @@ final class FocusTarget: @unchecked Sendable {
                 if !restoreClipboard { receipt?.submit() }
                 throw FocusError.destinationMoved
             }
-            keyDown.post(tap: .cgAnnotatedSessionEventTap)
-            keyUp.post(tap: .cgAnnotatedSessionEventTap)
+            keyDown.postToPid(pid)
+            keyUp.postToPid(pid)
             Diagnostics.shared.record(.pastePosted, attempt: attempt)
             let observation = before.map { _ in
                 PasteObservation(duration: .milliseconds(2400)) { matched in
