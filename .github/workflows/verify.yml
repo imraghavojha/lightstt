@@ -12,9 +12,11 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          fetch-depth: 0
           persist-credentials: false
       - run: swift --version && scripts/portable.sh --mutate
       - run: scripts/runtime-tests.sh
+      - run: scripts/compare-archive.sh
   native:
     runs-on: macos-26
     timeout-minutes: 35

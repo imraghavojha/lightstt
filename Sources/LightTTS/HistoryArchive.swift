@@ -66,8 +66,9 @@ final class HistoryArchive: @unchecked Sendable {
                 pending[recording.id] = Metadata(
                     segments: AudioProcessing.speechSegments(recording.samples),
                     waveform: AudioProcessing.waveform(recording.samples))
-                persistence.enqueueRecording(
-                    RecordingWAV.encode(recording.samples), named: recording.file)
+                persistence.enqueueRecording(named: recording.file) { file in
+                    try RecordingWAV.write(recording.samples, to: file)
+                }
             }
 
             var entries = snapshot

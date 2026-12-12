@@ -41,69 +41,48 @@ public enum AudioProcessing {
             return min(1, sqrt(slice.reduce(Float.zero) { $0 + $1 * $1 } / Float(slice.count)) * 8)
         }
     }
-    public static func speechSegments(_ samples: [Float]) -> [RecordingSegment] {
-        let frameSize = 320
-        guard !samples.isEmpty else {
-            return []
-        }
-        let count = (samples.count + frameSize - 1) / frameSize
-        var kept = [Bool](repeating: false, count: count)
-        for frame in 0..<count {
-            let start = frame * frameSize
-            let end = min(start + frameSize, samples.count)
+    /// Merge overlapping padded speech frames in sample coordinates. History
+    /// playback and the optional silence filter must use exactly the same cuts.
+    private static func speechRanges(_ samples: [Float]) -> [Range<Int>] {
+        let size = 320
+        let padding = 10 * size
+        var ranges = [Range<Int>]()
+        var current: Range<Int>?
+        for start in stride(from: 0, to: samples.count, by: size) {
+            let end = min(start + size, samples.count)
             let energy =
                 samples[start..<end].reduce(Float.zero) { $0 + $1 * $1 } / Float(end - start)
-            if energy > 0.0001 {
-                for index in max(0, frame - 10)...min(count - 1, frame + 10) {
-                    kept[index] = true
-                }
+            guard energy > 0.0001 else { continue }
+            let lower = max(0, start - padding)
+            let upper = min(samples.count, end + padding)
+            if let span = current, lower <= span.upperBound {
+                current = span.lowerBound..<upper
+            } else {
+                if let span = current { ranges.append(span) }
+                current = lower..<upper
             }
         }
-        var ranges: [RecordingSegment] = []
-        var start: Int?
-        for frame in 0...count {
-            let active = frame < count && kept[frame]
-            if active && start == nil {
-                start = frame
-            }
-            if !active, let first = start {
-                ranges.append(
-                    RecordingSegment(
-                        start: Double(first * frameSize) / 16000,
-                        end: Double(min(frame * frameSize, samples.count)) / 16000))
-                start = nil
-            }
-        }
+        if let span = current { ranges.append(span) }
         return ranges
     }
-    public static func apply(_ samples: [Float], removeSilence: Bool, normalize: Bool) -> [Float] {
-        guard !samples.isEmpty else {
-            return samples
+
+    public static func speechSegments(_ samples: [Float]) -> [RecordingSegment] {
+        speechRanges(samples).map { span in
+            RecordingSegment(
+                start: Double(span.lowerBound) / 16000,
+                end: Double(span.upperBound) / 16000)
         }
+    }
+
+    public static func apply(_ samples: [Float], removeSilence: Bool, normalize: Bool) -> [Float] {
+        guard !samples.isEmpty else { return samples }
         var result = samples
         if removeSilence {
-            let frameSize = 320  // 20 ms at 16 kHz
-            let count = (samples.count + frameSize - 1) / frameSize
-            var voiced = [Bool](repeating: false, count: count)
-            for frame in 0..<count {
-                let start = frame * frameSize
-                let end = min(start + frameSize, samples.count)
-                let energy =
-                    samples[start..<end].reduce(Float.zero) { $0 + $1 * $1 } / Float(end - start)
-                if energy > 0.0001 {
-                    voiced[frame] = true
-                }
-            }
-            var kept = [Bool](repeating: false, count: count)
-            for index in voiced.indices where voiced[index] {
-                for nearby in max(0, index - 10)...min(count - 1, index + 10) {
-                    kept[nearby] = true
-                }
-            }
-            result = []
-            for index in kept.indices where kept[index] {
-                let start = index * frameSize
-                result.append(contentsOf: samples[start..<min(start + frameSize, samples.count)])
+            let ranges = speechRanges(samples)
+            if ranges.count != 1 || ranges[0] != samples.indices {
+                result = []
+                result.reserveCapacity(ranges.reduce(0) { $0 + $1.count })
+                for range in ranges { result.append(contentsOf: samples[range]) }
             }
         }
         if normalize && !result.isEmpty {
