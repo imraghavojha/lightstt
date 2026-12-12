@@ -163,6 +163,7 @@ struct Sequences {
         try await DiagnosticReplay.check()
         await checkInputScenarios()
         try checkMediaScenarios()
+        checkPermissionScenarios()
         let board = Simulation()
         let service = InsertionService(
             focus: board, clipboard: board,

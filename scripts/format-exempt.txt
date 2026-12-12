@@ -13,7 +13,6 @@ Sources/LightTTS/TranscriptClipboard.swift
 Sources/LightTTS/Views/MenuBar/MenuBarController.swift
 Sources/LightTTS/Views/Settings/LibraryPageView.swift
 Sources/LightTTS/Views/Settings/Models/ModelsPageView.swift
-Sources/LightTTS/Views/Settings/PermissionsCard.swift
 Sources/LightTTS/Views/Settings/SettingsView.swift
 Sources/LightTTS/Views/Settings/ShortcutRecorder.swift
 Sources/LightTTS/Views/UITrace.swift
