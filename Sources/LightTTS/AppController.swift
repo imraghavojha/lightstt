@@ -493,6 +493,12 @@ import IOKit.ps
                     return
                 }
                 guard session.claimDelivery(for: current) else { return }
+                var item = HistoryEntry(text: text, date: recordingDate)
+                item.inputName = inputName; item.recordingDuration = recordDuration; item.modelName = model.name; item.processingDuration = Date().timeIntervalSince(processingStart); item.mode = "Voice to text"
+                stopFocus.receipt.onSubmit = { [weak self] in
+                    guard let self, self.generation == current else { return }
+                    self.recordHistory(item, samples: self.isTestAudio ? nil : rawSamples)
+                }
                 LaunchTrace.mark("paste-start")
                 let outcome = await insertionService.deliver(text, to: stopFocus, autoPaste: sessionAutoPaste) {
                     current == self.generation && self.processing?.isCancelled != true
@@ -502,10 +508,10 @@ import IOKit.ps
                 let pasteWarning = outcome.warning
                 let copied = outcome.delivery == .copied
 
-                LaunchTrace.mark("text-inserted")
-                var item = HistoryEntry(text: text, date: recordingDate)
-                item.inputName = inputName; item.recordingDuration = recordDuration; item.modelName = model.name; item.processingDuration = Date().timeIntervalSince(processingStart); item.mode = "Voice to text"
-                commitDelivered(item, samples: isTestAudio ? nil : rawSamples, warning: pasteWarning, copied: copied)
+                LaunchTrace.mark(outcome.delivery == .copied ? "text-inserted" : "delivery-finished")
+                if !stopFocus.receipt.submitted { stopFocus.receipt.submit() }
+                finishDelivery(warning: pasteWarning, copied: copied)
+
 
             } catch { if current == generation { fail(error.localizedDescription) } }
         }
@@ -514,9 +520,11 @@ import IOKit.ps
     // Delivery is the ownership boundary: cancellation after this point cannot
     // discard the transcript or its recording, even if another session starts.
     func commitDelivered(_ entry: HistoryEntry, samples: [Float]?, warning: String?, copied: Bool) {
-        panelDeadline?.cancel()
-        processing = nil
-        hideImmediately()
+        recordHistory(entry, samples: samples)
+        finishDelivery(warning: warning, copied: copied)
+    }
+
+    private func recordHistory(_ entry: HistoryEntry, samples: [Float]?) {
         var item = entry
         if samples != nil { item.audioFile = item.id.uuidString + ".wav" }
         history.insert(item, at: history.firstIndex(where: { $0.date <= item.date }) ?? history.endIndex)
@@ -545,6 +553,12 @@ import IOKit.ps
                 }
             }
         } else { saveHistory() }
+    }
+
+    private func finishDelivery(warning: String?, copied: Bool) {
+        panelDeadline?.cancel()
+        processing = nil
+        hideImmediately()
         copiedToClipboard = copied
         if let warning { fail(warning) }
         else if UserDefaults.standard.bool(forKey: "closeAfterTranscription") { hide() }

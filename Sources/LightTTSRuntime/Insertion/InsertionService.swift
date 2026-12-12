@@ -22,7 +22,9 @@ public final class InsertionService: InsertionServicing {
 
     public func captureAtStop() -> FocusTicket {
         let ticket = focus.captureAtStop()
-        return FocusTicket(shiftHeldAtStop: shiftHeld()) { await ticket.result() }
+        return FocusTicket(shiftHeldAtStop: shiftHeld(), receipt: ticket.receipt) {
+            await ticket.result()
+        }
     }
 
     public func deliver(
@@ -30,10 +32,19 @@ public final class InsertionService: InsertionServicing {
         isCurrent: @escaping @MainActor () -> Bool
     ) async -> InsertionOutcome {
         guard isCurrent() else { return InsertionOutcome(delivery: .skipped) }
-        if !autoPaste {
-            clipboard.write(text, allowClipboardHistory: options().allowClipboardHistory)
-            return InsertionOutcome(delivery: .copied)
+        func copy(warning: String? = nil) -> InsertionOutcome {
+            do {
+                try clipboard.write(text, allowClipboardHistory: options().allowClipboardHistory)
+                focus.receipt.submit()
+                return InsertionOutcome(delivery: .copied, warning: warning)
+            } catch {
+                Diagnostics.shared.record(.clipboardConflict)
+                return InsertionOutcome(
+                    delivery: .historyOnly,
+                    warning: "Clipboard write failed. Find the transcript in Library.")
+            }
         }
+        if !autoPaste { return copy() }
 
         let result = await focus.result()
         guard isCurrent() else { return InsertionOutcome(delivery: .skipped) }
@@ -52,37 +63,48 @@ public final class InsertionService: InsertionServicing {
             do {
                 let started = try await Task.detached(priority: .userInitiated) {
                     guard await isCurrent() else { return false }
+                    func current() -> Bool {
+                        if Thread.isMainThread { return MainActor.assumeIsolated { isCurrent() } }
+                        return DispatchQueue.main.sync { isCurrent() }
+                    }
                     try target.paste(
                         text,
                         restoreClipboard: shouldRestoreClipboard(
                             disposition: result.disposition, preference: settings.restoreClipboard),
                         allowClipboardHistory: settings.allowClipboardHistory,
-                        isCurrent: { DispatchQueue.main.sync { isCurrent() } })
+                        isCurrent: current)
                     if send {
-                        try target.sendReturn(isCurrent: { DispatchQueue.main.sync { isCurrent() } }
+                        try target.sendReturn(
+                            isCurrent: current
                         )
                     }
                     return true
                 }.value
                 guard started else { return InsertionOutcome(delivery: .skipped) }
-            } catch FocusError.cancelled {
-                return InsertionOutcome(delivery: .skipped)
-            } catch FocusError.secure, FocusError.changed, FocusError.clipboardChanged {
-                copied = true
             } catch {
-                warning =
-                    "Could not auto-paste: \(error.localizedDescription). The transcription was copied to the clipboard."
+                if focus.receipt.submitted { return InsertionOutcome(delivery: .posted) }
+                if let reason = error as? FocusError {
+                    switch reason {
+                    case .cancelled: return InsertionOutcome(delivery: .skipped)
+                    case .superseded:
+                        Diagnostics.shared.record(.clipboardConflict)
+                        return InsertionOutcome(
+                            delivery: .historyOnly,
+                            warning: "Clipboard changed. Find the transcript in Library.")
+                    case .secure, .changed, .clipboardChanged: copied = true
+                    default: break
+                    }
+                }
+                if !copied {
+                    warning = "Could not auto-paste. The transcription was copied to the clipboard."
+                }
             }
         } else {
             copied = true
         }
 
         guard isCurrent() else { return InsertionOutcome(delivery: .skipped) }
-        let clipboardSettings = options()
-        if copied || warning != nil {
-            clipboard.write(text, allowClipboardHistory: clipboardSettings.allowClipboardHistory)
-        }
-        return InsertionOutcome(
-            delivery: copied || warning != nil ? .copied : .delivered, warning: warning)
+        if copied || warning != nil { return copy(warning: warning) }
+        return InsertionOutcome(delivery: focus.receipt.submitted ? .posted : .delivered)
     }
 }

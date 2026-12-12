@@ -373,3 +373,33 @@ final class InsertionServiceTests: XCTestCase {
     }
 
 }
+
+extension InsertionServiceTests {
+    func testUserClipboardChangeAfterPublicationNeverOverwritten() async {
+        let clipboard = FakeClipboard()
+        let target = FakeTarget()
+        target.error = .superseded
+        let service = makeService(
+            result: FocusResult(target: target, disposition: .editable), clipboard: clipboard)
+        let outcome = await service.deliver("fixture", to: service.captureAtStop(), autoPaste: true)
+        { true }
+        XCTAssertEqual(outcome.delivery, .historyOnly)
+        XCTAssertNotNil(outcome.warning)
+        XCTAssertTrue(clipboard.writes.isEmpty)
+    }
+
+    func testReceiptCommitsExactlyOnceBeforeCancellation() async {
+        let clipboard = FakeClipboard()
+        let service = makeService(
+            result: FocusResult(target: nil, disposition: .unavailable), clipboard: clipboard)
+        let ticket = service.captureAtStop()
+        var commits = 0
+        ticket.receipt.onSubmit = { commits += 1 }
+        let outcome = await service.deliver("fixture", to: ticket, autoPaste: false) { true }
+        XCTAssertEqual(outcome.delivery, .copied)
+        XCTAssertEqual(commits, 1)
+        ticket.receipt.submit()
+        XCTAssertEqual(commits, 1)
+        XCTAssertEqual(clipboard.writes.count, 1)
+    }
+}

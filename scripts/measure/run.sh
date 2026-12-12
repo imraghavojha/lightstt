@@ -9,7 +9,7 @@ git worktree add --detach "$tmp/main" "$base"
 mv "$tmp/main/Sources/LightTTSEngine/main.swift" "$tmp/main/Sources/LightTTSEngine/Helper.swift"
 scripts/ci-model.sh
 clang -O2 -fobjc-arc -dynamiclib -framework AppKit -framework QuartzCore scripts/measure/probe.m -o "$tmp/probe.dylib"
-say -o "$tmp/in.aiff" 'The quick brown fox jumps over the lazy dog.'
+say -v Samantha -r 155 -o "$tmp/in.aiff" 'The quick brown fox jumps over the lazy dog.'
 afconvert "$tmp/in.aiff" "$tmp/in.wav" -f WAVE -d LEI16@16000 -c 1
 for name in main candidate; do
     src="$tmp/main"

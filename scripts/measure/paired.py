@@ -5,6 +5,8 @@ import math
 import os
 from pathlib import Path
 import re
+import select
+import struct
 import statistics
 import subprocess
 import time
@@ -28,7 +30,7 @@ def report(label, values):
 def usage(pid):
     buf = (c.c_uint64 * 6)()
     assert probe.sample(pid, buf) == 0, 'process vanished or counters unavailable'
-    return [buf[0]*scale/1e6, buf[1], buf[2], buf[3]/1e6, buf[4]/2**20, buf[5]/2**20]
+    return [buf[0]*cpu_scale/1e6, buf[1], buf[2], buf[3]/1e6, buf[4]/2**20, buf[5]/2**20]
 
 
 def measurements(before, after, factor=1):
@@ -43,6 +45,57 @@ def percentiles(rows):
 
 def children(pid):
     return list(map(int,subprocess.check_output(['pgrep','-P',str(pid)]).split()))
+
+
+# Calibrate process CPU units independently of the trace timebase.
+cpu_scale = scale
+initial = usage(os.getpid())[0]
+cpu_start = time.process_time()
+while time.process_time()-cpu_start < .08:
+    pass
+ratio = (usage(os.getpid())[0]-initial)/((time.process_time()-cpu_start)*1000)
+if abs(ratio-scale)<.1*scale:
+    cpu_scale = 1
+else:
+    assert abs(ratio-1)<.1, 'unknown process CPU units'
+report('CPU ns per unit',cpu_scale)
+
+
+def reference_output(name):
+    path = Path('control.pcm').resolve()
+    with wave.open('in.wav') as wav:
+        n = wav.getnframes()
+        pcm = struct.unpack('<%dh'%n, wav.readframes(n))
+        path.write_bytes(struct.pack('<%df'%n,*(v/32768 for v in pcm)))
+    r,w = os.pipe()
+    env = dict(os.environ,LIGHTTTS_REPLY_FD=str(w))
+    with os.fdopen(r,'rb') as replies, subprocess.Popen(
+            [f'./{name}.app/Contents/Helpers/LightTTSEngine'], stdin=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL, pass_fds=(w,),env=env) as engine:
+        os.close(w)
+        def request(action,**kwargs):
+            engine.stdin.write(json.dumps(dict(id=action,action=action,**kwargs)).encode()+b'\n')
+            engine.stdin.flush()
+            assert select.select([replies],[],[],90)[0], 'reference timeout'
+            answer = json.loads(replies.readline())
+            assert answer['id']==action and not answer.get('error'), 'reference helper error'
+            return answer.get('text')
+        time.sleep(.5)
+        empty = usage(engine.pid)[4]
+        request('warm',model=dict(id='whisper-tiny.en', name='Whisper Tiny EN',engine='whisper'))
+        loaded = usage(engine.pid)[4]
+        text = request('transcribe',audio=str(path))
+        used = usage(engine.pid)[4]
+        report(name+' helper MiB empty,loaded,post-inference,load increment',
+               [round(v,3) for v in [empty,loaded,used,loaded-empty]])
+        engine.stdin.close()
+        engine.wait(timeout=10)
+    assert text, 'empty standalone result'
+    words = re.findall(r'\w+', text.lower())
+    expected = 'the quick brown fox jumps over the lazy dog'.split()
+    report(name+' standalone count and mismatched word positions',
+           [len(words),[i for i,w in enumerate(expected) if words[i:i+1]!=[w]]])
+    return text.encode()
 
 
 class App:
@@ -91,7 +144,9 @@ class App:
                 report('delivery failed after stages',list(self.stages(pos)))
                 raise RuntimeError('missing clipboard delivery')
             time.sleep(.001)
-        assert re.findall(rb'\w+', text.value.lower()) == b'the quick brown fox jumps over the lazy dog'.split(), 'incomplete or extra words'
+        assert text.value == reference, 'rendered output differs from full direct helper output'
+        if re.findall(rb'\w+', text.value.lower()) != b'the quick brown fox jumps over the lazy dog'.split():
+            failures[self.name] += 1
         observed = probe.boardCount()
         time.sleep(.20)
         assert probe.boardCount()==observed, 'unexpected pasteboard changes'
@@ -100,7 +155,7 @@ class App:
         inference = (t['helper-inference-end']-t['helper-inference-start'])*scale/1e6
         total = (rendered-t['stop-enter'])*scale/1e6
         request = (t['inference-finished']-t['inference-start'])*scale/1e6
-        row = [self.ready,inference,request-inference,total-request,total]
+        row = [self.ready,inference,request-inference,total-request,total,total-inference]
         assert min(row) >= 0
         self.rows.append(row)
         assert self.log.read_bytes()[pos:].count(b'LightTTS trace: text-inserted ') == 1
@@ -116,14 +171,14 @@ class App:
 
 
 cold = {'main':[], 'candidate':[]}
-reference = None
+failures = dict.fromkeys(cold,0)
+reference = reference_output('main')
+assert reference == reference_output('candidate'), 'different direct inference content'
 for i in range(4):
     pair = {}
     for name in list(cold)[::1 if i%2==0 else -1]:
         app = App(name)
         value = app.take()
-        if reference is None:
-            reference = value
         assert reference == value, 'content differs'
         cold[name].append(app.rows.pop())
         if i<3:
@@ -131,13 +186,14 @@ for i in range(4):
         else:
             pair[name]=app
 for name,rows in cold.items():
-    report(name+' cold ready,inference,service-overhead,other,render ms',percentiles(rows))
+    report(name+' cold ready,inference,service-overhead,other,render,noninference ms',percentiles(rows))
 starts = {k:a.sample() for k,a in pair.items()}
 for i in range(20):
     for app in list(pair.values())[::1 if i%2==0 else -1]:
         assert app.take()==reference, 'content differs'
+report('word-check failures',failures)
 for name,app in pair.items():
-    report(name+' warm ready,inference,service-overhead,other,render ms',percentiles(app.rows))
+    report(name+' warm ready,inference,service-overhead,other,render,noninference ms',percentiles(app.rows))
     report(name+' per input minute CPUms,irq,pkg,mJ,endMiB,maxMiB app/helper/sum',
            measurements(starts[name],app.sample(),60/(duration*len(app.rows))))
     assert app.log.read_bytes().count(b'LightTTS trace: helper-inference-end ') == 21
@@ -152,3 +208,5 @@ for name,app in pair.items():
     assert children(app.p.pid)==[app.helper]
     report(name+' idle CPUms,irq,pkg,mJ,endMiB,maxMiB app/helper/sum',measurements(starts[name],ends[name]))
     app.quit()
+
+assert not any(failures.values()), 'incomplete or extra words vs synthetic script'

@@ -5,7 +5,7 @@ public enum FocusDisposition: Sendable {
 }
 public enum FocusError: LocalizedError, Equatable {
     case secure, unavailable, changed, modifiersHeld, eventCreationFailed, clipboardChanged,
-        cancelled
+        cancelled, superseded
     public var errorDescription: String? {
         switch self {
         case .secure: return "Copied: secure field"
@@ -14,6 +14,7 @@ public enum FocusError: LocalizedError, Equatable {
         case .modifiersHeld: return "Release the shortcut keys before pasting"
         case .eventCreationFailed: return "Could not create paste keyboard events"
         case .clipboardChanged: return "The clipboard changed before pasting"
+        case .superseded: return "Clipboard changed during delivery"
         case .cancelled: return "Delivery cancelled"
         }
     }
