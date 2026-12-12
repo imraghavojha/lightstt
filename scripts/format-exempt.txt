@@ -20,7 +20,6 @@ Sources/LightTTS/Views/Settings/ShortcutRecorder.swift
 Sources/LightTTS/Views/UITrace.swift
 Sources/LightTTSCLI/CLI.swift
 Sources/LightTTSCore/CloudEngine.swift
-Sources/LightTTSCore/HelperDownload.swift
 Sources/LightTTSCore/ModelDownload.swift
 Sources/LightTTSCore/Models.swift
 Sources/LightTTSCore/SherpaModelFiles.swift

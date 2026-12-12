@@ -7,26 +7,8 @@ private struct HelperCommand: Codable { let id: String; let action: String; var 
 private struct HelperReply: Codable { let id: String; let text: String?; let error: String? }
 private struct ReplyProtocolError: LocalizedError { let message: String; var errorDescription: String? { message } }
 
-private final class HelperProcessState: @unchecked Sendable {
-    let lock = NSLock()
-    var pid: pid_t = 0
-    var running = false
-}
-
-private final class HelperStopState: @unchecked Sendable {
-    private let lock = NSLock()
-    private var intentional = false
-    func beginStop() -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        guard !intentional else { return false }
-        intentional = true
-        return true
-    }
-    func wasIntentional() -> Bool { lock.lock(); defer { lock.unlock() }; return intentional }
-}
-
 final class HelperEngine: TranscriptionEngine, @unchecked Sendable {
-    private let processState = HelperProcessState()
+    private let process: HelperProcess
     private var replyBuffer = Data()
     private var scannedReplyBytes = 0
     private var discardingOversizedReply = false
@@ -34,7 +16,6 @@ final class HelperEngine: TranscriptionEngine, @unchecked Sendable {
     private let output = Pipe()
     private let requests = DispatchQueue(label: "com.lighttts.helper.requests", qos: .userInitiated)
     private let pcm: FileHandle
-    private let stopState = HelperStopState()
     private let warmTimeout: TimeInterval
     private let transcribeTimeout: TimeInterval
     init(executableURL: URL? = nil, warmTimeout: TimeInterval = 120, transcribeTimeout: TimeInterval = 300, lifetime: DispatchGroup? = nil, onCrash: @escaping @Sendable () -> Void = {}) throws {
@@ -44,46 +25,23 @@ final class HelperEngine: TranscriptionEngine, @unchecked Sendable {
         let writer = input.fileHandleForWriting.fileDescriptor
         guard fcntl(writer, F_SETNOSIGPIPE, 1) == 0,
               fcntl(writer, F_SETFL, O_NONBLOCK) == 0 else { throw POSIXError(.EIO) }
-        let pid = try HelperLauncher.spawn(
-            executable, command: input.fileHandleForReading.fileDescriptor,
-            reply: output.fileHandleForWriting.fileDescriptor, audio: pcm.fileDescriptor)
-        lifetime?.enter()
-        processState.pid = pid
-        processState.running = true
+        let command = input.fileHandleForReading.fileDescriptor
+        let reply = output.fileHandleForWriting.fileDescriptor
+        let audio = pcm.fileDescriptor
+        process = try HelperProcess(spawn: {
+            try HelperLauncher.spawn(executable, command: command, reply: reply, audio: audio)
+        }, lifetime: lifetime, onUnexpectedExit: onCrash)
         try? input.fileHandleForReading.close()
         try? output.fileHandleForWriting.close()
-        let child = pid
-        let stopState = self.stopState
-        let processState = self.processState
-        DispatchQueue.global(qos: .utility).async {
-            // Keep the exited child unreaped until holding the lock, so a concurrent
-            // signal cannot target a reused process ID.
-            var info = siginfo_t()
-            while waitid(P_PID, id_t(child), &info, WEXITED | WNOWAIT) < 0 && errno == EINTR {}
-            processState.lock.lock()
-            var status: Int32 = 0
-            while waitpid(child, &status, 0) < 0 && errno == EINTR {}
-            processState.running = false
-            processState.lock.unlock()
-            lifetime?.leave()
-            if !stopState.wasIntentional() { onCrash() }
-        }
         LaunchTrace.mark("helper-spawned")
     }
     deinit { terminate() }
-    var isRunning: Bool { processState.lock.lock(); defer { processState.lock.unlock() }; return processState.running }
+    var isRunning: Bool { process.isRunning }
     func terminate() {
-        guard stopState.beginStop() else { return }
+        guard process.terminate() else { return }
         // The request queue owns the descriptor until its last poll has returned.
         let writer = input.fileHandleForWriting
         requests.async { try? writer.close() }
-        let state = processState
-        state.lock.lock()
-        if state.running { kill(state.pid, SIGTERM) }
-        state.lock.unlock()
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1) {
-            state.lock.lock(); if state.running { kill(state.pid, SIGKILL) }; state.lock.unlock()
-        }
     }
     static func load(_ model: Model, language: String = "en", lifetime: DispatchGroup, onCrash: @escaping @Sendable () -> Void = {}) async throws -> HelperEngine {
         try Task.checkCancellation()
@@ -111,7 +69,7 @@ final class HelperEngine: TranscriptionEngine, @unchecked Sendable {
             while offset < buffer.count {
                 let remaining = deadline - ProcessInfo.processInfo.systemUptime
                 guard remaining > 0 else { throw SpeechError.model("Speech engine \(action) timed out. Try recording again.") }
-                guard !stopState.wasIntentional() else { throw CancellationError() }
+                guard !process.stopRequested else { throw CancellationError() }
                 var descriptor = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
                 let ready = poll(&descriptor, 1, Int32(min(remaining * 1000 + 1, Double(Int32.max))))
                 if ready == 0 || (ready < 0 && errno == EINTR) { continue }
@@ -140,7 +98,7 @@ final class HelperEngine: TranscriptionEngine, @unchecked Sendable {
                             LaunchTrace.mark("pcm-write-start")
                             try samples.withSamples { frames in
                                 try PCMExchange.write(frames, to: pcm.fileDescriptor) {
-                                    guard !self.stopState.wasIntentional() else { throw CancellationError() }
+                                    guard !self.process.stopRequested else { throw CancellationError() }
                                     guard ProcessInfo.processInfo.systemUptime < deadline else {
                                         throw SpeechError.model("Audio transfer timed out. Try recording again.")
                                     }
