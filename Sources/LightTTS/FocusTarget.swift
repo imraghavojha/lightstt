@@ -152,7 +152,9 @@ final class FocusTarget: @unchecked Sendable {
     }
     func sendReturn(isCurrent: () -> Bool = { true }) async throws {
         guard isCurrent() else { throw FocusError.cancelled }
-        guard await receipt?.observedPaste() == true else { throw FocusError.unconfirmed }
+        guard let deadline = await receipt?.confirmedReturnDeadline() else {
+            throw FocusError.unconfirmed
+        }
         guard isCurrent() else { throw FocusError.cancelled }
         try requireSafeFocus()
         guard isCurrent() else { throw FocusError.cancelled }
@@ -165,6 +167,7 @@ final class FocusTarget: @unchecked Sendable {
             guard let down = CGEvent(keyboardEventSource: source, virtualKey: 36, keyDown: true),
                 let up = CGEvent(keyboardEventSource: source, virtualKey: 36, keyDown: false)
             else { throw FocusError.eventCreationFailed }
+            guard DispatchTime.now() < deadline else { throw FocusError.unconfirmed }
             for event in [down, up] {
                 event.flags = []
                 event.post(tap: .cghidEventTap)
@@ -205,24 +208,35 @@ final class FocusTarget: @unchecked Sendable {
         let before =
             stopDisposition == .editable ? element.flatMap(AccessibilityReadback.snapshot) : nil
         let attempt = receipt?.attempt
-        let observation = try DispatchQueue.main.sync { () throws -> PasteObservation? in
+        let published = try DispatchQueue.main.sync { () throws -> Int in
             guard isCurrent() else { throw FocusError.cancelled }
             guard frontmostPID() == pid, !IsSecureEventInputEnabled() else {
                 throw FocusError.changed
             }
             guard !held() else { throw FocusError.modifiersHeld }
-            try ClipboardSession.shared.publish(
+            let published = try ClipboardSession.shared.publish(
                 text, allowClipboardHistory: allowClipboardHistory,
                 capture: snapshot, receipt: receipt)
             // Clipboard publication can call out to another process.
-            guard frontmostPID() == pid, !IsSecureEventInputEnabled(), !held() else {
-                throw FocusError.superseded
+            guard isCurrent() else { throw FocusError.cancelled }
+            return published
+        }
+        // A different control or window can gain focus without changing
+        // the frontmost PID. Do the fresh Accessibility IPC off the UI
+        // thread, then fence both cancellation and clipboard ownership.
+        let unchanged = (try? requireSafeFocus()) != nil
+        let observation = try DispatchQueue.main.sync { () throws -> PasteObservation? in
+            guard isCurrent() else { throw FocusError.cancelled }
+            guard board.changeCount == published else { throw FocusError.superseded }
+            guard unchanged, frontmostPID() == pid, !IsSecureEventInputEnabled(), !held() else {
+                if !restoreClipboard { receipt?.submit() }
+                throw FocusError.destinationMoved
             }
             keyDown.post(tap: .cgAnnotatedSessionEventTap)
             keyUp.post(tap: .cgAnnotatedSessionEventTap)
             Diagnostics.shared.record(.pastePosted, attempt: attempt)
             let observation = before.map { _ in
-                PasteObservation { matched in
+                PasteObservation(duration: .milliseconds(2400)) { matched in
                     Diagnostics.shared.record(
                         matched ? .pasteObserved : .pasteUnconfirmed, attempt: attempt)
                 }
@@ -234,9 +248,15 @@ final class FocusTarget: @unchecked Sendable {
             Diagnostics.shared.record(.pasteUnconfirmed, attempt: attempt)
             return
         }
-        observation.observe { [self] ticket in
+        observation.observe(changed: { [self] in
+            guard let element, frontmostPID() == pid, !IsSecureEventInputEnabled() else {
+                return true
+            }
+            guard let current = AccessibilityReadback.snapshot(element) else { return false }
+            return current != before
+        }) { [self] ticket in
             guard let element, ticket.current, frontmostPID() == pid else { return .rejected }
-            do { try requireSafeFocus(timeout: 0.08) } catch FocusError.secure {
+            do { try requireSafeFocus(timeout: 0.55) } catch FocusError.secure {
                 return .rejected
             } catch { return .pending }
             guard ticket.current, frontmostPID() == pid else { return .rejected }

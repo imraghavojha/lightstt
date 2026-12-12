@@ -44,13 +44,15 @@ struct Shortcut {
     private var refs: [UInt32: EventHotKeyRef] = [:]
     private var global: Any?
     private var local: Any?
-    private var active: Set<UInt32> = []
+    var onContact: ((Bool) -> Void)?
+    private func contactChanged() { onContact?(toggleState.isPressed || !active.isEmpty) }
+    private var active: Set<UInt32> = [] { didSet { if oldValue.isEmpty != active.isEmpty { contactChanged() } } }
     private var toggleContact = ShortcutContact()
     private var pushContact = ShortcutContact()
     private var mouseContact = ShortcutContact()
     private var workspaceObservers: [NSObjectProtocol] = []
     private var unlockObserver: NSObjectProtocol?
-    private var toggleState = ToggleShortcutState()
+    private var toggleState = ToggleShortcutState() { didSet { if oldValue.isPressed != toggleState.isPressed { contactChanged() } } }
     private var cancelState = CancelRegistrationState()
     private var recording: Bool { cancelState.recording }
     private(set) var registrationFailed = false

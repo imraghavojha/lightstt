@@ -4,7 +4,11 @@ import Combine
 @MainActor
 final class NativeCaptureDriverFactory: CaptureDriverFactory {
     func makeDriver() -> any CaptureDriver {
-        NativeCaptureDriver()
+        NativeCaptureDriver(preferDirect: true)
+    }
+
+    func makeRetryDriver() -> any CaptureDriver {
+        NativeCaptureDriver(preferDirect: false)
     }
 
     func onInputReady(_ uid: String, _ ready: @escaping @MainActor () -> Void) -> (
@@ -34,6 +38,9 @@ final class NativeCaptureDriverFactory: CaptureDriverFactory {
 @MainActor
 private final class NativeCaptureDriver: RoutedCaptureDriver {
     private var capture: AudioCapture?
+    private let preferDirect: Bool
+
+    init(preferDirect: Bool) { self.preferDirect = preferDirect }
 
     func start(deviceUID: String, onLevel: @escaping @Sendable (Float) -> Void) throws {
         let capture = AudioCapture(onLevel: onLevel)
@@ -45,12 +52,15 @@ private final class NativeCaptureDriver: RoutedCaptureDriver {
         deviceUID: String, onLevel: @escaping @Sendable (Float) -> Void,
         disconnected: @escaping @Sendable () -> Void
     ) async throws -> InputRoute {
-        let capture = AudioCapture(inventory: InputCatalogue.shared.inventory, onLevel: onLevel)
+        let capture = AudioCapture(
+            inventory: InputCatalogue.shared.inventory, preferDirect: preferDirect, onLevel: onLevel
+        )
         self.capture = capture
         return try await capture.open(deviceUID: deviceUID, disconnected: disconnected)
     }
 
     var interrupted: Bool { capture?.interrupted == true }
+    var timingGap: InputClock.Interval { capture?.timingGap ?? .none }
 
     func finish(_ completion: @escaping @MainActor @Sendable (PCM16k) -> Void) {
         guard let capture else {
