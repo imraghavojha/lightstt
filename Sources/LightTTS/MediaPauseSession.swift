@@ -191,7 +191,10 @@ final class PlayerMediaController: MediaControlling {
                 onUnconfirmedResume?()
                 continue
             }
-            guard confirmed == "paused" else { continue }
+            // A state reply can still say "paused" after a track change.
+            // Require two complete observations of state and item. Consent
+            // to resume cannot survive a failed or inconsistent sample.
+            guard confirmed == "paused", players.ownershipValid(player) else { continue }
             // The command may complete after another recording starts. Once sent,
             // ownership is discharged even if the generation changes during the reply.
             var sent = false

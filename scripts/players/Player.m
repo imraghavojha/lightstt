@@ -97,6 +97,9 @@
                forKeyword:keyErrorNumber];
             return;
         }
+        // Advance silently while the application rechecks the paused state
+        // after looking up the previously owned item.
+        if (scenario == 'x' && trackReads == 3 && !playing && !stopped) track++;
         OSType state = stopped ? 'kPSS' : playing ? 'kPSP' : 'kPSp';
         [reply setParamDescriptor:[NSAppleEventDescriptor descriptorWithEnumCode:state]
                forKeyword:keyDirectObject];
