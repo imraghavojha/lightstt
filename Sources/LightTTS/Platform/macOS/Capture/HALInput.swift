@@ -15,6 +15,15 @@ final class HALInput: @unchecked Sendable {
     private let hardware = NSLock()
     private var running = false
     private var retired = false
+    private let readback = DispatchGroup()
+    private var finalDevice: AudioDeviceID?
+
+    // Called on the converter queue after seal. A delayed readback fails
+    // the take closed rather than letting the shutdown stall another open.
+    var sealedDevice: AudioDeviceID? {
+        guard readback.wait(timeout: .now() + .milliseconds(500)) == .success else { return nil }
+        return finalDevice
+    }
 
     init(device: AudioDeviceID, queue: DispatchQueue, delivered: @escaping @Sendable (Bool) -> Void)
         throws
@@ -85,9 +94,15 @@ final class HALInput: @unchecked Sendable {
         }
         // Even if draining takes seconds, stop using the device promptly.
         // Retain the unit and its render callback until Stop has returned.
+        readback.enter()
         DispatchQueue.global(qos: .userInitiated).async { [self] in
             hardware.withLock {
                 retired = true
+                // An AUHAL property query racing AudioOutputUnitStop may have to
+                // wait for the entire device teardown. Take the final reading
+                // on the teardown lane, before stopping, and publish it once.
+                finalDevice = device
+                readback.leave()
                 if running {
                     let result = AudioOutputUnitStop(unit)
                     if result == noErr, Self.readUInt(unit, kAudioOutputUnitProperty_IsRunning) == 0
