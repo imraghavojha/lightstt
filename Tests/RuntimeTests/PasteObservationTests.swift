@@ -83,3 +83,92 @@ extension PasteObservationTests {
         XCTAssertLessThan(DispatchTime.now().uptimeNanoseconds - began, 1_000_000_000)
     }
 }
+
+extension PasteObservationTests {
+    @MainActor
+    func testSlowReceiptCanProtectClipboardButCannotAuthorizeLateReturn() async {
+        let observation = PasteObservation(duration: .seconds(3)) { _ in }
+        let ticket = SubmissionReceipt()
+        ticket.submit(observing: observation)
+        let blocked = DispatchSemaphore(value: 0)
+        observation.observe { _ in
+            _ = blocked.wait(timeout: .now() + 4)
+            return .observed
+        }
+        let evidence = Task { await ticket.observedPaste() }
+        let restore = Task { await ticket.waitBeforeRestore() }
+        let started = DispatchTime.now().uptimeNanoseconds
+        let send = await ticket.confirmedReturnDeadline()
+        XCTAssertNil(send)
+        XCTAssertLessThan(DispatchTime.now().uptimeNanoseconds - started, 1_000_000_000)
+        XCTAssertTrue(observation.current)
+        blocked.signal()
+        await restore.value
+        let confirmed = await evidence.value
+        XCTAssertTrue(confirmed)
+        let repeated = await ticket.confirmedReturnDeadline()
+        XCTAssertNil(repeated)
+    }
+
+    @MainActor
+    func testRestorationAndConfirmationSettleOnTimeoutEvenWithoutAnAXResponse() async {
+        let recorder = Recorder()
+        let ticket = SubmissionReceipt()
+        ticket.submit(
+            observing: PasteObservation(duration: .milliseconds(110)) { recorder.record($0) })
+        let restore = Task { await ticket.waitBeforeRestore() }
+        let send = Task { await ticket.confirmedReturnDeadline() }
+        let evidence = await ticket.observedPaste()
+        await restore.value
+        let deadline = await send.value
+        XCTAssertNil(deadline)
+        XCTAssertFalse(evidence)
+        XCTAssertEqual(recorder.results, [false])
+    }
+
+    @MainActor
+    func testTimelyReturnRequiresConfirmedEvidence() async {
+        for accepted in [false, true] {
+            let observation = PasteObservation(duration: .seconds(2)) { _ in }
+            let ticket = SubmissionReceipt()
+            ticket.submit(observing: observation)
+            observation.observe { _ in accepted ? .observed : .rejected }
+            let allowed = await ticket.confirmedReturnDeadline()
+            XCTAssertEqual(allowed != nil, accepted)
+        }
+    }
+}
+
+extension PasteObservationTests {
+    @MainActor
+    func testDeferredEditorCanConfirmOnceAfterTheReturnWindow() async {
+        let recorder = Recorder()
+        let observation = PasteObservation(duration: .seconds(3)) { recorder.record($0) }
+        let receipt = SubmissionReceipt()
+        receipt.submit(observing: observation)
+        observation.observe { _ in recorder.next() < 3 ? .unchanged : .observed }
+        let next = Task { await receipt.waitBeforeNextWrite() }
+        let restore = Task { await receipt.waitBeforeRestore() }
+        let send = await receipt.confirmedReturnDeadline()
+        XCTAssertNil(send)
+        XCTAssertTrue(receipt.awaitingPaste)
+        let accepted = await receipt.observedPaste()
+        await next.value
+        await restore.value
+        XCTAssertTrue(accepted)
+        XCTAssertFalse(receipt.awaitingPaste)
+        XCTAssertEqual(recorder.results, [true])
+        XCTAssertEqual(recorder.calls, 3)
+    }
+
+    @MainActor
+    func testMismatchAfterUnchangedSelectionIsTerminal() async {
+        let recorder = Recorder()
+        let observation = PasteObservation(duration: .seconds(3)) { recorder.record($0) }
+        observation.observe { _ in recorder.next() == 1 ? .unchanged : .rejected }
+        let accepted = await observation.confirmation()
+        XCTAssertFalse(accepted)
+        XCTAssertEqual(recorder.results, [false])
+        XCTAssertEqual(recorder.calls, 2)
+    }
+}

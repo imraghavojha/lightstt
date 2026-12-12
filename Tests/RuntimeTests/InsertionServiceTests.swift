@@ -26,6 +26,8 @@ private final class FakeTarget: TextTarget, @unchecked Sendable {
 
 @MainActor
 private final class FakeClipboard: TranscriptClipboard {
+    var preparing: (() -> Void)?
+    func prepareForDelivery() async { preparing?() }
     var writes: [(String, Bool)] = []
     #if canImport(AppKit)
         var recordedTypes: [[NSPasteboard.PasteboardType]] = []
@@ -411,5 +413,26 @@ extension InsertionServiceTests {
         ticket.receipt.submit()
         XCTAssertEqual(commits, 1)
         XCTAssertEqual(clipboard.writes.count, 1)
+    }
+}
+
+extension InsertionServiceTests {
+    func testCancellationWhilePreparingAnOverlappingWriteRevokesCopyAndPaste() async {
+        for automatic in [true, false] {
+            let clipboard = FakeClipboard()
+            let target = FakeTarget()
+            let service = makeService(
+                result: FocusResult(target: target, disposition: .editable), clipboard: clipboard)
+            var current = true
+            clipboard.preparing = { current = false }
+            let ticket = service.captureAtStop()
+            let outcome = await service.deliver("test", to: ticket, autoPaste: automatic) {
+                current
+            }
+            XCTAssertFalse(current)
+            XCTAssertEqual(outcome.delivery, .skipped)
+            XCTAssertTrue(clipboard.writes.isEmpty && target.calls.isEmpty)
+            XCTAssertFalse(ticket.receipt.submitted)
+        }
     }
 }

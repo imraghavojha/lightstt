@@ -1,16 +1,20 @@
 import Foundation
 
-/// Owns only the receipt for an already posted paste. After a transient
-/// Accessibility delay one more *read* is allowed. A stalled target cannot
-/// strand the receipt or overwrite the terminal result when it replies late.
+/// One posted paste, bounded Accessibility reads and one terminal receipt.
+/// A slow editor may need time to consume the clipboard. That extra time never
+/// authorizes sending Return to an editor the user might now be typing in.
 public final class PasteObservation: @unchecked Sendable {
-    public enum Result: Sendable { case observed, pending, rejected }
+    public enum Result: Sendable { case observed, pending, unchanged, rejected }
+    private enum Purpose { case evidence, restoration, nextWrite, send }
+    private typealias Waiter = CheckedContinuation<Bool, Never>
     private let lock = NSLock()
     private let timeout: DispatchSourceTimer
     private let deadline: DispatchTime
+    private let deferredCheck: DispatchTime
+    private let sendDeadline: DispatchTime
     private let record: @Sendable (Bool) -> Void
     private var confirmed: Bool?
-    private var waiter: CheckedContinuation<Bool, Never>?
+    private var waiters: [Purpose: Waiter] = [:]
     private let queue = DispatchQueue.global(qos: .userInitiated)
 
     public init(
@@ -18,7 +22,10 @@ public final class PasteObservation: @unchecked Sendable {
         record: @escaping @Sendable (Bool) -> Void
     ) {
         self.record = record
-        deadline = .now() + duration
+        let posted = DispatchTime.now()
+        deadline = posted + duration
+        deferredCheck = posted + .milliseconds(1500)
+        sendDeadline = min(deadline, posted + .milliseconds(550))
         timeout = DispatchSource.makeTimerSource(queue: queue)
         timeout.schedule(deadline: deadline)
         timeout.setEventHandler { [weak self] in self?.finish(false) }
@@ -30,33 +37,50 @@ public final class PasteObservation: @unchecked Sendable {
     }
 
     private func finish(_ observed: Bool) {
-        let result = observed && DispatchTime.now() < deadline
-        var continuation: CheckedContinuation<Bool, Never>?
-        let first = lock.withLock {
-            guard confirmed == nil else { return false }
-            confirmed = result
-            continuation = waiter
-            waiter = nil
-            return true
+        var pending: [Purpose: Waiter] = [:]
+        let result: Bool? = lock.withLock {
+            guard confirmed == nil else { return nil }
+            let matched = observed && DispatchTime.now() < deadline
+            confirmed = matched
+            swap(&pending, &waiters)
+            return matched
         }
-        guard first else { return }
+        guard let result else { return }
         timeout.cancel()
         record(result)
-        continuation?.resume(returning: result)
+        for waiter in pending.values { waiter.resume(returning: result) }
     }
 
-    /// Only Shift-to-send waits. The normal paste path remains nonblocking.
-    /// The existing deadline settles this wait even if AX never replies.
-    public func confirmation() async -> Bool {
+    private func wait(_ purpose: Purpose) async -> Bool {
         await withCheckedContinuation { result in
             let settled: Bool? = lock.withLock {
                 if let confirmed { return confirmed }
-                guard waiter == nil else { return false }
-                waiter = result
+                guard waiters[purpose] == nil else { return false }
+                waiters[purpose] = result
                 return nil
             }
-            if let settled { result.resume(returning: settled) }
+            if let settled {
+                result.resume(returning: settled)
+            } else if purpose == .send && sendDeadline < deadline {
+                queue.asyncAfter(deadline: sendDeadline) { [self] in
+                    let send = lock.withLock { waiters.removeValue(forKey: .send) }
+                    send?.resume(returning: false)
+                }
+            }
         }
+    }
+
+    public func confirmation() async -> Bool { await wait(.evidence) }
+
+    func waitBeforeNextWrite() async { _ = await wait(.nextWrite) }
+
+    func waitBeforeRestore() async { _ = await wait(.restoration) }
+
+    func confirmedReturnDeadline() async -> DispatchTime? {
+        guard DispatchTime.now() < sendDeadline, await wait(.send),
+            DispatchTime.now() < sendDeadline
+        else { return nil }
+        return sendDeadline
     }
 
     public func observe(
@@ -67,10 +91,21 @@ public final class PasteObservation: @unchecked Sendable {
             switch attempt(self) {
             case .observed: finish(true)
             case .rejected: finish(false)
-            case .pending:
+            case .pending, .unchanged:
                 queue.asyncAfter(deadline: .now() + .milliseconds(135)) { [self] in
                     guard current else { return finish(false) }
-                    finish(attempt(self) == .observed)
+                    let result = attempt(self)
+                    // A responsive editor can queue a paste without changing
+                    // selection or length. Protect that clipboard until one
+                    // late read. A mismatch or a secure field is always final.
+                    guard result == .unchanged, deferredCheck < deadline, .now() < deferredCheck
+                    else {
+                        return finish(result == .observed)
+                    }
+                    queue.asyncAfter(deadline: deferredCheck) { [self] in
+                        guard current else { return finish(false) }
+                        finish(attempt(self) == .observed)
+                    }
                 }
             }
         }
