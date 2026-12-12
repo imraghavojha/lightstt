@@ -8,9 +8,9 @@ enum AutomationPlayers {
         switch AEDeterminePermissionToAutomateTarget(
             target.aeDesc, typeWildCard, typeWildCard, false)
         {
-        case noErr: return .allowed
-        case errAEEventWouldRequireUserConsent: return .notRequested
-        case errAEEventNotPermitted: return .denied
+        case OSStatus(noErr): return .allowed
+        case OSStatus(errAEEventWouldRequireUserConsent): return .notRequested
+        case OSStatus(errAEEventNotPermitted): return .denied
         default: return .unavailable
         }
     }
