@@ -32,7 +32,8 @@ extension AppController {
         '        try unit.start()\n        FrameCount.shared.opened(routeNumber, unit: unit)')
     edit('AudioCapture.swift','        let result = samples','        FrameCount.shared.record(routeNumber, samples.count)\n        let result = samples')
     edit('Platform/macOS/Capture/RouteMonitor.swift', 'if let observation = LTHALObservation(',
-         'if !FrameCount.shared.reject, let observation = LTHALObservation(')
+         'if !FrameCount.shared.reject, let observation = LTHALObservation(',
+         '\nextension RouteMonitor { var confirmedCount: Int { installed.count } }\n')
     edit('InputDevices.swift','guard let device = active, device == expected.device else',
          'guard !FrameCount.shared.changed, let device = active, device == expected.device else')
     sys.exit()
@@ -42,11 +43,14 @@ virtual=prop('hw.model').startswith(b'VirtualMac') or prop('kern.hv_vmm_present'
 env=dict(os.environ,VIRTUAL_RUNNER='yes' if virtual else 'no', LIGHTTTS_TEST_MODEL='uninstalled')
 r=subprocess.run([sys.argv[2],'--ui-fixture','-soundEffects','Off','-recordingSound','None',
     '-increaseMicVolume','NO','-recordingWindow','Mini'],capture_output=True,env=env,timeout=240)
+retired = []
 watch = []
 unplug = total = None
 for line in r.stdout.splitlines():
     if re.fullmatch(rb'LAB route\.[a-z]+ \[[0-9, ]+\]',line):
         print(line.decode())
+        if b'.retired' in line:
+            retired.append(json.loads(line.split(b' ',2)[2]))
         if b'.watch' in line:
             watch.append(json.loads(line.split(b' ',2)[2])[0])
         if b'.unplug' in line:
@@ -55,3 +59,4 @@ for line in r.stdout.splitlines():
             total=json.loads(line.split(b' ',2)[2])
 assert r.returncode==0 and total==[144,0] and unplug==[6], ('route exercise',r.returncode)
 assert watch == list(range(7)), ("missing readback failures",watch)
+assert retired == [[200, 0]], "retained subscriptions"
