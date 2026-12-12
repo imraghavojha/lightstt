@@ -61,7 +61,7 @@ final class HALInput {
     }
 
     func drain(_ consume: (AVAudioPCMBuffer) -> Void) {
-        render.packets.drain { $0.consume(consume) }
+        render.drain(consume)
     }
     func seal() -> Bool { render.packets.seal() }
 
@@ -129,12 +129,19 @@ final class HALInput {
 
     private static func negotiate(_ unit: AudioUnit) throws -> AVAudioFormat {
         let hardware = try hardwareStream(unit)
-        guard hardware.mSampleRate.isFinite, hardware.mSampleRate > 0,
-            hardware.mChannelsPerFrame > 0,
-            let format = AVAudioFormat(
-                standardFormatWithSampleRate: hardware.mSampleRate,
-                channels: hardware.mChannelsPerFrame)
-        else { throw unavailable }
+        let channels = hardware.mChannelsPerFrame
+        let rate = hardware.mSampleRate
+        guard rate.isFinite, rate > 0, channels > 0, channels <= 64 else { throw unavailable }
+        let format: AVAudioFormat
+        if let standard = AVAudioFormat(standardFormatWithSampleRate: rate, channels: channels) {
+            format = standard
+        } else if let layout = AVAudioChannelLayout(
+            layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | channels)
+        {
+            format = AVAudioFormat(standardFormatWithSampleRate: rate, channelLayout: layout)
+        } else {
+            throw unavailable
+        }
         var source = format.streamDescription.pointee
         try require(
             AudioUnitSetProperty(
@@ -153,6 +160,9 @@ final class InputBlock {
     private let capacity: UInt32
     private let channels: Int
     private(set) var length: UInt32 = 0
+    private var lengths = [UInt32](repeating: 0, count: 128)
+    private var count = 0
+    var full: Bool { count == lengths.count }
 
     init?(format: AVAudioFormat, capacity: UInt32) {
         guard let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity),
@@ -171,7 +181,7 @@ final class InputBlock {
     func append(_ frames: UInt32, render: (UnsafeMutablePointer<AudioBufferList>) -> OSStatus)
         -> Bool
     {
-        guard frames > 0, frames <= capacity - length else { return false }
+        guard frames > 0, !full, frames <= capacity - length else { return false }
         let size = frames * 4
         for channel in list.indices {
             list[channel] = AudioBuffer(
@@ -187,13 +197,33 @@ final class InputBlock {
                 buffer.mNumberChannels == 1, buffer.mDataByteSize == size
             else { return false }
         }
+        lengths[count] = frames
+        count += 1
         length += frames
         return true
     }
 
-    func consume(_ use: (AVAudioPCMBuffer) -> Void) {
-        pcm.frameLength = length
-        use(pcm)
+    // A converter can produce different samples when fed different chunk
+    // boundaries. Restore the hardware boundaries in the consumer, including
+    // the last short callback, using one reusable aligned scratch buffer.
+    func consume(into scratch: AVAudioPCMBuffer, _ use: (AVAudioPCMBuffer) -> Void) {
+        if count == 1 {
+            pcm.frameLength = length
+            use(pcm)
+        } else {
+            var offset = 0
+            for index in 0..<count {
+                let frames = lengths[index]
+                scratch.frameLength = frames
+                for channel in 0..<channels {
+                    scratch.floatChannelData![channel].update(
+                        from: planes[channel].advanced(by: offset), count: Int(frames))
+                }
+                use(scratch)
+                offset += Int(frames)
+            }
+        }
+        count = 0
         length = 0
     }
 }
@@ -203,6 +233,7 @@ final class InputBlock {
 private final class InputRender {
     private let unit: AudioUnit
     let packets: CapturePackets<InputBlock>
+    private let scratch: AVAudioPCMBuffer
     private let signal: DispatchSourceUserDataOr
     private let stride: UInt32
     private var first = true
@@ -222,6 +253,9 @@ private final class InputRender {
         guard slice <= 262_144, stride > 0 else {
             throw SpeechError.audio("Unsupported callback length.")
         }
+        guard let workspace = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: slice)
+        else { throw SpeechError.audio("Could not allocate a recording buffer.") }
+        scratch = workspace
         let capacity = slice + stride
         let bytes = UInt64(capacity) * UInt64(format.channelCount) * 4
         guard bytes <= 1_048_576 else { throw SpeechError.audio("Unsupported microphone format.") }
@@ -244,6 +278,10 @@ private final class InputRender {
 
     deinit { signal.cancel() }
 
+    func drain(_ consume: (AVAudioPCMBuffer) -> Void) {
+        packets.drain { $0.consume(into: scratch, consume) }
+    }
+
     func pull(
         _ flags: UnsafeMutablePointer<AudioUnitRenderActionFlags>,
         _ time: UnsafePointer<AudioTimeStamp>, _ bus: UInt32,
@@ -259,7 +297,7 @@ private final class InputRender {
                         AudioUnitRender(unit, flags, time, bus, frames, buffers)
                     })
             else { return .failed }
-            publish = first || block.length >= stride
+            publish = first || block.full || block.length >= stride
             first = false
             return publish ? .publish : .buffered
         }
