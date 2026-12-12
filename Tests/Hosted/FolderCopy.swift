@@ -49,7 +49,7 @@ enum FolderCopyTests {
                 at: recordings.appendingPathComponent("sub"), withIntermediateDirectories: false)
             try old.write(to: recordings.appendingPathComponent("sub/last.wav"))
             try marker.write(to: external)
-            let progress = Interference(totalUnitCount: 0)
+            let progress = Interference(parent: nil, userInfo: nil)
             var fired = false
             switch mode {
             case 1:
