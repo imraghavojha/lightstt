@@ -21,6 +21,7 @@ check() {
     "$@"
 }
 check python3 scripts/architecture.py --mutate
+check scripts/inspect-swift.sh
 check python3 scripts/fixture-tests.py
 check scripts/portable.sh --mutate
 check scripts/runtime-tests.sh

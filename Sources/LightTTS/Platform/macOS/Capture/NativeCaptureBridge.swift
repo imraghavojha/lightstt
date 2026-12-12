@@ -60,6 +60,7 @@ private final class NativeCaptureDriver: RoutedCaptureDriver {
     }
 
     var interrupted: Bool { capture?.interrupted == true }
+    var timingGap: InputClock.Interval { capture?.timingGap ?? .none }
 
     func finish(_ completion: @escaping @MainActor @Sendable (PCM16k) -> Void) {
         guard let capture else {

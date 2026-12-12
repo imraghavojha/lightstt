@@ -9,6 +9,7 @@ import LightTTSRuntime
 enum HostedInteraction {
     static var ended = 0
     static var writes = 0
+    static var launches = 0
     static var afterWrite: (() -> Void)?
     static let primary = "parakeet-v3"
     static let alternate = "whisper-tiny.en"
@@ -141,6 +142,54 @@ enum HostedInteraction {
             observe(6)
             require(samples.withUnsafeBytes { bytes.elementsEqual($0) })
             return entry
+        }
+
+        if env["LAB_REPROCESS"] == "1" {
+            pick(primary)
+            await wait(100) { app.exerciseLoaded == primary }
+            await start()
+            click("Stop Recording")
+            let entry = await delivered(primary, 1)
+            await app.recordings.flush()
+            let revision = NSPasteboard.general.changeCount
+            var model = primary
+            step("begin")
+            await delay(160)
+            for index in 0..<20 {
+                let switched = index % 2 == 0
+                step("case-" + String(index))
+                if switched {
+                    model = model == primary ? alternate : primary
+                    pick(model)
+                    require(app.exerciseWarming == model)
+                } else {
+                    // Resend the same selection during an active borrow, like
+                    // a popup dismissal or a notification of AC restoration.
+                    afterWrite = { app.exerciseRefresh() }
+                }
+                let began = DispatchTime.now().uptimeNanoseconds
+                app.processHistoryAgain(entry)
+                await wait(120) { app.reprocessingHistoryID == nil && afterWrite == nil }
+                require(app.historyProcessingError == nil)
+                let elapsed = DispatchTime.now().uptimeNanoseconds - began
+                await app.recordings.flush()
+                require(app.history.count == 1 && app.history[0].id == entry.id)
+                require(app.history[0].text == expected[model])
+                require(app.history[0].modelName == app.models.first { $0.id == model }?.name)
+                require(NSPasteboard.general.changeCount == revision)
+                require(writes == index + 2 && !app.recordings.needsRetry)
+                await wait(120) { app.exerciseLoaded == model }
+                let ready = DispatchTime.now().uptimeNanoseconds - began
+                print("RETRY", index, model == primary ? 0 : 1, elapsed / 1000, ready / 1000)
+                fflush(stdout)
+                await delay(340)
+                require(launches == 2 + index / 2)
+                step("settled-" + String(index))
+                await delay(140)
+            }
+            step("quit")
+            click("Quit LightTTS")
+            return
         }
 
         if env["LAB_ROTATIONS"] == "1" {

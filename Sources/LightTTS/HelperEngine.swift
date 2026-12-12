@@ -95,13 +95,13 @@ final class HelperEngine: TranscriptionEngine, @unchecked Sendable {
                         // this request's reply has been consumed or the helper has exited.
                         if let samples {
                             LaunchTrace.mark("pcm-write-start")
-                            try samples.withSamples { frames in
-                                try PCMExchange.write(frames, to: pcm.fileDescriptor) {
-                                    guard !self.process.stopRequested else { throw CancellationError() }
-                                    guard ProcessInfo.processInfo.systemUptime < deadline else {
-                                        throw SpeechError.model("Audio transfer timed out. Try recording again.")
-                                    }
+                            try PCMExchange.write(frames: samples.count, to: pcm.fileDescriptor, check: {
+                                guard !self.process.stopRequested else { throw CancellationError() }
+                                guard ProcessInfo.processInfo.systemUptime < deadline else {
+                                    throw SpeechError.model("Audio transfer timed out. Try recording again.")
                                 }
+                            }) { write in
+                                try samples.readChunks(write)
                             }
                             LaunchTrace.mark("pcm-write-end")
                         }

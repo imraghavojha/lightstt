@@ -3,6 +3,7 @@ from pathlib import Path
 
 assert os.environ["RUNNER_ENVIRONMENT"] == "github-hosted"
 
+experiment = os.getenv("TWEEN_STUDY") == "transaction"
 if len(sys.argv) == 2:
     root = Path(sys.argv[1]) / "Sources/LightTTS"
 
@@ -31,20 +32,42 @@ if len(sys.argv) == 2:
         let changed = motion.update(value, scale: stroke.contentsScale, island: isIsland)
         if changed { Trial.rendered += 1 }""",
     )
-    edit(
-        hud,
-        "private let stroke = CAShapeLayer()",
-        """
-    private let stroke = CAShapeLayer()
-    private let cachedTween = CABasicAnimation(keyPath: "path")
-    """,
-    )
-    edit(
-        hud,
-        'let step = CABasicAnimation(keyPath: "path")\n            step.fromValue = stroke.presentation()?.path ?? stroke.path',
-        """let step = Trial.reuse ? cachedTween : CABasicAnimation(keyPath: "path")
-            if Trial.current { step.fromValue = stroke.presentation()?.path ?? stroke.path }""",
-    )
+    if experiment:
+        tag = "        CATransaction.begin()\n        CATransaction.setAnimationDuration(interval)"
+        edit(
+            hud,
+            tag,
+            """        if !Trial.nested && !isIsland {
+            drawMeter(duration: interval)
+            return
+        }
+"""
+            + tag,
+        )
+        edit(
+            hud,
+            "step.fromValue = stroke.presentation()?.path ?? stroke.path",
+            """if Trial.settled && stroke.animation(forKey: "path") == nil {
+                step.fromValue = stroke.path
+            } else {
+                step.fromValue = stroke.presentation()?.path ?? stroke.path
+            }""",
+        )
+    else:
+        edit(
+            hud,
+            "private let stroke = CAShapeLayer()",
+            """
+        private let stroke = CAShapeLayer()
+        private let cachedTween = CABasicAnimation(keyPath: "path")
+        """,
+        )
+        edit(
+            hud,
+            'let step = CABasicAnimation(keyPath: "path")\n            step.fromValue = stroke.presentation()?.path ?? stroke.path',
+            """let step = Trial.reuse ? cachedTween : CABasicAnimation(keyPath: "path")
+                if Trial.current { step.fromValue = stroke.presentation()?.path ?? stroke.path }""",
+        )
     p = root / hud
     p.write_text(p.read_text() + "\n" + Path("scripts/meter/Probe.swift").read_text())
     edit(
@@ -79,11 +102,13 @@ with wave.open("meter.wav", "wb") as out:
     out.writeframes(stream.tobytes())
 
 variants = ["explicit-mini", "implicit-mini", "cache-mini", "shared-mini"]
+if experiment:
+    variants = ["explicit-mini", "direct-mini", "settled-mini", "together-mini"]
 order = [variants[k % 4 :] + variants[: k % 4] for k in range(4)]
 bad = []
 for index, block in enumerate(order + [order[2][::-1], order[0][::-1]]):
     for test in block:
-        name = test if index % 2 == 0 else test.replace("-mini", "-island")
+        name = test if experiment or index % 2 == 0 else test.replace("-mini", "-island")
         with subprocess.Popen(
             [
                 "./Run.app/Contents/MacOS/LightTTS",
@@ -140,6 +165,12 @@ for index, block in enumerate(order + [order[2][::-1], order[0][::-1]]):
                         prev = row
                         last = current
                     assert p.wait(timeout=10) == 0
+                    if experiment:
+                        assert len(proof) == 9
+                        a, b, c, d = proof[5:]
+                        if not (155 < a < 870 and abs(a - b) < 180 and b < c < 999 and d == 1000):
+                            bad.append([index, variants.index(test), 2])
+                        proof = proof[:5]
                     assert len(proof) == 5
                     low, mid, second, high, finish = proof
                     if not (

@@ -25,7 +25,19 @@ extension RecordingHUDView {
         _ = view.motion.update(0, scale: 2, island: false)
         view.drawMeter(duration: 0.24)
         let e = await path(365)
-        print("LAB animation", [a, b, c, d, e])
+        var proof = [a, b, c, d, e]
+        if ProcessInfo.processInfo.environment["TWEEN_STUDY"] == "transaction" {
+            for _ in 0..<3 { _ = view.motion.update(0, scale: 2, island: false) }
+            view.drawMeter(duration: 0.48)
+            let from = await path(175)
+            _ = view.motion.update(1, scale: 2, island: false)
+            view.drawMeter(duration: 0.48)
+            let early = await path(42)
+            let mid = await path(230)
+            let end = await path(430)
+            proof += [from, early, mid, end]
+        }
+        print("LAB animation", proof)
         screen.orderOut(nil)
     }
 }

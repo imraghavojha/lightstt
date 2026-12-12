@@ -13,7 +13,11 @@ private final class PlaybackFixture: NowPlayingClient {
     var commands = [Bool]()
     var onProbe: (() -> Void)?
 
+    var afterProbe: (() -> Void)?
+    var onPlay: (() -> Bool)?
+
     func snapshot() -> PlayerSnapshot {
+        defer { afterProbe?() }
         onProbe?()
         guard available else { return .unavailable }
         return .readback(
@@ -28,6 +32,7 @@ private final class PlaybackFixture: NowPlayingClient {
 
     func send(play: Bool) -> Bool {
         commands.append(play)
+        if play, let onPlay { return onPlay() }
         if play ? actualPlay : actualPause {
             playing = play
             if synchronous { observer?.playbackChanged(play) }
@@ -66,6 +71,7 @@ private final class ManualTransport: PlayerControlling {
     var commands = [String]()
     var onItemLookup: (() -> Void)?
     var onVerification: (() -> Void)?
+    var lostReply: (() -> Void)?
     func runningPlayers() -> [String] { ["direct"] }
     func authorized(_ player: String) -> Bool { true }
     func state(_ player: String) -> String? { playback }
@@ -81,6 +87,10 @@ private final class ManualTransport: PlayerControlling {
     }
     func resume(_ player: String) -> Bool {
         commands.append("play")
+        if let lostReply {
+            lostReply()
+            return false
+        }
         playback = "playing"
         return true
     }
@@ -113,6 +123,8 @@ private func checkManualChanges() throws {
 
 func checkMediaScenarios() throws {
     try checkManualChanges()
+    try checkRestartAfterManualPause()
+    try checkLostReplyDuringRestart()
     for value: Any in ["", "0", NSNumber(value: 0), NSNull(), ["ignored"]] {
         let metadata: NSDictionary = [
             "kMRMediaRemoteNowPlayingInfoUniqueIdentifier": value, "title": "test",
@@ -250,6 +262,8 @@ func checkMediaScenarios() throws {
         precondition(!invalid.begin(factor: 0) && badMixer.writes == 0)
     }
     try checkRemoteHandoff()
+    try checkRemoteLostReply()
+    try checkRemoteStaleSnapshot()
     print("PASS simulated system players, callbacks, track replacement and volume ownership")
 }
 
@@ -291,5 +305,131 @@ private func checkRemoteHandoff() throws {
             "another player took the remote pause")
         precondition(resumed == (play ? 1 : 0) && player.playing == play)
         precondition(player.observer == nil)
+    }
+}
+
+/// Stop was queued before the next Start. We saw the old player playing
+/// again, and the user paused it before our second command. Notifications
+/// can be missing. Its old pause claim must not authorize a later Play.
+private func checkRestartAfterManualPause() throws {
+    for transition in ["playing", "stopped"] {
+        let gate = MediaGate()
+        let player = ManualTransport()
+        let session = MediaPauseSession(
+            controller: PlayerMediaController(players: player, gate: gate))
+        gate.setOperation(gate.start())
+        try session.begin()
+        precondition(player.commands == ["pause"] && player.playback == "paused")
+        let stop = gate.stop()
+        let next = gate.start()
+        gate.setOperation(stop)
+        session.end()
+        player.playback = transition
+        player.onItemLookup = { [unowned player] in player.playback = "paused" }
+        gate.setOperation(next)
+        try session.begin()
+        player.playback = "paused"
+        gate.setOperation(gate.stop())
+        session.end()
+        session.end()
+        precondition(
+            player.commands == ["pause"] && player.playback == "paused",
+            "reused a superseded pause after rapid restart")
+    }
+}
+
+private func checkLostReplyDuringRestart() throws {
+    let gate = MediaGate()
+    let player = ManualTransport()
+    let controller = PlayerMediaController(players: player, gate: gate)
+    let session = MediaPauseSession(controller: controller)
+    var failures = 0
+    controller.onUnconfirmedResume = { failures += 1 }
+    gate.setOperation(gate.start())
+    try session.begin()
+    var next = 0
+    player.lostReply = { next = gate.start() }
+    gate.setOperation(gate.stop())
+    session.end()
+    player.lostReply = nil
+    gate.setOperation(next)
+    try session.begin()
+    gate.setOperation(gate.stop())
+    session.end()
+    precondition(
+        player.commands == ["pause", "play"] && failures == 1,
+        "issued a second Play after a lost reply")
+}
+
+/// A command can be delivered even if the API returns false. A restart
+/// in that gap cannot turn an unknown outcome into fresh consent.
+func checkRemoteLostReply() throws {
+    let gate = MediaGate()
+    let player = PlaybackFixture()
+    var outcomes = [RemotePlayback.Outcome]()
+    let remote = RemotePlayback(client: player, gate: gate, update: {}) { outcomes.append($0) }
+    let session = MediaPauseSession(controller: remote)
+    gate.setOperation(gate.start())
+    try session.begin()
+    var next = 0
+    player.onPlay = {
+        // The command took effect and the user paused again, without
+        // a notification. The second recording is already waiting.
+        next = gate.start()
+        return false
+    }
+    gate.setOperation(gate.stop())
+    session.end()
+    precondition(next > 0)
+    player.onPlay = nil
+    gate.setOperation(next)
+    try session.begin()
+    gate.setOperation(gate.stop())
+    session.end()
+    session.end()
+    precondition(
+        player.commands == [false, true] && !player.playing,
+        "repeated a remote Play after a lost reply")
+    precondition(
+        outcomes == [.paused, .requestedResume, .unconfirmed, .idle] && player.observer == nil)
+}
+
+/// A state/item query is assembled from independent, asynchronous replies.
+/// Make the first result stale with no notification from the player.
+func checkRemoteStaleSnapshot() throws {
+    for atStart in [true, false] {
+        for scenario in 0...3 {
+            let gate = MediaGate()
+            let player = PlaybackFixture()
+            var outcomes = [RemotePlayback.Outcome]()
+            let remote = RemotePlayback(client: player, gate: gate, update: {}) {
+                outcomes.append($0)
+            }
+            let session = MediaPauseSession(controller: remote)
+            gate.setOperation(gate.start())
+            if !atStart { try session.begin() }
+            player.afterProbe = { [unowned player] in
+                player.afterProbe = nil
+                switch scenario {
+                case 0: player.item = 2
+                case 1: player.identity[2] = "new process"
+                case 2: player.playing.toggle()
+                default: player.available = false
+                }
+            }
+            if atStart {
+                var rejected = false
+                do { try session.begin() } catch is PlayerPauseError { rejected = true }
+                precondition(rejected && player.commands.isEmpty, "paused from a stale snapshot")
+            }
+            gate.setOperation(gate.stop())
+            session.end()
+            session.end()
+            precondition(
+                player.commands == (atStart ? [] : [false]), "played from a stale snapshot")
+            precondition(!outcomes.contains(.resumed) && !outcomes.contains(.requestedResume))
+            precondition(atStart || outcomes.last == .relinquished)
+            precondition(player.observer == nil)
+        }
     }
 }

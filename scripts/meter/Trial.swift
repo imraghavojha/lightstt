@@ -5,6 +5,8 @@ import QuartzCore
     static let pixels: CGFloat = 0.0625
     static let reuse = mode.hasPrefix("cache") || mode.hasPrefix("shared")
     static let current = mode.hasPrefix("explicit") || mode.hasPrefix("cache")
+    static let settled = mode.hasPrefix("settled") || mode.hasPrefix("together")
+    static let nested = !mode.hasPrefix("direct") && !mode.hasPrefix("together")
     static let island = mode.hasSuffix("-island")
     static let linear = CAMediaTimingFunction(name: .linear)
     static var received = 0

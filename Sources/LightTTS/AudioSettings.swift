@@ -9,8 +9,19 @@ final class AudioSettings: @unchecked Sendable {
     private var volumeSession: SystemVolume?
     private var boosted: SystemVolume?
     private let pauseSession: MediaPauseSession
-    init(media: (any MediaControlling)? = nil) {
-        pauseSession = MediaPauseSession(controller: (ProcessInfo.processInfo.environment["LIGHTTTS_TEST_AUDIO"] ?? "").isEmpty ? (media ?? SystemMediaController(gate: gate)) : NoopMediaController())
+    private let systemAudio: Bool
+
+    init(media: ((MediaGate) -> any MediaControlling)? = nil) {
+        // A supplied transport shares the production ordering and cancellation gate.
+        // It must never fall through to the system mixer on failure.
+        systemAudio = media == nil && (ProcessInfo.processInfo.environment["LIGHTTTS_TEST_AUDIO"] ?? "").isEmpty
+        if let media {
+            pauseSession = MediaPauseSession(controller: media(gate))
+        } else if systemAudio {
+            pauseSession = MediaPauseSession(controller: SystemMediaController(gate: gate))
+        } else {
+            pauseSession = MediaPauseSession(controller: NoopMediaController())
+        }
     }
 
 
@@ -73,8 +84,7 @@ final class AudioSettings: @unchecked Sendable {
     }
     private func beginSession(options: DuckingOptions?) -> String? {
         let defaults = UserDefaults.standard
-        let testAudio = !(ProcessInfo.processInfo.environment["LIGHTTTS_TEST_AUDIO"] ?? "").isEmpty
-        if !testAudio, options?.increaseMicrophoneVolume ?? defaults.bool(forKey: "increaseMicVolume"),
+        if systemAudio, options?.increaseMicrophoneVolume ?? defaults.bool(forKey: "increaseMicVolume"),
             let input = options?.inputDevice ?? Self.device(for: defaults.string(forKey: InputSelection.key) ?? "", scope: kAudioDevicePropertyScopeInput),
             let session = SystemVolume(object: input, scope: kAudioDevicePropertyScopeInput, queue: sessionQueue),
             gate.operationIsActive()
@@ -95,11 +105,11 @@ final class AudioSettings: @unchecked Sendable {
             do { try pauseSession.begin() }
             catch {
                 Diagnostics.shared.record(.pauseUnconfirmed)
-                let muted = !testAudio && applyOutputVolume(factor: 0)
+                let muted = systemAudio && applyOutputVolume(factor: 0)
                 return muted ? "Pause unconfirmed. Output muted for this recording." : "Could not verify pause or mute. Check Automation permission."
             }
         }
-        if ["Mute", "Lower"].contains(mode), !testAudio, !applyOutputVolume(factor: mode == "Mute" ? 0 : 0.3) {
+        if ["Mute", "Lower"].contains(mode), systemAudio, !applyOutputVolume(factor: mode == "Mute" ? 0 : 0.3) {
             return "Could not verify output volume."
         }
         return nil

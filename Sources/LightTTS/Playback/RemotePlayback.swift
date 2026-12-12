@@ -37,6 +37,8 @@ final class MediaIntentTracker: @unchecked Sendable {
 
     func playerChanged() { cancel() }
 
+    /// True commits one attempt, even when the driver cannot confirm it.
+    /// False defers the claim only if no command was issued.
     func finish(_ action: () -> Bool) -> Bool {
         let token: UInt64? = lock.withLock {
             guard state == .paused else { return nil }
@@ -46,11 +48,11 @@ final class MediaIntentTracker: @unchecked Sendable {
         guard let token else { return false }
         // The driver can call back synchronously during send. Never hold the lock
         // while waiting for it or allow a second resume in that callback.
-        let sent = action()
+        let attempted = action()
         lock.withLock {
-            if generation == token && state == .committing { state = sent ? .idle : .paused }
+            if generation == token && state == .committing { state = attempted ? .idle : .paused }
         }
-        return sent
+        return attempted
     }
 
     func cancel() { lock.withLock { state = .idle } }
@@ -170,18 +172,30 @@ final class RemotePlayback: MediaControlling {
     func resume(_ players: [String]) -> [String] {
         guard owner == players else { return [] }
         guard gate.operationIsStopped() else { return players }
-        guard intent.isValid(), client.snapshot() == .player(identity: players, playing: false)
+        // The process, item and play state arrive in separate asynchronous
+        // replies. Require consecutive complete snapshots before issuing Play.
+        let expected = PlayerSnapshot.player(identity: players, playing: false)
+        guard intent.isValid(), client.snapshot() == expected,
+            intent.isValid(), client.snapshot() == expected
         else {
             report(.relinquished)
             relinquish()
             return []
         }
-        let sent = intent.finish {
+        var sent = false
+        let attempted = intent.finish {
             guard gate.operationIsStopped() else { return false }
             report(.requestedResume)
-            return client.send(play: true)
+            sent = client.send(play: true)
+            // Losing a reply during a restart cannot authorize a second Play.
+            return true
         }
-        if !sent && !gate.operationIsStopped() && intent.isValid() { return players }
+        guard attempted else {
+            if !gate.operationIsStopped() && intent.isValid() { return players }
+            report(.relinquished)
+            relinquish()
+            return []
+        }
         report(sent && observed(players, playing: true) ? .resumed : .unconfirmed)
         relinquish()
         return []

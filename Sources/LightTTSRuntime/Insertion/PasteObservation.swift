@@ -15,9 +15,12 @@ public final class PasteObservation: @unchecked Sendable {
     private let reservedSendCheck: DispatchTime
     private let finalSendCheck: DispatchTime
     private let record: @Sendable (Bool) -> Void
+    // Seal evidence before recording it. Waiters that arrive during the
+    // callback join its queue and cannot publish a Return ahead of the result.
+    private var sealed = false
     private var confirmed: Bool?
     private var waiters: [Purpose: Waiter] = [:]
-    private let queue = DispatchQueue.global(qos: .userInitiated)
+    private let queue = DispatchQueue.global(qos: .userInteractive)
 
     public init(
         duration: DispatchTimeInterval = .milliseconds(550),
@@ -27,8 +30,8 @@ public final class PasteObservation: @unchecked Sendable {
         let posted = DispatchTime.now()
         deadline = posted + duration
         deferredCheck = posted + .milliseconds(1500)
-        reservedSendCheck = posted + .milliseconds(445)
-        finalSendCheck = posted + .milliseconds(490)
+        reservedSendCheck = posted + .milliseconds(356)
+        finalSendCheck = posted + .milliseconds(470)
         sendDeadline = min(deadline, posted + .milliseconds(550))
         timeout = DispatchSource.makeTimerSource(queue: queue)
         timeout.schedule(deadline: deadline)
@@ -37,21 +40,23 @@ public final class PasteObservation: @unchecked Sendable {
     }
 
     public var current: Bool {
-        lock.withLock { confirmed == nil && DispatchTime.now() < deadline }
+        lock.withLock { !sealed && DispatchTime.now() < deadline }
     }
 
     private func finish(_ observed: Bool) {
-        var pending: [Purpose: Waiter] = [:]
         let result: Bool? = lock.withLock {
-            guard confirmed == nil else { return nil }
-            let matched = observed && DispatchTime.now() < deadline
-            confirmed = matched
-            swap(&pending, &waiters)
-            return matched
+            guard !sealed else { return nil }
+            sealed = true
+            return observed && DispatchTime.now() < deadline
         }
         guard let result else { return }
         timeout.cancel()
         record(result)
+        var pending: [Purpose: Waiter] = [:]
+        lock.withLock {
+            confirmed = result
+            swap(&pending, &waiters)
+        }
         for waiter in pending.values { waiter.resume(returning: result) }
     }
 
@@ -93,13 +98,13 @@ public final class PasteObservation: @unchecked Sendable {
         changed: (@Sendable () -> Bool)? = nil,
         _ attempt: @escaping @Sendable (PasteObservation) -> Result
     ) {
-        queue.asyncAfter(deadline: .now() + .milliseconds(45)) { [self] in
+        scheduleProof(at: .now() + .milliseconds(45)) { [self] in
             guard current else { return finish(false) }
             switch attempt(self) {
             case .observed: finish(true)
             case .rejected: finish(false)
             case .pending, .unchanged:
-                queue.asyncAfter(deadline: .now() + .milliseconds(135)) { [self] in
+                scheduleProof(at: .now() + .milliseconds(135)) { [self] in
                     guard current else { return finish(false) }
                     // Two reads before 200 ms miss deferred editors. Reserve
                     // the second for the Return window if the cursor has not
@@ -107,20 +112,32 @@ public final class PasteObservation: @unchecked Sendable {
                     if .now() < reservedSendCheck, reservedSendCheck < sendDeadline,
                         lock.withLock({ waiters[.send] != nil }), changed?() != true
                     {
-                        queue.asyncAfter(deadline: reservedSendCheck) { [self] in
-                            retry(attempt, changed: changed)
+                        scheduleProof(at: reservedSendCheck) { [self] in
+                            retry(attempt, reserveLast: changed != nil, finalOnly: true)
                         }
                     } else {
-                        retry(attempt, changed: changed)
+                        retry(attempt, reserveLast: changed != nil)
                     }
                 }
             }
         }
     }
 
+    /// Reserve time for the final AX request even when the OS delays a
+    /// scheduled wakeup. No recurring timer, polling or sleep assertion.
+    private func scheduleProof(at target: DispatchTime, _ work: @escaping @Sendable () -> Void) {
+        let timer = DispatchSource.makeTimerSource(flags: .strict, queue: queue)
+        timer.setEventHandler { [timer] in
+            timer.cancel()
+            work()
+        }
+        timer.schedule(deadline: target, leeway: .milliseconds(2))
+        timer.activate()
+    }
+
     private func retry(
         _ attempt: @escaping @Sendable (PasteObservation) -> Result,
-        changed: (@Sendable () -> Bool)? = nil
+        reserveLast: Bool = false, finalOnly: Bool = false
     ) {
         guard current else { return finish(false) }
         let result = attempt(self)
@@ -130,16 +147,18 @@ public final class PasteObservation: @unchecked Sendable {
         guard result == .unchanged, deferredCheck < deadline, .now() < deferredCheck else {
             return finish(result == .observed)
         }
-        // A cursor hint can be transient. Preserve one last opportunity
-        // for a changed editor inside the original deadline. Never post a
-        // second paste or take a metadata change as proof of insertion.
-        if let changed, .now() < finalSendCheck, finalSendCheck < sendDeadline,
+        // A transient cursor change can precede the actual insertion.
+        // Allow time for selection AND exact text readback. A slow hint
+        // cannot replace either. Limit the number of remaining AX reads.
+        let early = !finalOnly && DispatchTime.now() < reservedSendCheck
+        let next = early ? reservedSendCheck : finalSendCheck
+        if reserveLast, .now() < next, next < sendDeadline,
             lock.withLock({ waiters[.send] != nil })
         {
-            queue.asyncAfter(deadline: finalSendCheck) { [self] in
+            scheduleProof(at: next) { [self] in
                 guard current else { return finish(false) }
-                if .now() < sendDeadline, lock.withLock({ waiters[.send] != nil }), changed() {
-                    retry(attempt)
+                if .now() < sendDeadline, lock.withLock({ waiters[.send] != nil }) {
+                    retry(attempt, reserveLast: early, finalOnly: true)
                 } else {
                     deferConfirmation(attempt)
                 }

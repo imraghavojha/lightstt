@@ -16,6 +16,14 @@ assert code.count(anchor) == 1
 worker.write_text(code.replace(anchor, 'trace(ProcessInfo.processInfo.environment["MallocLargeCache"] == "0" ? "heap-uncached" : "heap-inherited")\n                    ' + anchor))
 controller = root / 'Sources/LightTTS/AppController.swift'
 code = controller.read_text()
+# A confirmation can still be visible at the next Start. The last orderFront
+# can be the *next* confirmation. Check the initial request in both cases.
+start = 'LaunchTrace.mark("recording-start-request")'
+assert code.count(start) == 1
+offset = code.index('showPanel()', code.index(start)) + len('showPanel()')
+code = code[:offset] + '''
+        precondition(recordingPanelVisible)
+        LaunchTrace.mark("fixture-start-panel")''' + code[offset:]
 code, n = re.subn(r'(?:self\.)?isTestAudio \? nil : rawSamples', 'rawSamples', code)
 assert n == 1, 'missing history fixture switch'
 controller.write_text(code)
@@ -82,7 +90,8 @@ if os.getenv('LAB_VISIBLE') == '1':
     assert os.environ['RUNNER_ENVIRONMENT'] == 'github-hosted'
     focus = root/'Sources/LightTTS/FocusTarget.swift'
     code = focus.read_text()
-    anchor = 'keyDown.post(tap: .cgAnnotatedSessionEventTap)'
+    candidates = ['keyDown.post(tap: .cgAnnotatedSessionEventTap)', 'keyDown.postToPid(pid)']
+    anchor, = [line for line in candidates if line in code]
     assert code.count(anchor) == 1
     focus.write_text(code.replace(anchor, '''precondition(
             AXIsProcessTrusted() && CGPreflightPostEventAccess()
@@ -91,4 +100,3 @@ if os.getenv('LAB_VISIBLE') == '1':
             && NSWorkspace.shared.frontmostApplication?.processIdentifier == self.pid)
         LaunchTrace.mark("fixture-post")
         ''' + anchor))
-    controller.write_text(controller.read_text().replace('"delivery-finished"','"text-inserted"'))

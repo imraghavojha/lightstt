@@ -25,11 +25,16 @@ class Verification(unittest.TestCase):
             with self.assertRaises((ValueError, KeyError)):
                 report.validate(d)
 
+        if self.data.get("manifest", {}).get("version") == 5:
+            edit(lambda d: d.pop("calibration"))
+            edit(lambda d: d["calibration"][-1].__setitem__(2, 0))
+            edit(lambda d: d["manifest"].update(version=4))
         candidate = "candidate."
         edit(lambda d: d["verified_per_version"].update(mismatches=1))
         edit(lambda d: d["verified_per_version"].update(archive_errors=1))
         edit(lambda d: d["verified_per_version"].update(orphans=1))
         edit(lambda d: d.update(endpoint="posted"))
+        edit(lambda d: d["times_ms"].__setitem__(6, "post_confirmation"))
         edit(lambda d: d.pop(self.base + ".cold.1"))
         edit(lambda d: d.pop(candidate + "idle"))
         edit(lambda d: d["receiver.totals"].__setitem__(0, 149))
@@ -73,6 +78,8 @@ class Verification(unittest.TestCase):
         second = dict(first, order=first["order"][::-1], index=1)
         for record in [first, second]:
             validate_manifest(record, first["order"])
+            validate_manifest(dict(record, version=4), first["order"])
+            validate_manifest(dict(record, version=5), first["order"])
         compare_manifests([first, second])
         with self.assertRaises(ValueError):
             validate_manifest(dict(first, sources=dict(first["sources"], main="d" * 40)), first["order"])
@@ -81,6 +88,7 @@ class Verification(unittest.TestCase):
                 dict(first, helper_policy=dict(main="uncached", candidate="uncached")), first["order"]
             )
         for records in [
+            [first, dict(second, version=4)],
             [first, dict(second, helper_policy=dict(main="inherited", candidate="inherited"))],
             [first],
             [first, first],

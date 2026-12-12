@@ -143,7 +143,7 @@ final class Journey: RecordingActions {
                 autoPaste: context.autoPaste,
                 inputName: "fixture", started: context.started,
                 processingStart: ProcessInfo.processInfo.systemUptime,
-                samples: captured.pcm, archiveAudio: captured.pcm
+                samples: captured.pcm, archiveAudio: captured.pcm, timingGap: captured.timingGap
             ) { [weak self] item, raw in self?.history.append((item, raw?.samples)) }
         }
         endPlayback()
