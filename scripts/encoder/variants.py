@@ -14,8 +14,18 @@ def padding(name, source, amounts, final_shape, *, negative=False):
     array_type(op.outputs[0], mil.FLOAT16, final_shape)
     op.inputs['x'].arguments.add().name = source
     op.inputs['pad'].arguments.add().name = name + '_pads'
-    if negative:
-        op.inputs['constant_val'].arguments.add().name = 'var_12_to_fp16'
+    for role, kind in [('mode', mil.STRING), ('constant_val', mil.FLOAT16)]:
+        scalar = operation('const', name + '_' + role)
+        array_type(scalar.outputs[0], kind, [])
+        val = scalar.attributes['val']
+        val.type.CopyFrom(scalar.outputs[0].type)
+        if role == 'mode':
+            val.immediateValue.tensor.strings.values.append('constant')
+        else:
+            import struct
+            val.immediateValue.tensor.bytes.values = struct.pack('<e', -10000. if negative else 0.)
+        yield scalar
+        op.inputs[role].arguments.add().name = scalar.outputs[0].name
     yield op
 
 
@@ -48,6 +58,27 @@ def keep_softmax(spec, steps):
         op.outputs[0].type.tensorType.dimensions[-1].constant.size = 188
         result.append(op)
         result.extend(crop(old_name, alias + '_out', [0, 0, 0, 0], [1, 8, steps, steps]))
+    assert count == 24
+    replace(block, result)
+
+
+def full_reduction(spec, steps):
+    keep_softmax(spec, steps)
+    block = spec.mlProgram.functions['main'].block_specializations['CoreML7']
+    result = []
+    count = 0
+    for original in block.operations:
+        op = deepcopy(original)
+        if op.type == 'matmul' and dims(op.outputs[0]) == [1, 8, steps, 128]:
+            count += 1
+            for label, shape, pads in [
+                ('x', [1,8,steps,188], [0,0,0,0,0,0,0,188-steps]),
+                ('y', [1,8,188,128], [0,0,0,0,0,188-steps,0,0])]:
+                binding = op.inputs[label].arguments[0]
+                alias = label + '_reduction_' + str(count)
+                result.extend(padding(alias, binding.name, pads, shape))
+                binding.name = alias
+        result.append(op)
     assert count == 24
     replace(block, result)
 
@@ -94,6 +125,8 @@ def variant(spec, key):
         return
     if key == 'softmax':
         keep_softmax(spec, 48)
+    elif key == 'sum':
+        full_reduction(spec, 48)
     elif key == 'projections':
         projections(spec, 48)
     else:

@@ -12,7 +12,7 @@ curl --proto '=https' --retry 4 -fsSL "$base/Manifest.json" -o Manifest.json
 curl --proto '=https' --retry 4 -fsSL "$base/Data/com.apple.CoreML/model.mlmodel" -o model.mlmodel
 case "$1" in
     control|projections) width=188 ;;
-    softmax|48) width=48 ;;
+    softmax|sum|48) width=48 ;;
     60) width=60 ;;
     *) exit 2 ;;
 esac
