@@ -63,7 +63,7 @@ public final class InputSession {
         health = InputHealth(now: scheduler.monotonicTime)
         do {
             let active = try await service.open(
-                deviceUID: uid,
+                deviceUID: uid, retrying: attempt > 0,
                 onLevel: { [weak self] level in self?.receive(level) },
                 disconnected: { [weak self] in self?.fail(.disconnected) })
             guard epoch == token else { return }

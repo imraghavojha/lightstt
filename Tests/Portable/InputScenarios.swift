@@ -58,7 +58,12 @@ private final class InputRig: CaptureDriverFactory {
     var levels = 0
 
     var changes: [(@MainActor () -> Void, TestClock.Ticket)] = []
+    var compatible = 0
     func makeDriver() -> any CaptureDriver { devices.removeFirst() }
+    func makeRetryDriver() -> any CaptureDriver {
+        compatible += 1
+        return makeDriver()
+    }
 
     func onInputReady(_ uid: String, _ ready: @escaping @MainActor () -> Void) -> (
         any ScheduledCancellation
@@ -122,6 +127,7 @@ func checkInputScenarios() async {
     clock.advance(0.2)
     await settle({ rig.signals == [.silent] }, "early silent samples lost")
     precondition(rig.routes == [4] && session.signal == .silent)
+    precondition(rig.compatible == 1, "failed capture path repeated")
     failed.disconnected?()
     failed.level?(1)
     clock.advance(1)

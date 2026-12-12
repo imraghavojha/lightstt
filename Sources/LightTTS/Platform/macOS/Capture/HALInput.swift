@@ -9,7 +9,11 @@ import LightTTSRuntime
 /// run independently of a stalled conversion. The hardware lock serializes
 /// start and stop without ever waiting on either operation from the UI.
 final class HALInput: @unchecked Sendable {
-    private let unit: AudioUnit
+    private enum Source {
+        case device(DeviceInput)
+        case unit(AudioUnit)
+    }
+    private let source: Source
     let format: AVAudioFormat
     private let render: InputRender
     private let hardware = NSLock()
@@ -25,9 +29,22 @@ final class HALInput: @unchecked Sendable {
         return finalDevice
     }
 
-    init(device: AudioDeviceID, queue: DispatchQueue, delivered: @escaping @Sendable (Bool) -> Void)
+    init(
+        device: AudioDeviceID, queue: DispatchQueue, preferDirect: Bool,
+        delivered: @escaping @Sendable (Bool) -> Void
+    )
         throws
     {
+        if preferDirect, let direct = DeviceInput.format(device),
+            let reader = try? InputRender(
+                unit: nil, format: direct, queue: queue, delivered: delivered),
+            let client = DeviceInput(device, render: reader.push), client.activeDevice == device
+        {
+            source = .device(client)
+            render = reader
+            format = direct
+            return
+        }
         var description = AudioComponentDescription(
             componentType: kAudioUnitType_Output,
             componentSubType: kAudioUnitSubType_HALOutput,
@@ -39,7 +56,8 @@ final class HALInput: @unchecked Sendable {
         var instance: AudioUnit?
         try Self.require(AudioComponentInstanceNew(component, &instance))
         guard let instance else { throw Self.unavailable }
-        unit = instance
+        let unit = instance
+        source = .unit(unit)
         do {
             try Self.bind(instance, to: device)
             format = try Self.negotiate(instance)
@@ -62,16 +80,21 @@ final class HALInput: @unchecked Sendable {
     }
 
     deinit {
-        if running { AudioOutputUnitStop(unit) }
-        AudioUnitUninitialize(unit)
-        AudioComponentInstanceDispose(unit)
+        if running { _ = stopDevice() }
+        if case .unit(let unit) = source {
+            AudioUnitUninitialize(unit)
+            AudioComponentInstanceDispose(unit)
+        }
         withExtendedLifetime(render) {}
     }
 
     func start() throws {
         try hardware.withLock {
             guard !retired else { throw CancellationError() }
-            try Self.require(AudioOutputUnitStart(unit))
+            switch source {
+            case .device(let client): try Self.require(client.start())
+            case .unit(let unit): try Self.require(AudioOutputUnitStart(unit))
+            }
             running = true
         }
     }
@@ -89,8 +112,14 @@ final class HALInput: @unchecked Sendable {
         }
         // A timed-out writer still owns the clock. Never race it.
         if status != .timedOut {
-            if render.clock.advanced { Diagnostics.shared.record(.inputClockGap) }
-            if render.clock.reversed { Diagnostics.shared.record(.inputClockReset) }
+            if render.clock.advanced {
+                LaunchTrace.mark("capture-clock-gap")
+                Diagnostics.shared.record(.inputClockGap)
+            }
+            if render.clock.reversed {
+                LaunchTrace.mark("capture-clock-reset")
+                Diagnostics.shared.record(.inputClockReset)
+            }
         }
         // Even if draining takes seconds, stop using the device promptly.
         // Retain the unit and its render callback until Stop has returned.
@@ -104,10 +133,9 @@ final class HALInput: @unchecked Sendable {
                 finalDevice = device
                 readback.leave()
                 if running {
-                    let result = AudioOutputUnitStop(unit)
-                    if result == noErr, Self.readUInt(unit, kAudioOutputUnitProperty_IsRunning) == 0
-                    {
-                        running = false
+                    let result = stopDevice()
+                    if result == noErr { running = false }
+                    if result == noErr, verifiedStopped {
                         Diagnostics.shared.record(.captureClosed)
                     } else {
                         Diagnostics.shared.record(.deviceStopFailed)
@@ -118,16 +146,37 @@ final class HALInput: @unchecked Sendable {
         return status == .complete
     }
 
+    private func stopDevice() -> OSStatus {
+        switch source {
+        case .device(let client): return client.stop()
+        case .unit(let unit): return AudioOutputUnitStop(unit)
+        }
+    }
+
+    private var verifiedStopped: Bool {
+        switch source {
+        case .device(let client): return client.running == 0
+        case .unit(let unit): return Self.readUInt(unit, kAudioOutputUnitProperty_IsRunning) == 0
+        }
+    }
+
     var device: AudioDeviceID? {
-        Self.readUInt(unit, kAudioOutputUnitProperty_CurrentDevice)
+        switch source {
+        case .device(let client): return client.activeDevice
+        case .unit(let unit): return Self.readUInt(unit, kAudioOutputUnitProperty_CurrentDevice)
+        }
     }
 
     var healthy: Bool {
-        guard Self.readUInt(unit, kAudioOutputUnitProperty_IsRunning) == 1,
-            let stream = try? Self.hardwareStream(unit)
-        else { return false }
-        return stream.mSampleRate == format.sampleRate
-            && stream.mChannelsPerFrame == format.channelCount
+        switch source {
+        case .device(let client): return client.matches(format)
+        case .unit(let unit):
+            guard Self.readUInt(unit, kAudioOutputUnitProperty_IsRunning) == 1,
+                let stream = try? Self.hardwareStream(unit)
+            else { return false }
+            return stream.mSampleRate == format.sampleRate
+                && stream.mChannelsPerFrame == format.channelCount
+        }
     }
 
     private static var unavailable: SpeechError {
@@ -284,7 +333,7 @@ final class InputBlock {
 /// Only the HAL thread writes packets and cadence counters. Never grow the
 /// recording, run a resampler, log, or call UI code in the render callback.
 private final class InputRender {
-    private let unit: AudioUnit
+    private let unit: AudioUnit?
     let packets: CapturePackets<InputBlock>
     private let scratch: AVAudioPCMBuffer
     private let signal: DispatchSourceUserDataOr
@@ -293,16 +342,21 @@ private final class InputRender {
     private(set) var clock = InputClock()
 
     init(
-        unit: AudioUnit, format: AVAudioFormat, queue: DispatchQueue,
+        unit: AudioUnit?, format: AVAudioFormat, queue: DispatchQueue,
         delivered: @escaping @Sendable (Bool) -> Void
     ) throws {
         self.unit = unit
         var maximum: UInt32 = 0
         var size: UInt32 = 4
-        let status = AudioUnitGetProperty(
-            unit, kAudioUnitProperty_MaximumFramesPerSlice,
-            kAudioUnitScope_Global, 0, &maximum, &size)
-        let slice = status == noErr ? max(maximum, 1024) : 4096
+        let slice: UInt32
+        if let unit {
+            let status = AudioUnitGetProperty(
+                unit, kAudioUnitProperty_MaximumFramesPerSlice,
+                kAudioUnitScope_Global, 0, &maximum, &size)
+            slice = status == noErr ? max(maximum, 1024) : 4096
+        } else {
+            slice = DeviceInput.capacity
+        }
         stride = UInt32(min(1_000_000, format.sampleRate * 0.06))
         guard slice <= 262_144, stride > 0 else {
             throw SpeechError.audio("Unsupported callback length.")
@@ -342,15 +396,33 @@ private final class InputRender {
         _ frames: UInt32
     ) -> OSStatus {
         guard frames > 0 else { return noErr }
+        guard let unit else { return kAudio_ParamError }
+        append(frames, at: time) { buffers in
+            AudioUnitRender(unit, flags, time, bus, frames, buffers)
+        }
+        return noErr
+    }
+
+    func push(_ input: UnsafePointer<AudioBufferList>, _ time: UnsafePointer<AudioTimeStamp>) {
+        guard input.pointee.mNumberBuffers == 1 else {
+            append(0, at: time) { _ in kAudio_ParamError }
+            return
+        }
+        let buffer = input.pointee.mBuffers
+        let width = max(1, min(2, buffer.mNumberChannels)) * 4
+        let frames = buffer.mDataByteSize / width
+        append(frames, at: time) { destination in
+            InputPlanes.copy(buffer, to: destination, frames: frames)
+        }
+    }
+
+    private func append(
+        _ frames: UInt32, at time: UnsafePointer<AudioTimeStamp>,
+        render: (UnsafeMutablePointer<AudioBufferList>) -> OSStatus
+    ) {
         var publish = false
         let status = packets.append { block in
-            guard
-                block.append(
-                    frames,
-                    render: { buffers in
-                        AudioUnitRender(unit, flags, time, bus, frames, buffers)
-                    })
-            else { return .failed }
+            guard block.append(frames, render: render) else { return .failed }
             let stamp = time.pointee
             clock.observe(
                 stamp.mFlags.contains(.sampleTimeValid) ? stamp.mSampleTime : nil, frames: frames)
@@ -366,6 +438,5 @@ private final class InputRender {
         case .closed:
             break
         }
-        return noErr
     }
 }
