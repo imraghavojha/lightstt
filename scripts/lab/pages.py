@@ -70,4 +70,4 @@ else:
             if len(seq) == 120:
                 stop = time.monotonic() + 30
     assert child.wait(timeout=30) == 0
-    assert seq == [[mode, i] for mode in [13, *range(15, 32), 13, 0] for i in range(5, 31, 5)]
+    assert seq == [[mode, i] for mode in [13, 15, 23, 24, 25, *range(32, 45), 13, 0] for i in range(5, 31, 5)]

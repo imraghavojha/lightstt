@@ -8,6 +8,31 @@ private struct PreferencesProbe: View {
     @AppStorage("mouseShortcut") var d = -1
     var body: some View { Text(a + String(b) + String(c) + String(d)) }
 }
+private struct Bridge: NSViewRepresentable {
+    let mode: Int
+    func makeNSView(context: Context) -> NSView {
+        switch mode {
+        case 33: return NSScrollView()
+        case 34: return NSPopUpButton()
+        case 35: return NSButton()
+        case 36: return NSTextField()
+        case 37:
+            let parent = NSView()
+            let scroll = NSScrollView()
+            scroll.frame = NSRect(x: 0, y: 0, width: 60, height: 40)
+            parent.addSubview(scroll)
+            return parent
+        case 40: return NSHostingView(rootView: Text("Text"))
+        case 41: return NSHostingView(rootView: ScrollView { Text("Text") })
+        case 42: return NSHostingView(rootView: Menu("Menu") { Button("Button") {} })
+        case 43: return NSHostingView(rootView: TextField("Edit", text: .constant("")))
+        case 44: return NSHostingView(rootView: Toggle("Toggle", isOn: .constant(false)))
+        default: return NSView()
+        }
+    }
+    func updateNSView(_ view: NSView, context: Context) {}
+}
+
 private struct PageSwitch: View {
     @ObservedObject var controller: AppController
     let probe: Int
@@ -43,6 +68,13 @@ private struct PageSwitch: View {
         case 29: return AnyView(text.contextMenu { button })
         case 30: return AnyView(text.accessibilityLabel("Label").accessibilityValue("Value"))
         case 31: return AnyView(text.gesture(DragGesture().onChanged { _ in }))
+        case 38:
+            return AnyView(SettingsPopup(selection: .constant(0), options: ["A", "B"], width: 80))
+        case 39:
+            return AnyView(
+                Toggle(title, isOn: .constant(true)).toggleStyle(ReferenceSwitchStyle(label: title))
+            )
+        case 32...37, 40...44: return AnyView(Bridge(mode: n).frame(width: 100, height: 60))
         default: return AnyView(text)
         }
     }
@@ -62,7 +94,7 @@ private struct PageSwitch: View {
         let root = SettingsView(controller: app)
         switch mode {
         case 14: return AnyView(root.ignoresSafeArea())
-        case 15...31: return AnyView(PageSwitch(controller: app, probe: mode))
+        case 15...44: return AnyView(PageSwitch(controller: app, probe: mode))
         case 1: return AnyView(EmptyView())
         case 2: return AnyView(Text("Sample"))
         case 3: return AnyView(root.header)
@@ -78,7 +110,7 @@ private struct PageSwitch: View {
     static func run(_ app: AppController, _ menu: MenuBarController) async {
         await pause(600)
         let pages = ["Models", "Configuration", "Sound", "Library"]
-        for phase in [13] + Array(15...31) + [13, 0] {
+        for phase in [13, 15, 23, 24, 25] + Array(32...44) + [13, 0] {
             mode = phase
             app.selectSettings(pages[max(0, (phase - 9) % 4)])
             await pause(260)
