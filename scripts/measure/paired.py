@@ -1,0 +1,152 @@
+"""Paired observation of the released app's paced file-input path. Hosted runner only."""
+import ctypes as c
+import json
+import math
+import os
+from pathlib import Path
+import re
+import statistics
+import subprocess
+import time
+import wave
+
+assert os.environ['GITHUB_ACTIONS'] == 'true'
+probe = c.CDLL('./probe.dylib')
+probe.scale.restype = c.c_double
+probe.render.restype = c.c_uint64
+scale = probe.scale()
+clock = time.monotonic
+with wave.open('in.wav') as audio:
+    duration = audio.getnframes() / audio.getframerate()
+print('seconds of input', duration, 'ns per mach tick', scale)
+
+
+def report(label, values):
+    print('::notice::' + label + ' ' + json.dumps(values, separators=(',', ':')))
+
+
+def usage(pid):
+    buf = (c.c_uint64 * 6)()
+    assert probe.sample(pid, buf) == 0, 'process vanished or counters unavailable'
+    return [buf[0]*scale/1e6, buf[1], buf[2], buf[3]/1e6, buf[4]/2**20, buf[5]/2**20]
+
+
+def measurements(before, after, factor=1):
+    rows = [[(b-a)*factor for a,b in zip(x[:4], y)] + y[4:] for x,y in zip(before,after)]
+    return [[round(v, 5) for v in row] for row in rows + [list(map(sum,zip(*rows)))]]
+
+
+def percentiles(rows):
+    return [[round(statistics.median(col), 3), round(sorted(col)[math.ceil(.95*len(col))-1], 3)]
+            for col in zip(*rows)]
+
+
+def children(pid):
+    return list(map(int,subprocess.check_output(['pgrep','-P',str(pid)]).split()))
+
+
+class App:
+    def __init__(self, name):
+        self.name = name
+        self.bundle = ('com.lighttts.measure.' + name).encode()
+        self.log = Path(name+'.trace')
+        marker = Path(name+'.ready').resolve()
+        marker.unlink(missing_ok=True)
+        env = dict(os.environ, LIGHTTTS_TEST_AUDIO=str(Path('in.wav').resolve()),
+                   LIGHTTTS_TEST_PASTE='1', LIGHTTTS_TEST_MODEL='whisper-tiny.en',
+                   LIGHTTTS_LAUNCH_MARKER=str(marker), LIGHTTTS_TRACE='1')
+        self.launch = clock()
+        with self.log.open('wb') as log:
+            self.p = subprocess.Popen([f'./{name}.app/Contents/MacOS/LightTTS',
+                '-autoPaste','NO','-closeAfterTranscription','YES','-keepModelLoaded','YES',
+                '-modelIdleTimeoutSeconds','300','-soundEffects','Off'], env=env,
+                stdout=subprocess.DEVNULL,stderr=log)
+        while not marker.exists():
+            assert self.p.poll() is None and clock()-self.launch<30, 'launch failed'
+            time.sleep(.005)
+        self.ready = (clock()-self.launch)*1000
+        self.helper = None
+        self.rows = []
+
+    def sample(self):
+        return [usage(self.p.pid), usage(self.helper)]
+
+    def take(self):
+        text = c.create_string_buffer(4096)
+        probe.render(-1,text,len(text))
+        count = probe.boardCount()
+        pos = self.log.stat().st_size
+        probe.toggle(self.bundle)
+        time.sleep(duration + .65)
+        if not self.helper:
+            self.helper, = children(self.p.pid)
+        probe.toggle(self.bundle)
+        deadline = clock()+60
+        while True:
+            rendered = probe.render(count,text,len(text))
+            if rendered:
+                break
+            if self.p.poll() is not None or clock()>=deadline:
+                report('delivery failed after stages',list(self.stages(pos)))
+                raise RuntimeError('missing clipboard delivery')
+            time.sleep(.001)
+        assert re.findall(rb'\w+', text.value.lower()) == b'the quick brown fox jumps over the lazy dog'.split(), 'incomplete or extra words'
+        observed = probe.boardCount()
+        time.sleep(.20)
+        assert probe.boardCount()==observed, 'unexpected pasteboard changes'
+        t = self.stages(pos)
+        assert children(self.p.pid)==[self.helper]
+        inference = (t['helper-inference-end']-t['helper-inference-start'])*scale/1e6
+        total = (rendered-t['stop-enter'])*scale/1e6
+        request = (t['inference-finished']-t['inference-start'])*scale/1e6
+        row = [self.ready,inference,request-inference,total-request,total]
+        assert min(row) >= 0
+        self.rows.append(row)
+        return text.value
+
+    def stages(self,pos):
+        return {k:int(v) for k,v in re.findall(r'LightTTS trace: ([\w-]+) mach=(\d+)',
+                self.log.read_bytes()[pos:].decode(errors='ignore'))}
+
+    def quit(self):
+        self.p.terminate()
+        self.p.wait(timeout=10)
+
+
+cold = {'main':[], 'candidate':[]}
+reference = None
+for i in range(4):
+    pair = {}
+    for name in list(cold)[::1 if i%2==0 else -1]:
+        app = App(name)
+        value = app.take()
+        if reference is None:
+            reference = value
+        assert reference == value, 'content differs'
+        cold[name].append(app.rows.pop())
+        if i<3:
+            app.quit()
+        else:
+            pair[name]=app
+for name,rows in cold.items():
+    report(name+' cold ready,inference,service-overhead,other,render ms',percentiles(rows))
+starts = {k:a.sample() for k,a in pair.items()}
+for i in range(20):
+    for app in list(pair.values())[::1 if i%2==0 else -1]:
+        assert app.take()==reference, 'content differs'
+for name,app in pair.items():
+    report(name+' warm ready,inference,service-overhead,other,render ms',percentiles(app.rows))
+    report(name+' per input minute CPUms,irq,pkg,mJ,endMiB,maxMiB app/helper/sum',
+           measurements(starts[name],app.sample(),60/(duration*len(app.rows))))
+    assert app.log.read_bytes().count(b'LightTTS trace: helper-inference-end ') == 21
+    assert app.log.read_bytes().count(b'LightTTS trace: model-load-start ') == 1
+# One uninterrupted interval for each process. No polling inside this interval.
+starts = {k:a.sample() for k,a in pair.items()}
+t0 = clock()
+time.sleep(600)
+ends = {k:a.sample() for k,a in pair.items()}
+report('idle seconds',clock()-t0)
+for name,app in pair.items():
+    assert children(app.p.pid)==[app.helper]
+    report(name+' idle CPUms,irq,pkg,mJ,endMiB,maxMiB app/helper/sum',measurements(starts[name],ends[name]))
+    app.quit()

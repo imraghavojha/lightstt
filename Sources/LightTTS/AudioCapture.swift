@@ -2,7 +2,7 @@ import AVFoundation
 import Foundation
 import LightTTSCore
 final class AudioCapture {
-    private let engine = AVAudioEngine()
+    private lazy var engine = AVAudioEngine()
     private let lock = NSLock()
     private var samples: [Float] = []
     private var active = false
@@ -19,12 +19,13 @@ final class AudioCapture {
             usesTestFile = true
             lock.lock(); active = true; lock.unlock()
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1024) else { return }
                 while let self {
                     self.lock.lock(); let running = self.active; self.lock.unlock()
-                    guard running, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1024) else { return }
+                    guard running else { return }
                     do { try file.read(into: buffer, frameCount: 1024) } catch { return }
                     guard buffer.frameLength > 0, let data = buffer.floatChannelData?[0] else { return }
-                    self.append(Array(UnsafeBufferPointer(start: data, count: Int(buffer.frameLength))))
+                    self.append(UnsafeBufferPointer(start: data, count: Int(buffer.frameLength)))
                     Thread.sleep(forTimeInterval: Double(buffer.frameLength) / 16000)
                 }
             }
@@ -39,8 +40,7 @@ final class AudioCapture {
             var supplied = false; var error: NSError?
             converter.convert(to: output, error: &error) { _, status in if supplied { status.pointee = .noDataNow; return nil }; supplied = true; status.pointee = .haveData; return buffer }
             guard error == nil, let data = output.floatChannelData?[0] else { return }
-            let chunk = Array(UnsafeBufferPointer(start: data, count: Int(output.frameLength)))
-            self.append(chunk)
+            self.append(UnsafeBufferPointer(start: data, count: Int(output.frameLength)))
         }
         do {
             try engine.start()
@@ -53,7 +53,8 @@ final class AudioCapture {
             throw error
         }
     }
-    private func append(_ chunk: [Float]) {
+    private func append(_ chunk: UnsafeBufferPointer<Float>) {
+        guard !chunk.isEmpty else { return }
         lock.lock()
         guard active else { lock.unlock(); return }
         samples.append(contentsOf: chunk)
@@ -64,7 +65,7 @@ final class AudioCapture {
     var isActive: Bool { lock.lock(); defer { lock.unlock() }; return active }
     func stop() -> [Float] {
         LaunchTrace.mark("capture-stop-start")
-        lock.lock(); active = false; let result = samples; lock.unlock()
+        lock.lock(); active = false; let result = samples; samples = []; lock.unlock()
         if !usesTestFile { engine.inputNode.removeTap(onBus: 0); engine.stop() }
         LaunchTrace.mark("capture-stop-end")
         return result

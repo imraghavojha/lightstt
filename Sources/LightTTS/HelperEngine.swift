@@ -113,7 +113,12 @@ final class HelperEngine: TranscriptionEngine, @unchecked Sendable {
         let audio = directory.appendingPathComponent(UUID().uuidString + ".pcm")
         defer { try? FileManager.default.removeItem(at: audio) }
         LaunchTrace.mark("pcm-write-start")
-        try samples.withUnsafeBytes { try Data($0).write(to: audio, options: .atomic) }
+        // A fresh private file is published to the helper only after the write returns.
+        try samples.withUnsafeBytes { bytes in
+            guard let base = bytes.baseAddress else { throw SpeechError.audio("Missing audio") }
+            let view = Data(bytesNoCopy: UnsafeMutableRawPointer(mutating: base), count: bytes.count, deallocator: .none)
+            try view.write(to: audio)
+        }
         LaunchTrace.mark("pcm-write-end")
         return try await request(action: "transcribe", audio: audio.path) ?? ""
     }
@@ -153,7 +158,7 @@ final class HelperEngine: TranscriptionEngine, @unchecked Sendable {
                                     NSLog("Ignoring malformed speech engine reply")
                                     continue
                                 }
-                                guard reply.id == id else { NSLog("Ignoring speech engine reply with unknown id: %@", reply.id); continue }
+                                guard reply.id == id else { NSLog("Ignoring speech engine reply with unknown id"); continue }
                                 LaunchTrace.mark("helper-reply-received")
                                 continuation.resume(returning: reply)
                                 break

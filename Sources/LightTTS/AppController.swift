@@ -320,6 +320,7 @@ import IOKit.ps
             return
         }
         Task {
+            guard current == generation, state == "starting" else { return }
             if ProcessInfo.processInfo.environment["LIGHTTTS_TEST_AUDIO"] != nil {
                 do {
                     try startCapture()
@@ -391,7 +392,9 @@ import IOKit.ps
         guard state == "recording" else { return }
         LaunchTrace.mark("stop-enter")
 
-        let stopFocus = insertionService.captureAtStop()
+        let stopFocus = sessionAutoPaste ? insertionService.captureAtStop() : FocusTicket {
+            FocusResult(target: nil, disposition: .unavailable)
+        }
         LaunchTrace.mark("recording-stopped")
         let finishedCapture = captureService.stop()
         let rawSamples = testAudio ?? finishedCapture?.pcm.samples ?? []
@@ -422,6 +425,7 @@ import IOKit.ps
         LaunchTrace.mark("processing-task-enqueued")
         processing = Task { [finishedCapture] in
             defer { withExtendedLifetime(finishedCapture) {} }
+            guard !Task.isCancelled, current == generation else { return }
             LaunchTrace.mark("processing-task-start")
             do {
                 let selected = ProcessInfo.processInfo.environment["LIGHTTTS_TEST_MODEL"] ?? UserDefaults.standard.string(forKey: "selectedModel") ?? ModelDefaults.selectedModel
@@ -439,7 +443,12 @@ import IOKit.ps
 
                 let remove = UserDefaults.standard.bool(forKey: "removeSilence"), normalize = UserDefaults.standard.bool(forKey: "normalizeAudio")
                 LaunchTrace.mark("audio-processing-start")
-                let samples = await Task.detached(priority: .userInitiated) { AudioProcessing.apply(rawSamples, removeSilence: remove, normalize: normalize) }.value
+                let samples: [Float]
+                if remove || normalize {
+                    samples = await Task.detached(priority: .userInitiated) { AudioProcessing.apply(rawSamples, removeSilence: remove, normalize: normalize) }.value
+                } else { samples = rawSamples }
+                try Task.checkCancellation()
+                guard current == generation else { return }
                 LaunchTrace.mark("audio-processing-end")
                 guard !samples.isEmpty else { if current == generation { dismissSilently() }; return }
                 LaunchTrace.mark("inference-start")
@@ -556,7 +565,6 @@ import IOKit.ps
     private func hide() {
         state = "idle"
         if onACPower { warmSelected() }
-        scheduleEngineUnload()
         if case .island = hud?.style, panel?.isVisible == true {
             // Let the island retract into the notch before the panel goes away.
             let work = DispatchWorkItem { [weak self] in self?.panelHide = nil; if self?.state == "idle" { self?.panel?.orderOut(nil) } }

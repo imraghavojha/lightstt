@@ -56,7 +56,7 @@ import LightTTSInference
                 case "transcribe":
                     guard let engine, let path = command.audio else { throw SpeechError.model("Engine is not ready") }
                     trace("helper-pcm-read-start")
-                    let data = try Data(contentsOf: URL(fileURLWithPath: path))
+                    let data = try Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe)
                     guard data.count % MemoryLayout<Float>.size == 0 else { throw SpeechError.audio("Invalid PCM data") }
                     let samples = data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
                     trace("helper-pcm-read-end")
@@ -72,8 +72,9 @@ import LightTTSInference
         }
     }
 }
+private let traceEnabled = ProcessInfo.processInfo.environment["LIGHTTTS_TRACE"] == "1"
 func trace(_ stage: String) {
-    if ProcessInfo.processInfo.environment["LIGHTTTS_TRACE"] == "1" { fputs("LightTTS trace: \(stage) mach=\(mach_absolute_time())\n", stderr) }
+    if traceEnabled { fputs("LightTTS trace: \(stage) mach=\(mach_absolute_time())\n", stderr) }
 }
 struct Command: Codable { let id: String; let action: String; var model: Model?; var audio: String?; var language: String? }
 struct Reply: Codable { let id: String; var text: String?; var error: String? }

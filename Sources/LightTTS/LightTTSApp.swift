@@ -73,7 +73,8 @@ import Foundation
 }
 
 enum LaunchTrace {
+    private static let enabled = ProcessInfo.processInfo.environment["LIGHTTTS_TEST_TRACE"] == "1" || ProcessInfo.processInfo.environment["LIGHTTTS_TRACE"] == "1"
     static func mark(_ stage: String) {
-        if ProcessInfo.processInfo.environment["LIGHTTTS_TEST_TRACE"] == "1" || ProcessInfo.processInfo.environment["LIGHTTTS_TRACE"] == "1" { fputs("LightTTS trace: \(stage) mach=\(mach_absolute_time())\n", stderr) }
+        if enabled { fputs("LightTTS trace: \(stage) mach=\(mach_absolute_time())\n", stderr) }
     }
 }
