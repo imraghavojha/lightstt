@@ -97,6 +97,30 @@ import ApplicationServices
             await eventually { app.state == "idle" && !app.recordingPanelVisible }
         }
         mark(3)
+        // Drop just the notification for a physical release. Independently
+        // check the event source while the key is held and after key-up.
+        if env["SPACE_MODE"] != "direct" {
+            HotkeyMonitor.suppressRelease = true
+            key(64, true)
+            await eventually { app.state == "recording" }
+            await pause(900)
+            let witness = app.probePhysicalKey()
+            let listening = CGPreflightListenEventAccess()
+            check(app.state == "recording")
+            key(64, false)
+            await eventually { HotkeyMonitor.lost == 1 }
+            let off = !app.probePhysicalKey()
+            print("LAB spaces.held", witness ? 1 : 0)
+            print("LAB spaces.up", off ? 1 : 0)
+            print("LAB spaces.trusted", listening ? 1 : 0)
+            fflush(stdout)
+            await pause(1900)
+            print("LAB spaces.stuck", app.state == "recording" ? 1 : 0)
+            fflush(stdout)
+            check(witness && off && app.state == "error" && app.message.contains("silent"))
+            app.cancel()
+            await eventually { app.state == "idle" && !app.recordingPanelVisible }
+        }
         key(64, true)
         await eventually { app.state == "recording" }
         await press(106)
