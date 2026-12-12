@@ -3,12 +3,14 @@ import XCTest
 @testable import LightTTS
 
 final class InputDeviceChoicesTests: XCTestCase {
-    func testSystemDefaultAppearsOnceAsFollowDefaultChoice() {
+    func testFollowDefaultAndPinningCurrentDeviceAreDistinct() {
         let builtIn = InputDevice(id: "BuiltInMicrophoneDevice", name: "MacBook Pro Microphone")
         let usb = InputDevice(id: "usb-1", name: "USB Mic")
         let choices = InputDevice.choices(available: [builtIn, usb], systemDefault: builtIn)
-        XCTAssertEqual(choices.map(\.id), ["", "usb-1"])
-        XCTAssertEqual(choices.map(\.name), ["MacBook Pro Microphone", "USB Mic"])
+        XCTAssertEqual(choices.map(\.id), ["", builtIn.id, "usb-1"])
+        XCTAssertEqual(
+            choices.map(\.name),
+            ["System Default (MacBook Pro Microphone)", "MacBook Pro Microphone", "USB Mic"])
     }
 
     func testCoreAudioPrivateAggregatesAreHidden() {

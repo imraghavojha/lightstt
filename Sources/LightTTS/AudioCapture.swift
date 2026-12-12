@@ -30,7 +30,7 @@ final class AudioCapture {
             }
             return
         }
-        try InputDevice.applySelection(to: engine, deviceUID: deviceUID)
+        let expected = try InputDevice.applySelection(to: engine, deviceUID: deviceUID)
         let node = engine.inputNode; let format = node.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0, let target = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false), let converter = AVAudioConverter(from: format, to: target) else { throw SpeechError.audio("No microphone input available") }
         lock.lock(); active = true; lock.unlock()
@@ -44,6 +44,9 @@ final class AudioCapture {
         }
         do {
             try engine.start()
+            guard InputDevice.matches(expected, engine: engine) else {
+                throw SpeechError.audio("The microphone route changed. Select the input and try again.")
+            }
         } catch {
             lock.lock()
             active = false
@@ -55,7 +58,7 @@ final class AudioCapture {
     }
     private func append(_ chunk: [Float]) {
         lock.lock()
-        guard active else { lock.unlock(); return }
+        guard active, !chunk.isEmpty else { lock.unlock(); return }
         samples.append(contentsOf: chunk)
         lock.unlock()
         let rms = sqrt(chunk.reduce(Float(0)) { $0 + $1 * $1 } / Float(max(chunk.count, 1)))

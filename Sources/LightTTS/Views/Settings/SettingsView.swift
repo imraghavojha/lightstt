@@ -10,7 +10,7 @@ private final class SettingsDialogState: ObservableObject { @Published var delet
 struct SettingsView: View {
     @ObservedObject var controller: AppController
     @StateObject private var dialog = SettingsDialogState()
-    @StateObject var devices = SettingsDevices()
+    @StateObject var devices = SettingsDevices.shared
     @AppStorage("theme") private var theme = "Auto"
     @AppStorage("inputDeviceUID", store: SettingsDefaults.store) var selectedInput = ""
     @Environment(\.colorScheme) private var scheme

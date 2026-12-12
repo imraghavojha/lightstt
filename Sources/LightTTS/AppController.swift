@@ -398,7 +398,7 @@ import IOKit.ps
         LaunchTrace.mark("capture-stopped")
         let elapsed = Date().timeIntervalSince(started)
         let recordingDate = started, recordDuration = Double(rawSamples.count) / 16000
-        let inputID = UserDefaults.standard.string(forKey: "inputDeviceUID") ?? ""
+        let inputID = finishedCapture?.deviceUID ?? ""
         let inputName = inputID.isEmpty ? "System default" : (AVCaptureDevice.devices(for: .audio).first { $0.uniqueID == inputID }?.localizedName ?? "Microphone")
         let processingStart = Date()
         // AVAudioEngine teardown can block the main thread; retain the stopped capture

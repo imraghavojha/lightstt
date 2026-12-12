@@ -18,9 +18,7 @@ enum SettingsWindowSizing {
     private let menu = NSMenu()
     private var window: NSWindow?
     private var settingsHost: NSHostingView<AnyView>?
-    private var devices: [InputDevice] = []
-    private var systemDefaultDevice: InputDevice?
-    private var observers: [NSObjectProtocol] = []
+    private let inputs = SettingsDevices.shared
 
     init(app: AppController) {
         self.app = app
@@ -34,12 +32,6 @@ enum SettingsWindowSizing {
         menu.autoenablesItems = false
         NotificationCenter.default.addObserver(self, selector: #selector(applicationDidHide), name: NSApplication.didHideNotification, object: NSApp)
         NotificationCenter.default.addObserver(self, selector: #selector(applicationDidUnhide), name: NSApplication.didUnhideNotification, object: NSApp)
-        for name in [AVCaptureDevice.wasConnectedNotification, AVCaptureDevice.wasDisconnectedNotification] {
-            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.refreshDevices() }
-            })
-        }
-        refreshDevices()
         if CommandLine.arguments.contains("--settings-window") { openSettingsWindow() }
     }
 
@@ -97,7 +89,7 @@ enum SettingsWindowSizing {
 
     func menuDidClose(_ menu: NSMenu) {
         // Pick up a changed system default input for the next open, off the main thread.
-        refreshDevices()
+        inputs.refresh()
     }
 
     private func modelItem() -> NSMenuItem {
@@ -122,16 +114,15 @@ enum SettingsWindowSizing {
 
     private func microphoneItem() -> NSMenuItem {
         let selected = UserDefaults.standard.string(forKey: "inputDeviceUID") ?? ""
-        let choices = InputDevice.choices(available: devices, systemDefault: systemDefaultDevice)
-        let followsDefault = selected.isEmpty || selected == systemDefaultDevice?.id
-        let current = followsDefault ? choices.first : choices.first { $0.id == selected }
+        let choices = inputs.inventory.choices(selected: selected)
+        let current = choices.first { $0.id == selected }
         let parent = item("Microphone", detail: current?.name ?? "Unavailable", action: nil)
         let submenu = NSMenu()
         submenu.autoenablesItems = false
         for device in choices {
             let entry = item(device.name, detail: nil, action: #selector(selectMicrophone(_:)))
             entry.representedObject = device.id
-            entry.state = (device.id.isEmpty ? followsDefault : device.id == selected) ? .on : .off
+            entry.state = device.id == selected ? .on : .off
             submenu.addItem(entry)
         }
         parent.submenu = submenu
@@ -158,17 +149,6 @@ enum SettingsWindowSizing {
         let entry = NSMenuItem(title: title, action: nil, keyEquivalent: "")
         entry.isEnabled = false
         return entry
-    }
-
-    private func refreshDevices() {
-        Task.detached(priority: .utility) {
-            let available = InputDevice.available
-            let systemDefault = InputDevice.systemDefault
-            await MainActor.run { [weak self] in
-                self?.devices = available
-                self?.systemDefaultDevice = systemDefault
-            }
-        }
     }
 
     // MARK: Actions

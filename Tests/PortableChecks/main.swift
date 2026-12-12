@@ -53,3 +53,21 @@ for length in lengths {
     }
 }
 print("PASS \(count) synthetic audio and WAV cases")
+
+let builtIn = InputDevice(id: "A", name: "A")
+let usb = InputDevice(id: "B", name: "B")
+var inputs = InputInventory()
+let old = inputs.request()
+let fresh = inputs.request()
+inputs.accept(fresh, devices: [builtIn, usb, usb], current: usb)
+inputs.accept(old, devices: [builtIn], current: builtIn)
+precondition(inputs.choices(selected: usb.id).map(\.id) == ["", "A", "B"])
+precondition(inputs.choices(selected: "").first?.name == "System Default (B)")
+let unplug = inputs.request()
+inputs.accept(unplug, devices: [builtIn], current: builtIn)
+precondition(
+    inputs.choices(selected: usb.id).last == InputDevice(id: "B", name: "Unavailable microphone"))
+let reconnect = inputs.request()
+inputs.accept(reconnect, devices: [builtIn, usb], current: builtIn)
+precondition(inputs.choices(selected: usb.id).last == usb)
+print("PASS pin, follow default, stale refresh, unplug and reconnect")

@@ -2,9 +2,7 @@ import AVFoundation
 import AudioToolbox
 import CoreAudio
 
-struct InputDevice: Identifiable, Equatable {
-    let id: String
-    let name: String
+extension InputDevice {
     /// Physical and user-facing virtual inputs, without the private aggregate devices
     /// Core Audio creates for voice processing or default-device routing.
     static var available: [InputDevice] {
@@ -23,14 +21,16 @@ struct InputDevice: Identifiable, Equatable {
         guard let device = AVCaptureDevice.default(for: .audio), !isHiddenSystemDevice(uid: device.uniqueID, name: device.localizedName) else { return nil }
         return InputDevice(id: device.uniqueID, name: device.localizedName)
     }
-    /// One entry per microphone: the system default appears once, as the "follow default"
-    /// choice (empty ID), followed by every other input.
-    static func choices(available: [InputDevice], systemDefault: InputDevice?) -> [InputDevice] {
-        let followDefault = InputDevice(id: "", name: systemDefault?.name ?? "System Default")
-        return [followDefault] + available.filter { $0.id != systemDefault?.id }
-    }
-    static func applySelection(to engine: AVAudioEngine, deviceUID: String? = nil) throws {
-        guard let uid = deviceUID ?? UserDefaults.standard.string(forKey: "inputDeviceUID"), !uid.isEmpty else { return }
+    static func applySelection(to engine: AVAudioEngine, deviceUID: String? = nil) throws -> AudioDeviceID {
+        guard let uid = deviceUID ?? UserDefaults.standard.string(forKey: "inputDeviceUID"), !uid.isEmpty else {
+            var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+            var device = AudioDeviceID(0)
+            var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+            guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &device) == noErr, device != kAudioObjectUnknown else {
+                throw NSError(domain: "LightTTS", code: -1, userInfo: [NSLocalizedDescriptionKey: "No default microphone is available."])
+            }
+            return device
+        }
         var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyTranslateUIDToDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
         var value = uid as CFString
         var device = AudioDeviceID(0)
@@ -43,5 +43,13 @@ struct InputDevice: Identifiable, Equatable {
         }
         let status = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &device, UInt32(MemoryLayout<AudioDeviceID>.size))
         guard status == noErr else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status), userInfo: [NSLocalizedDescriptionKey: "Could not select the microphone."]) }
+        return device
+    }
+
+    static func matches(_ expected: AudioDeviceID, engine: AVAudioEngine) -> Bool {
+        guard let unit = engine.inputNode.audioUnit else { return false }
+        var actual = AudioDeviceID(0)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        return AudioUnitGetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &actual, &size) == noErr && actual == expected
     }
 }

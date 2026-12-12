@@ -5,7 +5,8 @@ swiftc --version
 bash scripts/test-audio-processing.sh
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/lightstt-portable.XXXXXX")
 trap 'rm -rf "$scratch"' EXIT
-swiftc -O Sources/LightTTSRuntime/Audio/{AudioProcessing,RecordingWAV}.swift \
+swiftc -O Sources/LightTTS/InputChoices.swift \
+    Sources/LightTTSRuntime/Audio/{AudioProcessing,RecordingWAV}.swift \
     Sources/LightTTSCore/{CancelRegistrationState,ToggleShortcutState}.swift \
     Tests/PortableChecks/main.swift -o "$scratch/check"
 "$scratch/check"

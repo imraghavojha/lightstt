@@ -1,4 +1,5 @@
 import SwiftUI
+import CoreAudio
 import AppKit
 import AVFoundation
 import ApplicationServices
@@ -6,13 +7,19 @@ import ServiceManagement
 import LightTTSCore
 
 @MainActor final class SettingsDevices: ObservableObject {
-    @Published var devices: [InputDevice] = []
-    @Published var systemDefault: InputDevice?
-    var choices: [InputDevice] {
-        InputDevice.choices(available: devices, systemDefault: systemDefault)
-    }
+    static let shared = SettingsDevices()
+    @Published private(set) var inventory = InputInventory()
     private var observers: [NSObjectProtocol] = []
-    init() {
+    private init() {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultInputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        // Process-lifetime singleton, shared by the menu and settings.
+        AudioObjectAddPropertyListenerBlock(
+            AudioObjectID(kAudioObjectSystemObject), &address, .main
+        ) { [weak self] _, _ in
+            Task { @MainActor in self?.refresh() }
+        }
         refresh()
         for name in [
             AVCaptureDevice.wasConnectedNotification, AVCaptureDevice.wasDisconnectedNotification,
@@ -24,13 +31,13 @@ import LightTTSCore
         }
     }
     deinit { for observer in observers { NotificationCenter.default.removeObserver(observer) } }
-    private func refresh() {
+    func refresh() {
+        let token = inventory.request()
         DispatchQueue.global(qos: .userInitiated).async {
             let devices = InputDevice.available
             let systemDefault = InputDevice.systemDefault
             DispatchQueue.main.async {
-                self.devices = devices
-                self.systemDefault = systemDefault
+                self.inventory.accept(token, devices: devices, current: systemDefault)
             }
         }
     }
@@ -43,12 +50,11 @@ extension SettingsView {
             Spacer()
             Menu {
                 let selected = selectedInput
-                let followsDefault = selected.isEmpty || selected == devices.systemDefault?.id
-                ForEach(devices.choices, id: \.id) { device in
+                ForEach(devices.inventory.choices(selected: selected), id: \.id) { device in
                     Button {
                         selectedInput = device.id
                     } label: {
-                        if device.id.isEmpty ? followsDefault : device.id == selected {
+                        if device.id == selected {
                             Label(device.name, systemImage: "checkmark")
                         } else {
                             Text(device.name)
