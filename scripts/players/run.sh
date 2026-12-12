@@ -7,7 +7,7 @@ sed -e '/^import LightTTSRuntime/d' -e 's/com\.apple\.Music/test.lighttts.solo/g
     -e 's/com\.spotify\.client/test.lighttts.ensemble/g' \
     Sources/LightTTS/Platform/macOS/Audio/SystemPlayerController.swift > "$tmp/Adapter.swift"
 swiftc -O -parse-as-library Sources/LightTTS/MediaPauseSession.swift Sources/LightTTSRuntime/Support/Diagnostics.swift \
-    "$tmp/Adapter.swift" scripts/players/Observe.swift -o "$tmp/Observe"
+    Sources/LightTTS/Platform/macOS/Audio/PlayerIdentity.swift "$tmp/Adapter.swift" scripts/players/Observe.swift -o "$tmp/Observe"
 clang -O2 -framework AppKit -fobjc-arc scripts/players/Player.m -o "$tmp/Player"
 for id in solo ensemble; do
     app="$tmp/$id.app/Contents"

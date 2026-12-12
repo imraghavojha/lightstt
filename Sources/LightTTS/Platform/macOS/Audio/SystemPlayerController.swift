@@ -57,8 +57,8 @@ final class SystemPlayerController: PlayerControlling {
         AutomationPlayers.supported.flatMap { _, bundle in
             NSRunningApplication.runningApplications(withBundleIdentifier: bundle).compactMap {
                 app in
-                app.launchDate.map {
-                    "\(bundle)|\(app.processIdentifier)|\($0.timeIntervalSince1970)"
+                PlayerIdentity.token(for: app).map {
+                    "\(bundle)|\(app.processIdentifier)|\($0)"
                 }
             }
         }
