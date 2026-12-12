@@ -6,11 +6,12 @@
 <div contenteditable="true" spellcheck="false"></div>
 <script>
 const fields = [...document.querySelectorAll("input,textarea,div")];
-let active, attempts, edits, expected, index, foreign, selected;
+let given, data, active, attempts, edits, expected, index, foreign, selected;
 const value = e => e.isContentEditable ? e.innerText : e.value;
 const start = "start OLD end";
 for (const field of fields) {
   field.addEventListener("paste", e => {
+    data=e.clipboardData.getData("text/plain");
     attempts++;
     if (e.target !== active) foreign++;
     if (index >= 12) e.preventDefault();
@@ -25,6 +26,7 @@ function prepare(code, payload) {
     if (field.isContentEditable) field.textContent = start;
     else field.value = start;
   }
+  given=payload; data="";
   index=code; attempts=edits=foreign=0;
   expected=code >= 12 ? start : "start " + payload + " end";
   active=fields[Math.floor(code/4)%3];
@@ -40,6 +42,8 @@ function prepare(code, payload) {
 function readback() {
   const exact = value(active) === expected;
   const siblings = fields.every(e => e === active || value(e)===start);
-  return JSON.stringify([index,attempts,edits,foreign,+exact,+siblings,+(document.activeElement===active)]);
+  return JSON.stringify([index,attempts,edits,foreign,+exact,+siblings,+(document.activeElement===active),
+      +(given===data), +(given.normalize("NFC")===data), +(expected.normalize("NFC")===value(active)),
+      data.length, given.length, value(active).length, expected.length]);
 }
 </script>

@@ -81,12 +81,21 @@ def web():
         errors = []
         for i in [0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 16, 20]:
             assert read(editor, b"READY", i) == [i]
+            assert read(editor, b"STOCK", 200 + i) == [i]
+            direct = read(editor, b"RESULT", 100 + i)
+            report("stock", direct)
+            assert read(editor, b"READY", i) == [i]
             rows, status = publish(str(editor.pid), str(i))
             time.sleep(0.1)
             result = read(editor, b"RESULT", 100 + i)
             report("dom", result)
             ok = int(i < 12)
-            if status != 0 or result != [i, 1, ok, 0, 1, 1, 1] or len(rows) != 1:
+            if (
+                status != 0
+                or result[:8] != [i, 1, ok, 0, 1, 1, 1, 1]
+                or len(rows) != 1
+                or direct != result
+            ):
                 errors.append(i)
                 continue
             (entry,) = rows

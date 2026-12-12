@@ -45,7 +45,19 @@ import WebKit
         while let line = await Task.detached(operation: { readLine() }).value, let code = Int(line)
         {
             if code == -1 { exit(0) }
-            if code < 100 {
+            if code >= 200 {
+                let expected = EditorInput.payload(code - 200)
+                let board = NSPasteboard.general
+                board.clearContents()
+                EditorInput.verify(board.setString(expected, forType: .string))
+                EditorInput.verify(
+                    board.string(forType: .string)?.utf8.elementsEqual(expected.utf8) == true)
+                EditorInput.verify(w.isKeyWindow && NSApp.isActive)
+                EditorInput.verify(
+                    NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil))
+                try await Task.sleep(nanoseconds: 490_000_000)
+                EditorInput.reply("STOCK", [code - 200])
+            } else if code < 100 {
                 let data = try JSONEncoder().encode(EditorInput.payload(code))
                 let input = String(decoding: data, as: UTF8.self)
                 w.makeKeyAndOrderFront(nil)
