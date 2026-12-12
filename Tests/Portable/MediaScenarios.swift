@@ -13,7 +13,11 @@ private final class PlaybackFixture: NowPlayingClient {
     var commands = [Bool]()
     var onProbe: (() -> Void)?
 
+    var afterProbe: (() -> Void)?
+    var onPlay: (() -> Bool)?
+
     func snapshot() -> PlayerSnapshot {
+        defer { afterProbe?() }
         onProbe?()
         guard available else { return .unavailable }
         return .readback(
@@ -28,6 +32,7 @@ private final class PlaybackFixture: NowPlayingClient {
 
     func send(play: Bool) -> Bool {
         commands.append(play)
+        if play, let onPlay { return onPlay() }
         if play ? actualPlay : actualPause {
             playing = play
             if synchronous { observer?.playbackChanged(play) }
@@ -117,6 +122,8 @@ private func checkManualChanges() throws {
 }
 
 func checkMediaScenarios() throws {
+    try checkRemoteLostReply()
+    try checkRemoteStaleSnapshot()
     try checkManualChanges()
     try checkRestartAfterManualPause()
     try checkLostReplyDuringRestart()
@@ -352,4 +359,77 @@ private func checkLostReplyDuringRestart() throws {
     precondition(
         player.commands == ["pause", "play"] && failures == 1,
         "issued a second Play after a lost reply")
+}
+
+/// A command can be delivered even if the API returns false. A restart
+/// in that gap cannot turn an unknown outcome into fresh consent.
+func checkRemoteLostReply() throws {
+    let gate = MediaGate()
+    let player = PlaybackFixture()
+    var outcomes = [RemotePlayback.Outcome]()
+    let remote = RemotePlayback(client: player, gate: gate, update: {}) { outcomes.append($0) }
+    let session = MediaPauseSession(controller: remote)
+    gate.setOperation(gate.start())
+    try session.begin()
+    var next = 0
+    player.onPlay = {
+        // The command took effect and the user paused again, without
+        // a notification. The second recording is already waiting.
+        next = gate.start()
+        return false
+    }
+    gate.setOperation(gate.stop())
+    session.end()
+    precondition(next > 0)
+    player.onPlay = nil
+    gate.setOperation(next)
+    try session.begin()
+    gate.setOperation(gate.stop())
+    session.end()
+    session.end()
+    precondition(
+        player.commands == [false, true] && !player.playing,
+        "repeated a remote Play after a lost reply")
+    precondition(
+        outcomes == [.paused, .requestedResume, .unconfirmed, .idle] && player.observer == nil)
+}
+
+/// A state/item query is assembled from independent, asynchronous replies.
+/// Make the first result stale with no notification from the player.
+func checkRemoteStaleSnapshot() throws {
+    for atStart in [true, false] {
+        for scenario in 0...3 {
+            let gate = MediaGate()
+            let player = PlaybackFixture()
+            var outcomes = [RemotePlayback.Outcome]()
+            let remote = RemotePlayback(client: player, gate: gate, update: {}) {
+                outcomes.append($0)
+            }
+            let session = MediaPauseSession(controller: remote)
+            gate.setOperation(gate.start())
+            if !atStart { try session.begin() }
+            player.afterProbe = { [unowned player] in
+                player.afterProbe = nil
+                switch scenario {
+                case 0: player.item = 2
+                case 1: player.identity[2] = "new process"
+                case 2: player.playing.toggle()
+                default: player.available = false
+                }
+            }
+            if atStart {
+                var rejected = false
+                do { try session.begin() } catch is PlayerPauseError { rejected = true }
+                precondition(rejected && player.commands.isEmpty, "paused from a stale snapshot")
+            }
+            gate.setOperation(gate.stop())
+            session.end()
+            session.end()
+            precondition(
+                player.commands == (atStart ? [] : [false]), "played from a stale snapshot")
+            precondition(!outcomes.contains(.resumed) && !outcomes.contains(.requestedResume))
+            precondition(atStart || outcomes.last == .relinquished)
+            precondition(player.observer == nil)
+        }
+    }
 }
