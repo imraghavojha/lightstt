@@ -1,15 +1,16 @@
 import Foundation
 
-/// One posted paste, at most two Accessibility reads and one terminal receipt.
+/// One posted paste, bounded Accessibility reads and one terminal receipt.
 /// A slow editor may need time to consume the clipboard. That extra time never
 /// authorizes sending Return to an editor the user might now be typing in.
 public final class PasteObservation: @unchecked Sendable {
-    public enum Result: Sendable { case observed, pending, rejected }
-    private enum Purpose { case evidence, restoration, send }
+    public enum Result: Sendable { case observed, pending, unchanged, rejected }
+    private enum Purpose { case evidence, restoration, nextWrite, send }
     private typealias Waiter = CheckedContinuation<Bool, Never>
     private let lock = NSLock()
     private let timeout: DispatchSourceTimer
     private let deadline: DispatchTime
+    private let deferredCheck: DispatchTime
     private let sendDeadline: DispatchTime
     private let record: @Sendable (Bool) -> Void
     private var confirmed: Bool?
@@ -23,6 +24,7 @@ public final class PasteObservation: @unchecked Sendable {
         self.record = record
         let posted = DispatchTime.now()
         deadline = posted + duration
+        deferredCheck = posted + .milliseconds(1500)
         sendDeadline = min(deadline, posted + .milliseconds(550))
         timeout = DispatchSource.makeTimerSource(queue: queue)
         timeout.schedule(deadline: deadline)
@@ -70,6 +72,8 @@ public final class PasteObservation: @unchecked Sendable {
 
     public func confirmation() async -> Bool { await wait(.evidence) }
 
+    func waitBeforeNextWrite() async { _ = await wait(.nextWrite) }
+
     func waitBeforeRestore() async { _ = await wait(.restoration) }
 
     func confirmedReturnDeadline() async -> DispatchTime? {
@@ -87,10 +91,21 @@ public final class PasteObservation: @unchecked Sendable {
             switch attempt(self) {
             case .observed: finish(true)
             case .rejected: finish(false)
-            case .pending:
+            case .pending, .unchanged:
                 queue.asyncAfter(deadline: .now() + .milliseconds(135)) { [self] in
                     guard current else { return finish(false) }
-                    finish(attempt(self) == .observed)
+                    let result = attempt(self)
+                    // A responsive editor can queue a paste without changing
+                    // selection or length. Protect that clipboard until one
+                    // late read. A mismatch or a secure field is always final.
+                    guard result == .unchanged, deferredCheck < deadline, .now() < deferredCheck
+                    else {
+                        return finish(result == .observed)
+                    }
+                    queue.asyncAfter(deadline: deferredCheck) { [self] in
+                        guard current else { return finish(false) }
+                        finish(attempt(self) == .observed)
+                    }
                 }
             }
         }

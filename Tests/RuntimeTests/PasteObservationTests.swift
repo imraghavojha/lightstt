@@ -138,3 +138,37 @@ extension PasteObservationTests {
         }
     }
 }
+
+extension PasteObservationTests {
+    @MainActor
+    func testDeferredEditorCanConfirmOnceAfterTheReturnWindow() async {
+        let recorder = Recorder()
+        let observation = PasteObservation(duration: .seconds(3)) { recorder.record($0) }
+        let receipt = SubmissionReceipt()
+        receipt.submit(observing: observation)
+        observation.observe { _ in recorder.next() < 3 ? .unchanged : .observed }
+        let next = Task { await receipt.waitBeforeNextWrite() }
+        let restore = Task { await receipt.waitBeforeRestore() }
+        let send = await receipt.confirmedReturnDeadline()
+        XCTAssertNil(send)
+        XCTAssertTrue(receipt.awaitingPaste)
+        let accepted = await receipt.observedPaste()
+        await next.value
+        await restore.value
+        XCTAssertTrue(accepted)
+        XCTAssertFalse(receipt.awaitingPaste)
+        XCTAssertEqual(recorder.results, [true])
+        XCTAssertEqual(recorder.calls, 3)
+    }
+
+    @MainActor
+    func testMismatchAfterUnchangedSelectionIsTerminal() async {
+        let recorder = Recorder()
+        let observation = PasteObservation(duration: .seconds(3)) { recorder.record($0) }
+        observation.observe { _ in recorder.next() == 1 ? .unchanged : .rejected }
+        let accepted = await observation.confirmation()
+        XCTAssertFalse(accepted)
+        XCTAssertEqual(recorder.results, [false])
+        XCTAssertEqual(recorder.calls, 2)
+    }
+}

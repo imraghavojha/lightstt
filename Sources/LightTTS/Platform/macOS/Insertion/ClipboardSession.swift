@@ -17,11 +17,19 @@ final class ClipboardSession: TranscriptClipboard {
     private let restoration = PasteRestoration<Snapshot>()
     private var restored: (from: Int, to: Int)?
     private var task: Task<Void, Never>?
+    private weak var previous: SubmissionReceipt?
+    private var handingOff = false
     private let delay: UInt64
 
     init(board: NSPasteboard, delay: UInt64 = 810_000_000) {
         self.board = board
         self.delay = delay
+    }
+
+    func prepareForDelivery() async {
+        guard let previous, previous.awaitingPaste else { return }
+        handingOff = true
+        await previous.waitBeforeNextWrite()
     }
 
     func receipt() -> SubmissionReceipt {
@@ -67,7 +75,9 @@ final class ClipboardSession: TranscriptClipboard {
         receipt: SubmissionReceipt? = nil
     ) throws -> Int {
         let item = transcriptPasteboardItem(text, allowClipboardHistory: allowClipboardHistory)
-        guard board.changeCount == capture.count, receipt?.mayPublish() != false else {
+        guard board.changeCount == capture.count, receipt?.mayPublish() != false,
+            !handingOff || previous?.awaitingPaste != true
+        else {
             throw FocusError.superseded
         }
         let saved = restoration.original(currentCount: capture.count) { capture.original ?? [] }
@@ -86,6 +96,8 @@ final class ClipboardSession: TranscriptClipboard {
             board.changeCount == count
         else { throw FocusError.superseded }
         Diagnostics.shared.record(.clipboardVerified)
+        previous = receipt
+        handingOff = false
         restoration.published(count: count, original: saved, restore: capture.original != nil)
         guard capture.original != nil else { return count }
         task = Task { [weak self, delay] in
@@ -95,6 +107,11 @@ final class ClipboardSession: TranscriptClipboard {
             // bounded readback settle before replacing the pasteboard contents.
             if self.board.changeCount == count {
                 await receipt?.waitBeforeRestore()
+                // Let an already waiting delivery inherit the original. Keep
+                // rollback bounded even if the next delivery fails or cancels.
+                if self.handingOff, !Task.isCancelled {
+                    do { try await Task.sleep(nanoseconds: delay) } catch { return }
+                }
             }
             guard !Task.isCancelled else { return }
             self.task = nil

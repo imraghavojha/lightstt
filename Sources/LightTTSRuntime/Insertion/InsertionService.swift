@@ -55,7 +55,11 @@ public final class InsertionService: InsertionServicing {
                     warning: "Clipboard write failed. Find the transcript in Library.")
             }
         }
-        if !autoPaste { return copy() }
+        await clipboard.prepareForDelivery()
+        if !autoPaste {
+            guard isCurrent() else { return InsertionOutcome(delivery: .skipped) }
+            return copy()
+        }
 
         let result = await focus.result()
         guard isCurrent() else { return InsertionOutcome(delivery: .skipped) }
