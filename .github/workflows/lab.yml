@@ -316,3 +316,4 @@ jobs:
         with:
           persist-credentials: false
       - run: SEND_TRIALS=1 scripts/lab/delivery.sh
+      - run: scripts/runtime-tests.sh --filter PasteObservationTests

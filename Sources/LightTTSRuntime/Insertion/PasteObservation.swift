@@ -12,7 +12,8 @@ public final class PasteObservation: @unchecked Sendable {
     private let deadline: DispatchTime
     private let deferredCheck: DispatchTime
     private let sendDeadline: DispatchTime
-    private let lastSendCheck: DispatchTime
+    private let reservedSendCheck: DispatchTime
+    private let finalSendCheck: DispatchTime
     private let record: @Sendable (Bool) -> Void
     private var confirmed: Bool?
     private var waiters: [Purpose: Waiter] = [:]
@@ -26,7 +27,8 @@ public final class PasteObservation: @unchecked Sendable {
         let posted = DispatchTime.now()
         deadline = posted + duration
         deferredCheck = posted + .milliseconds(1500)
-        lastSendCheck = posted + .milliseconds(445)
+        reservedSendCheck = posted + .milliseconds(445)
+        finalSendCheck = posted + .milliseconds(490)
         sendDeadline = min(deadline, posted + .milliseconds(550))
         timeout = DispatchSource.makeTimerSource(queue: queue)
         timeout.schedule(deadline: deadline)
@@ -102,19 +104,24 @@ public final class PasteObservation: @unchecked Sendable {
                     // Two reads before 200 ms miss deferred editors. Reserve
                     // the second for the Return window if the cursor has not
                     // moved and send-on-Shift is actually awaiting proof.
-                    if .now() < lastSendCheck, lastSendCheck < sendDeadline,
+                    if .now() < reservedSendCheck, reservedSendCheck < sendDeadline,
                         lock.withLock({ waiters[.send] != nil }), changed?() != true
                     {
-                        queue.asyncAfter(deadline: lastSendCheck) { [self] in retry(attempt) }
+                        queue.asyncAfter(deadline: reservedSendCheck) { [self] in
+                            retry(attempt, reserveLast: changed != nil)
+                        }
                     } else {
-                        retry(attempt)
+                        retry(attempt, reserveLast: changed != nil)
                     }
                 }
             }
         }
     }
 
-    private func retry(_ attempt: @escaping @Sendable (PasteObservation) -> Result) {
+    private func retry(
+        _ attempt: @escaping @Sendable (PasteObservation) -> Result,
+        reserveLast: Bool = false
+    ) {
         guard current else { return finish(false) }
         let result = attempt(self)
         // A responsive editor can queue a paste without changing selection
@@ -123,6 +130,30 @@ public final class PasteObservation: @unchecked Sendable {
         guard result == .unchanged, deferredCheck < deadline, .now() < deferredCheck else {
             return finish(result == .observed)
         }
+        // A cursor hint can be transient. Preserve one last opportunity
+        // for a changed editor inside the original deadline. Never post a
+        // second paste or take a metadata change as proof of insertion.
+        // A second hint can spend the last 60 ms on metadata alone. Go
+        // straight to the exact read. When the first hint arrived early,
+        // use the original reserved slot and leave time to post Return.
+        let next = DispatchTime.now() < reservedSendCheck ? reservedSendCheck : finalSendCheck
+        if reserveLast, .now() < next, next < sendDeadline,
+            lock.withLock({ waiters[.send] != nil })
+        {
+            queue.asyncAfter(deadline: next) { [self] in
+                guard current else { return finish(false) }
+                if .now() < sendDeadline, lock.withLock({ waiters[.send] != nil }) {
+                    retry(attempt)
+                } else {
+                    deferConfirmation(attempt)
+                }
+            }
+            return
+        }
+        deferConfirmation(attempt)
+    }
+
+    private func deferConfirmation(_ attempt: @escaping @Sendable (PasteObservation) -> Result) {
         queue.asyncAfter(deadline: deferredCheck) { [self] in
             guard current else { return finish(false) }
             finish(attempt(self) == .observed)
