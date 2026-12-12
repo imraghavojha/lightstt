@@ -541,3 +541,14 @@ jobs:
           test "$(uname -m)" = arm64
           Tests/LightTTSTests/run-checks.sh
           swift test --filter History
+  editor-clients:
+    if: contains(github.event.head_commit.message, '[editors]')
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/editors/run.sh textedit
+      - if: always()
+        run: scripts/editors/run.sh web

@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<style>input, textarea, div {width: 620px; height: 100px; font: 16px monospace; white-space: pre-wrap; overflow:auto;}</style>
+<input spellcheck="false"><textarea spellcheck="false"></textarea>
+<div contenteditable="true" spellcheck="false"></div>
+<script>
+const fields = [...document.querySelectorAll("input,textarea,div")];
+let active, attempts, edits, expected, index, foreign, selected;
+const value = e => e.isContentEditable ? e.innerText : e.value;
+const start = "start OLD end";
+for (const field of fields) {
+  field.addEventListener("paste", e => {
+    attempts++;
+    if (e.target !== active) foreign++;
+    if (index >= 12) e.preventDefault();
+  });
+  field.addEventListener("input", e => {
+    edits++;
+    if (e.target !== active) foreign++;
+  });
+}
+function prepare(code, payload) {
+  for (const field of fields) {
+    if (field.isContentEditable) field.textContent = start;
+    else field.value = start;
+  }
+  index=code; attempts=edits=foreign=0;
+  expected=code >= 12 ? start : "start " + payload + " end";
+  active=fields[Math.floor(code/4)%3];
+  active.focus();
+  if (active.isContentEditable) {
+    const range=document.createRange();
+    range.setStart(active.firstChild,6); range.setEnd(active.firstChild,9);
+    getSelection().removeAllRanges(); getSelection().addRange(range);
+  } else active.setSelectionRange(6,9);
+  selected=active.isContentEditable ? getSelection().toString() : active.value.slice(active.selectionStart,active.selectionEnd);
+  return document.activeElement===active && selected==="OLD";
+}
+function readback() {
+  const exact = value(active) === expected;
+  const siblings = fields.every(e => e === active || value(e)===start);
+  return JSON.stringify([index,attempts,edits,foreign,+exact,+siblings,+(document.activeElement===active)]);
+}
+</script>
