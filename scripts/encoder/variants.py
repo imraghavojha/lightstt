@@ -123,7 +123,10 @@ def projections(spec, steps):
 def variant(spec, key):
     if key == 'control':
         return
-    if key == 'softmax':
+    if key == 'dispatch':
+        from conditional import conditional
+        conditional(spec, 48)
+    elif key == 'softmax':
         keep_softmax(spec, 48)
     elif key == 'sum':
         full_reduction(spec, 48)

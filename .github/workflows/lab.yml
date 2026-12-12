@@ -50,7 +50,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        variant: [softmax, projections, sum]
+        variant: [dispatch]
     steps:
       - uses: actions/checkout@v6
         with:

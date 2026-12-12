@@ -62,6 +62,11 @@ def trials():
         elif i % 7 == 0:
             signal = array('f', (v + rng.uniform(-.025, .025) for v in signal))
         yield signal.tobytes()
+    if sys.argv[3] == 'dispatch':
+        lengths = [60161, 61439, 61440, 61441, 122880, 183000, 238720, 239999, 240000]
+        for n in lengths + [rng.randint(60161, 240000) for _ in range(22)]:
+            start = rng.randint(0, len(speech)-n)
+            yield speech[start:start+n].tobytes()
 
 
 original = Engine(root / 'Encoder.mlmodelc', 188, 'default')
@@ -84,7 +89,9 @@ try:
             worst = max(worst, max(abs(x-y) for x, y in zip(array('f', a), array('f', b))))
     for engine in (original, short):
         report(engine.role + '.first', engine.times[0])
-        report(engine.role + '.warm_encoder_wall_resources', summary(engine.times[1:]))
+        report(engine.role + '.warm_encoder_wall_resources', summary(engine.times[1:63]))
+        if len(engine.times) > 63:
+            report(engine.role + '.larger_windows', summary(engine.times[63:]))
     report('differing_lengths', sorted(changed_lengths))
     report('total_calls_differing_calls_values_differing_values_max_abs', [i+1, different, values, diff_values, worst])
 finally:
