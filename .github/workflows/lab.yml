@@ -135,3 +135,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: scripts/lab/live-cost.sh
+  library-index:
+    if: contains(github.event.head_commit.message, '[library-index]')
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/compare-index.sh --cost

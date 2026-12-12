@@ -32,24 +32,28 @@ public final class HistoryPersistence {
         named name: String, bytes: Int = 0, write: @escaping (FileHandle) throws -> Void
     ) {
         pending[name] = Pending(bytes: bytes) { url in
-            let folder = url.deletingLastPathComponent()
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            var path = folder.appendingPathComponent(".recording-XXXXXX").path.utf8CString
-            let fd = path.withUnsafeMutableBufferPointer { mkstemp($0.baseAddress!) }
-            guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-            let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-            do {
-                try write(file)
-                try file.close()
-                let status = path.withUnsafeBufferPointer { rename($0.baseAddress!, url.path) }
-                guard status == 0 else {
-                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-                }
-            } catch {
-                try? file.close()
-                _ = path.withUnsafeBufferPointer { unlink($0.baseAddress!) }
-                throw error
+            try Self.writeAtomically(to: url, write)
+        }
+    }
+
+    public static func writeAtomically(to url: URL, _ write: (FileHandle) throws -> Void) throws {
+        let folder = url.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var path = folder.appendingPathComponent(".lighttts-XXXXXX").path.utf8CString
+        let fd = path.withUnsafeMutableBufferPointer { mkstemp($0.baseAddress!) }
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        do {
+            try write(file)
+            try file.close()
+            let status = path.withUnsafeBufferPointer { rename($0.baseAddress!, url.path) }
+            guard status == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
             }
+        } catch {
+            try? file.close()
+            _ = path.withUnsafeBufferPointer { unlink($0.baseAddress!) }
+            throw error
         }
     }
 
@@ -58,16 +62,22 @@ public final class HistoryPersistence {
     public func save(_ history: Data, in folder: URL, fallback: URL?) -> (
         folder: URL, fellBack: Bool, error: Error?
     ) {
+        save(in: folder, fallback: fallback) { try writer(history, $0) }
+    }
+
+    public func save(in folder: URL, fallback: URL?, index: (URL) throws -> Void) -> (
+        folder: URL, fellBack: Bool, error: Error?
+    ) {
         do {
             if fallback != nil && !FileManager.default.fileExists(atPath: folder.path) {
                 throw CocoaError(.fileNoSuchFile)
             }
-            try write(history, in: folder)
+            try write(index, in: folder)
             return (folder, false, nil)
         } catch {
             guard let fallback, fallback != folder else { return (folder, false, error) }
             do {
-                try write(history, in: fallback)
+                try write(index, in: fallback)
                 return (fallback, true, nil)
             } catch {
                 return (fallback, true, error)
@@ -75,13 +85,13 @@ public final class HistoryPersistence {
         }
     }
 
-    private func write(_ history: Data, in folder: URL) throws {
+    private func write(_ index: (URL) throws -> Void, in folder: URL) throws {
         for (name, save) in pending {
             try save.write(
                 folder.appendingPathComponent("Recordings", isDirectory: true)
                     .appendingPathComponent(name))
         }
-        try writer(history, folder.appendingPathComponent("history.json"))
+        try index(folder.appendingPathComponent("history.json"))
         pending.removeAll()
     }
 }

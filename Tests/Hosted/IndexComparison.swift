@@ -1,0 +1,145 @@
+import Foundation
+@main
+struct Study {
+    static func entry(_ n: Int, repeats: Int) -> HistoryEntry {
+        var record = HistoryEntry(
+            text: String(n) + "\n"
+                + String(
+                    repeating: "Words e\u{301} 🎵 \"test\" \\ // [], : { } . dictation проверка 资料",
+                    count: abs(repeats)),
+            date: Date(timeIntervalSinceReferenceDate: 800000000 + Double(n)))
+        if repeats < 0 {
+            var state = UInt64(n + 16123)
+            var unique = [UInt8]()
+            for _ in 0..<(abs(repeats) * 76) {
+                state = state &* 6364136223846793005 &+ 1442695040888963407
+                unique.append(UInt8(45 + (state >> 32) % 78))
+            }
+            record.text = String(decoding: unique, as: UTF8.self)
+        }
+        record.mode = "Voice to text"
+        record.modelName = "Test"
+        record.inputName = "Fixture"
+        record.recordingDuration = 48.9
+        record.processingDuration = 0.59
+        record.waveform = (0..<48).map { i in Float((i * 31 + n * 7) % 71) / 71 }
+        record.segments = (0..<7).map { i in
+            RecordingSegment(start: Double(i) + 0.1, end: Double(i) + 0.8)
+        }
+        record.audioFile = record.id.uuidString + ".wav"
+        return record
+    }
+    // Compare independently re-encoded bytes. Decomposed text and changes
+    // to fields other than text must survive a save involving a cache hit.
+    static func verify(_ data: Data, _ intended: [HistoryEntry]) throws {
+        let loaded = try JSONDecoder().decode([HistoryEntry].self, from: data)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let actual = try encoder.encode(loaded)
+        let expected = try encoder.encode(intended)
+        precondition(actual == expected)
+    }
+
+    static func regressions() throws {
+        let writer = HistoryIndex()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("history.json")
+        var items = (0..<500).map { entry($0, repeats: $0 == 499 ? 1_024 : 4) }
+        let fields = Mirror(reflecting: items[0]).children.compactMap(\.label)
+        precondition(
+            fields == [
+                "id", "text", "date", "audioFile", "inputName", "modelName", "recordingDuration",
+                "processingDuration", "mode", "segments", "waveform",
+            ], "Add coverage for each new field")
+        func roundTrip() throws {
+            try writer.save(items, to: file)
+            try verify(Data(contentsOf: file), items)
+        }
+        try roundTrip()
+        for i in 0..<60 {
+            let n = (i * 37) % items.count
+            switch i % 12 {
+            case 0:
+                items[n].text = "é"
+                items[n].inputName = "é"
+                try roundTrip()
+                items[n].text = "e\u{301}"
+                items[n].inputName = "e\u{301}"
+            case 1: items[n].id = items[n + 1].id
+            case 2: items[n].modelName = nil
+            case 3: items[n].recordingDuration = Double(i)
+            case 4: items[n].processingDuration = nil
+            case 5: items[n].mode = "Awaiting retry"
+            case 6: items[n].audioFile = nil
+            case 7: items[n].segments = []
+            case 8: items[n].waveform = [0, 1, Float(i) / 97]
+            case 9:
+                items.removeLast()
+                items.insert(entry(i, repeats: -7), at: 0)
+            case 10:
+                var changed = try Data(contentsOf: file)
+                changed[600] ^= 1
+                try changed.write(to: file)
+            default: try Data([0x5b, 0x5d]).write(to: file)
+            }
+            try roundTrip()
+        }
+        let before = try Data(contentsOf: file)
+        items[302].processingDuration = Double.nan
+        do {
+            try writer.save(items, to: file)
+            preconditionFailure("non-finite metadata was saved")
+        } catch is EncodingError {}
+        let after = try Data(contentsOf: file)
+        precondition(before == after)
+        let files = try FileManager.default.contentsOfDirectory(atPath: root.path)
+        precondition(files == ["history.json"])
+        items[302].processingDuration = nil
+        try roundTrip()
+        items = []
+        try roundTrip()
+        print(
+            "PASS 500-entry streaming index, canonical spelling, damaged/stale bytes, metadata, atomic failure and retry"
+        )
+    }
+
+    static func main() throws {
+        let args = CommandLine.arguments
+        guard args.count != 1 else { return try regressions() }
+        let count = Int(args[2])!
+        let repeats = Int(args[3])!
+        let trials = Int(args[4])!
+        let writer = HistoryIndex()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("history.json")
+        var records = (0..<count).map { entry($0, repeats: repeats) }
+        print("READY")
+        fflush(stdout)
+        precondition(readLine() == "begin")
+        var times = [Double]()
+        for i in 0..<trials {
+            records.insert(entry(count + i, repeats: repeats), at: 0)
+            records.removeLast()
+            if i % 7 == 3 {
+                records[0].text = "\u{00e9}"
+                records[1].text = "e\u{301}"
+                records[count - 1].mode = nil
+            }
+            let t = DispatchTime.now().uptimeNanoseconds
+            if args[1] == "stock" {
+                try JSONEncoder().encode(records).write(to: file, options: .atomic)
+            } else {
+                try writer.save(records, to: file)
+            }
+            times.append(Double(DispatchTime.now().uptimeNanoseconds - t) / 1e6)
+        }
+        let bytes = (try FileManager.default.attributesOfItem(atPath: file.path)[.size]) as! Int
+        print("DONE", bytes, times)
+        fflush(stdout)
+        precondition(readLine() == "verify")
+        try verify(Data(contentsOf: file), records)
+    }
+}

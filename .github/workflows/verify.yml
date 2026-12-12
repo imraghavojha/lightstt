@@ -17,6 +17,7 @@ jobs:
       - run: swift --version && scripts/portable.sh --mutate
       - run: scripts/runtime-tests.sh
       - run: scripts/compare-archive.sh
+      - run: scripts/compare-index.sh
   native:
     runs-on: macos-26
     timeout-minutes: 35
@@ -30,6 +31,7 @@ jobs:
           swift --version
       - run: scripts/ci-model.sh
       - run: scripts/portable.sh
+      - run: scripts/compare-index.sh
       - run: Tests/LightTTSTests/run-checks.sh
       - id: build
         run: swift build

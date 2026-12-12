@@ -2,7 +2,7 @@ import Foundation
 import LightTTSCore
 import LightTTSRuntime
 
-struct HistoryEntry: Codable, Identifiable {
+struct HistoryEntry: Codable, Identifiable, Equatable {
     var id = UUID()
     var text: String
     let date: Date
@@ -38,6 +38,7 @@ final class HistoryArchive: @unchecked Sendable {
     }
 
     private let queue = DispatchQueue(label: "com.lighttts.history", qos: .utility)
+    private let index = HistoryIndex()
     private let persistence = HistoryPersistence()
     private var pending: [UUID: Metadata] = [:]
 
@@ -92,20 +93,13 @@ final class HistoryArchive: @unchecked Sendable {
                     }
                 }
             }
-            let result: SaveResult
             let metadata = recording.flatMap { pending[$0.id] }
-            do {
-                let data = try JSONEncoder().encode(entries)
-                let write = persistence.save(
-                    data, in: url.deletingLastPathComponent(), fallback: fallback)
-                result = SaveResult(
-                    url: url, fellBack: write.fellBack, error: write.error, metadata: metadata,
-                    outstanding: persistence.pendingCount, retainedBytes: persistence.pendingBytes)
-            } catch {
-                result = SaveResult(
-                    url: url, fellBack: false, error: error, metadata: metadata,
-                    outstanding: persistence.pendingCount, retainedBytes: persistence.pendingBytes)
+            let write = persistence.save(in: url.deletingLastPathComponent(), fallback: fallback) {
+                try index.save(entries, to: $0)
             }
+            let result = SaveResult(
+                url: url, fellBack: write.fellBack, error: write.error, metadata: metadata,
+                outstanding: persistence.pendingCount, retainedBytes: persistence.pendingBytes)
             DispatchQueue.main.async { completion(result) }
         }
     }

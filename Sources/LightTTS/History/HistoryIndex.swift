@@ -1,0 +1,128 @@
+#if canImport(CryptoKit)
+    import CryptoKit
+#elseif os(Linux)
+    import SystemSHA
+#endif
+import Foundation
+import LightTTSCore
+
+/// Owned by HistoryArchive's serial queue. The existing JSON array remains
+/// readable by older releases. Reuse unchanged rows only when both the value
+/// and a digest of the actual bytes in the old file match. No second copy of
+/// the encoded library is kept in memory.
+final class HistoryIndex {
+    private struct Row {
+        let entry: HistoryEntry
+        let offset: Int
+        let count: Int
+        let digest: Data
+
+        func matches(_ value: HistoryEntry) -> Bool {
+            // Swift String equality allows canonical equivalence. A second
+            // transcription may differ in the exact UTF-8 the user received.
+            func exact(_ lhs: String?, _ rhs: String?) -> Bool {
+                guard let lhs, let rhs else { return lhs == nil && rhs == nil }
+                return lhs.utf8.elementsEqual(rhs.utf8)
+            }
+            return entry == value && exact(entry.text, value.text)
+                && exact(entry.modelName, value.modelName)
+                && exact(entry.inputName, value.inputName)
+                && exact(entry.mode, value.mode) && exact(entry.audioFile, value.audioFile)
+        }
+    }
+
+    private var rows: [UUID: Row] = [:]
+    private static let block = 64 * 1024
+
+    private static func digest(_ bytes: Data) -> Data {
+        #if canImport(CryptoKit)
+            return Data(SHA256.hash(data: bytes))
+        #elseif os(Linux)
+            var hash = [UInt8](repeating: 0, count: Int(SHA256_DIGEST_LENGTH))
+            _ = bytes.withUnsafeBytes {
+                SHA256($0.baseAddress?.assumingMemoryBound(to: UInt8.self), bytes.count, &hash)
+            }
+            return Data(hash)
+        #endif
+    }
+
+    /// One bounded read-ahead buffer for adjacent rows. Short reads, a
+    /// truncated file or external changes simply cost a fresh JSON encoding.
+    private struct Reader {
+        let fd: Int32
+        private var start = 0
+        private var bytes = Data()
+        init(url: URL, enabled: Bool) {
+            fd = enabled ? open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK) : -1
+        }
+
+        mutating func read(_ row: Row) -> Data? {
+            guard fd >= 0, row.count <= block else { return nil }
+            if row.offset < start || row.offset + row.count > start + bytes.count {
+                start = row.offset
+                bytes.count = block
+                let count = bytes.withUnsafeMutableBytes {
+                    pread(fd, $0.baseAddress!, block, off_t(start))
+                }
+                bytes.count = max(0, count)
+                guard count >= row.count else { return nil }
+            }
+            let index = row.offset - start
+            let value = bytes[index..<(index + row.count)]
+            guard digest(value) == row.digest else { return nil }
+            return value
+        }
+    }
+
+    func save(_ entries: [HistoryEntry], to file: URL) throws {
+        let encoder = JSONEncoder()
+        var reader = Reader(url: file, enabled: !rows.isEmpty)
+        defer { if reader.fd >= 0 { close(reader.fd) } }
+        var next = [UUID: Row](minimumCapacity: entries.count)
+        // On any write failure, release old snapshots including deleted rows.
+        var replaced = false
+        defer { if !replaced { rows.removeAll() } }
+        try HistoryPersistence.writeAtomically(to: file) { output in
+            var staging = Data()
+            staging.reserveCapacity(Self.block)
+            var offset = 0
+            func flush() throws {
+                try output.write(contentsOf: staging)
+                offset += staging.count
+                staging.removeAll(keepingCapacity: true)
+            }
+
+            staging.append(0x5b)
+            for (i, entry) in entries.enumerated() {
+                if i > 0 { staging.append(0x2c) }
+                let start = offset + staging.count
+                let encoded: Data
+                let hash: Data
+                if let previous = rows[entry.id], previous.matches(entry),
+                    let bytes = reader.read(previous)
+                {
+                    encoded = bytes
+                    hash = previous.digest
+                } else {
+                    encoded = try encoder.encode(entry)
+                    hash = encoded.count <= Self.block ? Self.digest(encoded) : Data()
+                }
+                if encoded.count <= Self.block {
+                    next[entry.id] = Row(
+                        entry: entry, offset: start, count: encoded.count, digest: hash)
+                }
+                if staging.count + encoded.count > Self.block { try flush() }
+                if encoded.count >= Self.block {
+                    try output.write(contentsOf: encoded)
+                    offset += encoded.count
+                } else {
+                    staging.append(encoded)
+                }
+            }
+            staging.append(0x5d)
+            try flush()
+        }
+        replaced = true
+        rows = next
+    }
+}
