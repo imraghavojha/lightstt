@@ -159,6 +159,14 @@ struct Sequences {
                 board.writes.isEmpty && result.delivery == .historyOnly && !receipt.submitted,
                 "overwrote newer clipboard")
         }
+        let repeated = FocusTicket {
+            FocusResult(target: nil, disposition: .unavailable)
+        }
+        let first = await service.deliver("fixture", to: repeated, autoPaste: false) { true }
+        let duplicate = await service.deliver("fixture", to: repeated, autoPaste: false) { true }
+        precondition(
+            first.delivery == .copied && duplicate.delivery == .skipped && board.writes.count == 1,
+            "duplicate publication")
         let traces = 100_000
         let requested = CommandLine.arguments.dropFirst().first
         let single = requested.flatMap(Int.init)
