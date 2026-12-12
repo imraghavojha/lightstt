@@ -7,7 +7,10 @@ import LightTTSRuntime
 /// take survives the next record/cancel and is no longer owned by its session.
 @MainActor
 final class HistoryLibrary {
-    private let archive = HistoryArchive()
+    private lazy var archive = HistoryArchive { [weak self] in
+        Diagnostics.shared.record(.historyFailed)
+        self?.warning = "Some old audio files could not be removed. Check the Library folder."
+    }
     private let fixedFolder: URL?
     private let models: ModelSession
     private let recording: () -> Bool
@@ -390,10 +393,10 @@ final class HistoryLibrary {
     }
 
     func flush() async {
-        await archive.flush()
+        await archive.flush(final: closed)
         if closed && needsRetry {
             retry()
-            await archive.flush()
+            await archive.flush(final: closed)
         }
     }
 }
