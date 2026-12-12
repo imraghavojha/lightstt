@@ -85,9 +85,15 @@ final class SystemPlayerController: PlayerControlling {
     // Keep only an ephemeral in-process hash for the lifetime of the claim.
     private var tracks: [String: Int] = [:]
 
+    func preparePause(_ player: String) {
+        // The player can change tracks without a notification while the pause
+        // reply is pending. A read after the command cannot establish ownership.
+        tracks[player] = track(player)
+    }
+
     func observedPause(_ player: String) {
         intent.observedPause(player)
-        tracks[player] = track(player)
+        if !ownershipValid(player) { intent.cancel(player) }
     }
 
     func ownershipValid(_ player: String) -> Bool {
@@ -176,7 +182,6 @@ final class SystemPlayerController: PlayerControlling {
         }
     }
     func pause(_ player: String) -> Bool {
-        tracks.removeValue(forKey: player)
         intent.begin(player)
         let sent = send(eventClass(player), "Paus", player: player) != nil
         if !sent { intent.cancel(player) }
