@@ -19,9 +19,16 @@
     [[NSDistributedNotificationCenter defaultCenter] postNotificationName:event
         object:nil userInfo:values deliverImmediately:YES];
 }
-- (void)reply {
+- (void)snapshot:(unsigned char *)target {
     unsigned char status[] = {stopped ? 2 : (playing ? 1 : 0), pauses, resumes, reads, errors};
+    memcpy(target, status, sizeof(status));
+}
+- (void)reply {
+#ifndef LOCAL_SENDER
+    unsigned char status[5];
+    [self snapshot:status];
     if (write(STDOUT_FILENO, status, sizeof(status)) != sizeof(status)) exit(13);
+#endif
 }
 - (void)control:(unsigned char)command {
     if (command == 'q') exit(0);
@@ -87,6 +94,7 @@
             forEventClass:operation.unsignedIntValue == 'getd' ? 'core' : (second ? 'spfy' : 'hook')
             andEventID:operation.unsignedIntValue];
     }
+#ifndef LOCAL_SENDER
     [self reply];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
         unsigned char c;
@@ -96,8 +104,22 @@
         }
         exit(0);
     });
+#endif
 }
 @end
+#ifdef LOCAL_SENDER
+static Player *local;
+void prepareLocalPlayer(void) {
+    local = [Player new];
+    [local applicationDidFinishLaunching:nil];
+}
+void commandLocalPlayer(unsigned char key, unsigned char *result) {
+    dispatch_sync(dispatch_get_main_queue(), ^{
+        [local control:key];
+        [local snapshot:result];
+    });
+}
+#else
 int main(void) {
     @autoreleasepool {
         if (!getenv("GITHUB_ACTIONS") || !getenv("RUNNER_ENVIRONMENT") ||
@@ -110,3 +132,4 @@ int main(void) {
         (void)delegate;
     }
 }
+#endif

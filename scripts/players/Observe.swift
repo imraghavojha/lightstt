@@ -6,40 +6,59 @@ func report(_ label: String, _ values: [Int]) {
     fflush(stdout)
 }
 
-final class Receiver {
-    let process = Process()
-    let input = Pipe()
-    let output = Pipe()
-    init(_ path: String) throws {
-        process.executableURL = URL(fileURLWithPath: path)
-        process.standardInput = input
-        process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
-        try process.run()
-        _ = status()
+#if LOCAL_SENDER
+    final class Receiver {
+        let enabled: Bool
+        init(enabled: Bool) { self.enabled = enabled }
+        @discardableResult func command(_ key: Character) -> [Int] {
+            var values = [UInt8](repeating: 0, count: 5)
+            if enabled { commandLocalPlayer(key.asciiValue!, &values) }
+            return values.map(Int.init)
+        }
     }
-    func status() -> [Int] {
-        let bytes = output.fileHandleForReading.readData(ofLength: 5)
-        guard bytes.count == 5 else { exit(35) }
-        return bytes.map(Int.init)
+#else
+    final class Receiver {
+        let process = Process()
+        let input = Pipe()
+        let output = Pipe()
+        init(_ path: String) throws {
+            process.executableURL = URL(fileURLWithPath: path)
+            process.standardInput = input
+            process.standardOutput = output
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            _ = status()
+        }
+        func status() -> [Int] {
+            let bytes = output.fileHandleForReading.readData(ofLength: 5)
+            guard bytes.count == 5 else { exit(35) }
+            return bytes.map(Int.init)
+        }
+        @discardableResult func command(_ key: Character) -> [Int] {
+            input.fileHandleForWriting.write(Data([key.asciiValue!]))
+            return status()
+        }
+        func quit() {
+            try? input.fileHandleForWriting.close()
+            process.waitUntilExit()
+        }
     }
-    @discardableResult func command(_ key: Character) -> [Int] {
-        input.fileHandleForWriting.write(Data([key.asciiValue!]))
-        return status()
-    }
-    func quit() {
-        try? input.fileHandleForWriting.close()
-        process.waitUntilExit()
-    }
-}
 
+#endif
 @main
 enum Observe {
     static func run() throws -> Int32 {
-        let first = try Receiver(CommandLine.arguments[1])
-        defer { first.quit() }
-        let second = try Receiver(CommandLine.arguments[2])
-        defer { second.quit() }
+        #if LOCAL_SENDER
+            let first = Receiver(enabled: true)
+            let second = Receiver(enabled: false)
+            let processes = 1
+        #else
+            let processes = 2
+            let first = try Receiver(CommandLine.arguments[1])
+            defer { first.quit() }
+            let second = try Receiver(CommandLine.arguments[2])
+            defer { second.quit() }
+        #endif
         let controller = SystemPlayerController()
         let gate = MediaGate()
         let player = PlayerMediaController(players: controller, gate: gate) {
@@ -47,38 +66,42 @@ enum Observe {
         }
         let session = MediaPauseSession(controller: player)
         var targets = controller.runningPlayers().sorted()
-        for _ in 0..<30 where targets.count < 2 {
+        for _ in 0..<30 where targets.count < processes {
             Thread.sleep(forTimeInterval: 0.05)
             targets = controller.runningPlayers().sorted()
         }
-        for (receiver, identifier) in [
-            (first, "test.lighttts.solo"), (second, "test.lighttts.ensemble"),
-        ] {
-            let app = NSRunningApplication(processIdentifier: receiver.process.processIdentifier)
-            let running = NSRunningApplication.runningApplications(withBundleIdentifier: identifier)
-            let pid = receiver.process.processIdentifier
-            let byName = NSAppleEventDescriptor(bundleIdentifier: identifier)
-            let byPid = NSAppleEventDescriptor(processIdentifier: pid)
-            let statuses = [byName, byPid].map { target in
-                Int(
-                    AEDeterminePermissionToAutomateTarget(
-                        target.aeDesc, typeWildCard, typeWildCard, false))
+        #if !LOCAL_SENDER
+            for (receiver, identifier) in [
+                (first, "test.lighttts.solo"), (second, "test.lighttts.ensemble"),
+            ] {
+                let app = NSRunningApplication(
+                    processIdentifier: receiver.process.processIdentifier)
+                let running = NSRunningApplication.runningApplications(
+                    withBundleIdentifier: identifier)
+                let pid = receiver.process.processIdentifier
+                let byName = NSAppleEventDescriptor(bundleIdentifier: identifier)
+                let byPid = NSAppleEventDescriptor(processIdentifier: pid)
+                let statuses = [byName, byPid].map { target in
+                    Int(
+                        AEDeterminePermissionToAutomateTarget(
+                            target.aeDesc, typeWildCard, typeWildCard, false))
+                }
+                report("preflight", statuses)
+                let matched = running.filter { $0.processIdentifier == pid }
+                report(
+                    "registration",
+                    [
+                        running.count, matched.count, app != nil ? 1 : 0,
+                        app?.bundleIdentifier == identifier ? 1 : 0,
+                        app?.launchDate != nil ? 1 : 0, app?.isFinishedLaunching == true ? 1 : 0,
+                    ])
             }
-            report("preflight", statuses)
-            let matched = running.filter { $0.processIdentifier == pid }
-            report(
-                "registration",
-                [
-                    running.count, matched.count, app != nil ? 1 : 0,
-                    app?.bundleIdentifier == identifier ? 1 : 0,
-                    app?.launchDate != nil ? 1 : 0, app?.isFinishedLaunching == true ? 1 : 0,
-                ])
-        }
+        #endif
         report("registered", [targets.count])
-        guard targets.count == 2 else { return 41 }
+        guard targets.count == processes else { return 41 }
         let authorization = targets.map { controller.authorized($0) ? 1 : 0 }
         report("authorized", authorization)
-        guard authorization == [1, 1] else { return 42 }
+        guard authorization == [Int](repeating: 1, count: processes) else { return 42 }
         var errors = 0
         for code: Character in ["a", "d", "p", "u", "t", "s", "r", "e", "i", "j", "n", "a"] {
             var paused = 0
@@ -107,7 +130,7 @@ enum Observe {
             let expectedFailure = code == "e" || code == "i"
             let changed = !expectedFailure && code != "p"
             let shouldResume = changed && !["u", "t", "s"].contains(code)
-            let paired = code == "a" ? 1 : 0
+            let paired = code == "a" ? processes - 1 : 0
             let requested = shouldResume ? 1 : 0
             let restored = shouldResume && code != "j" ? 1 : 0
             var ok = failed == expectedFailure && paused == (changed ? 1 : 0) + paired
@@ -128,6 +151,9 @@ enum Observe {
         precondition(ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted")
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.accessory)
+        #if LOCAL_SENDER
+            prepareLocalPlayer()
+        #endif
         DispatchQueue.global(qos: .userInitiated).async {
             do { exit(try run()) } catch { exit(40) }
         }

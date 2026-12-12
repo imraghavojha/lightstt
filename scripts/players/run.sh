@@ -6,9 +6,16 @@ tmp=$(mktemp -d)
 sed -e '/^import LightTTSRuntime/d' -e 's/com\.apple\.Music/test.lighttts.solo/g' \
     -e 's/com\.spotify\.client/test.lighttts.ensemble/g' \
     Sources/LightTTS/Platform/macOS/Audio/SystemPlayerController.swift > "$tmp/Adapter.swift"
+if [[ ${1:-} == --local ]]; then
+    clang -O2 -DLOCAL_SENDER -c -fobjc-arc scripts/players/Player.m -o "$tmp/Player.o"
+    swiftc -O -parse-as-library -D LOCAL_SENDER -import-objc-header scripts/players/Local.h "$tmp/Player.o" \
+        Sources/LightTTS/MediaPauseSession.swift Sources/LightTTSRuntime/Support/Diagnostics.swift \
+        Sources/LightTTS/Platform/macOS/Audio/PlayerIdentity.swift "$tmp/Adapter.swift" scripts/players/Observe.swift -o "$tmp/Player"
+else
 swiftc -O -parse-as-library Sources/LightTTS/MediaPauseSession.swift Sources/LightTTSRuntime/Support/Diagnostics.swift \
     Sources/LightTTS/Platform/macOS/Audio/PlayerIdentity.swift "$tmp/Adapter.swift" scripts/players/Observe.swift -o "$tmp/Observe"
 clang -O2 -framework AppKit -fobjc-arc scripts/players/Player.m -o "$tmp/Player"
+fi
 for id in solo ensemble; do
     app="$tmp/$id.app/Contents"
     mkdir -p "$app/MacOS"
@@ -25,6 +32,20 @@ for id in solo ensemble; do
 PLIST
     codesign --force --sign - "$tmp/$id.app"
 done
+if [[ ${1:-} == --local ]]; then
+    python3 - "$tmp/solo.app/Contents/MacOS/Player" "$tmp/ensemble.app/Contents/MacOS/Player" <<'PY'
+import subprocess, sys, re
+status=[]
+for executable in sys.argv[1:]:
+    out=subprocess.run([executable],capture_output=True,timeout=50)
+    for line in out.stdout.splitlines():
+        if re.fullmatch(rb'LAB player\.[a-z]+ \[[0-9, -]+\]',line):
+            print(line.decode(),flush=True)
+    status.append(out.returncode)
+assert status==[0,0], f'local comparison {status}'
+PY
+    exit
+fi
 app="$tmp/Observer.app/Contents"
 mkdir -p "$app/MacOS"
 cp "$tmp/Observe" "$app/MacOS/Observe"
