@@ -164,7 +164,22 @@ final class HALInput: @unchecked Sendable {
         }
     }
 
+    // A running AUHAL can still answer with its negotiated format just
+    // after a device changes profiles. Read the device clock separately
+    // on the control lane, including at Stop, never on the render thread.
+    private func clockMatches() -> Bool {
+        guard let device else { return false }
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyNominalSampleRate,
+            mScope: kAudioDevicePropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var rate: Float64 = 0
+        var size = UInt32(MemoryLayout.size(ofValue: rate))
+        return AudioObjectGetPropertyData(device, &address, 0, nil, &size, &rate) == noErr
+            && size == MemoryLayout.size(ofValue: rate) && rate == format.sampleRate
+    }
+
     var healthy: Bool {
+        guard clockMatches() else { return false }
         switch source {
         case .device(let client): return client.matches(format)
         case .unit(let unit):
