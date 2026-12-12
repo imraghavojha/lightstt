@@ -31,7 +31,7 @@ for file, before, after, invariant in [
     ('MediaPauseSession.swift', 'confirmed == "paused", players.ownershipValid(player)', 'confirmed == "paused"', 'changed item while awaiting paused reply'),
     ('MediaPauseSession.swift', 'state == "paused", players.ownershipValid(player)', 'state == "paused"', 'unintended or missing resume'),
     ('MediaPauseSession.swift', 'guard fresh == "playing" else', 'guard fresh != "dummy" else', 'claimed a manual pause'),
-    ('MediaPauseSession.swift', 'guard confirmed == "paused" else', 'guard confirmed != "dummy" else', 'played after a manual change'),
+    ('MediaPauseSession.swift', 'guard confirmed == "paused",', 'guard confirmed != "dummy",', 'played after a manual change'),
     ('MediaPauseSession.swift', 'observe("paused", for: player)', 'true', 'unobserved pause'),
 ]:
     source = next(f for f in files if f.name == file)
