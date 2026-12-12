@@ -44,12 +44,12 @@ private struct DeviceVolume: OutputVolumeControlling {
         return [UInt32(1), 2].compactMap { channel in read(channel).map { (channel, $0) } }
     }
 
-    func setVolume(_ value: Float, channel: UInt32) {
-        guard attached else { return }
+    func setVolume(_ value: Float, channel: UInt32) -> Bool {
+        guard attached else { return false }
         var property = address(channel)
         var target = value
-        _ = AudioObjectSetPropertyData(
-            object, &property, 0, nil, UInt32(MemoryLayout<Float>.size), &target)
+        return AudioObjectSetPropertyData(
+            object, &property, 0, nil, UInt32(MemoryLayout<Float>.size), &target) == noErr
     }
 }
 

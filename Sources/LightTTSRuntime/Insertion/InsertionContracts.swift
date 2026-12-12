@@ -42,6 +42,20 @@ public struct FocusResult: Sendable {
         return await observation.confirmation()
     }
 
+    public var awaitingPaste: Bool { observation?.current == true }
+
+    public func waitBeforeNextWrite() async {
+        await observation?.waitBeforeNextWrite()
+    }
+
+    public func waitBeforeRestore() async {
+        await observation?.waitBeforeRestore()
+    }
+
+    public func confirmedReturnDeadline() async -> DispatchTime? {
+        await observation?.confirmedReturnDeadline()
+    }
+
     public func submit(observing observation: PasteObservation? = nil) {
         guard !submitted else { return }
         self.observation = observation
@@ -98,6 +112,8 @@ public protocol FocusCapturing {
 
 @MainActor
 public protocol TranscriptClipboard {
+    /// A prior Command-V can still be waiting for the published value.
+    func prepareForDelivery() async
     func write(_ text: String, allowClipboardHistory: Bool) throws
 
     /// A system clipboard can call another process while preparing a write.
@@ -106,6 +122,8 @@ public protocol TranscriptClipboard {
 }
 
 public extension TranscriptClipboard {
+    func prepareForDelivery() async {}
+
     /// The service has already checked this ticket for synchronous sinks.
     func write(_ text: String, allowClipboardHistory: Bool, for receipt: SubmissionReceipt) throws {
         try write(text, allowClipboardHistory: allowClipboardHistory)

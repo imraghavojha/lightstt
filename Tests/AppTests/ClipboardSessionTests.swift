@@ -133,3 +133,38 @@ final class ClipboardSessionTests: XCTestCase {
         }
     }
 }
+
+extension ClipboardSessionTests {
+    func testPendingPasteProtectsPublishedValueUntilReadAndRespectsTakeover() async throws {
+        for mode in ["read", "copy", "supersede", "timeout"] {
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            let owner = ClipboardSession(board: board, delay: 20_000_000)
+            try owner.write("original", allowClipboardHistory: true)
+            let receipt = owner.receipt()
+            let snapshot = try ClipboardSession.capture(board, restore: true)
+            try owner.publish(
+                "pending", allowClipboardHistory: false, capture: snapshot, receipt: receipt)
+            let check = PasteObservation(duration: .milliseconds(mode == "timeout" ? 450 : 2500)) {
+                _ in
+            }
+            receipt.submit(observing: check)
+            try await Task.sleep(nanoseconds: 80_000_000)
+            XCTAssertEqual(board.string(forType: .string), "pending")
+            if mode == "copy" {
+                board.clearContents()
+                XCTAssertTrue(board.setString("manual", forType: .string))
+            }
+            if mode == "supersede" {
+                try owner.write("manual", allowClipboardHistory: true)
+            }
+            if mode != "timeout" { check.observe { _ in .observed } }
+            let evidence = await receipt.observedPaste()
+            XCTAssertEqual(evidence, mode != "timeout")
+            await owner.finish()
+            XCTAssertEqual(
+                board.string(forType: .string),
+                mode == "read" || mode == "timeout" ? "original" : "manual")
+        }
+    }
+}

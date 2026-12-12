@@ -1,3 +1,4 @@
+import LightTTSCore
 import LightTTSRuntime
 import AppKit
 import Foundation
@@ -11,6 +12,61 @@ enum LaunchTrace { static func mark(_ text: String) {} }
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
         return url
     }
+    @MainActor static func testFailedQuit() async throws {
+        let controller = AppController()
+        let fm = FileManager.default
+        let folder = controller.historyURL.deletingLastPathComponent()
+        let blocked = folder.appendingPathComponent("Recordings")
+        precondition(folder.lastPathComponent == "LightTTS-Fixture" && !fm.fileExists(atPath: folder.path))
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: folder) }
+        try Data([3]).write(to: blocked)
+        let take = HistoryEntry(text: "retained", date: Date())
+        let samples: [Float] = [0, 0.5, -0.25, 0.125, 0]
+        controller.recordings.commit(take, samples: samples)
+        var replies: [Bool] = []
+        var prompts = 0
+        let delegate = AppDelegate(controller: controller, terminationReply: { replies.append($0) },
+                                   unsavedDecision: {
+            prompts += 1
+            precondition(controller.recordings.needsRetry)
+            switch prompts {
+            case 1:
+                precondition(replies.isEmpty)
+                return .stay
+            case 2:
+                precondition(replies == [false])
+                return .retry // Drive still unavailable.
+            case 3:
+                precondition(replies == [false])
+                try! fm.moveItem(at: blocked, to: folder.appendingPathComponent("previous"))
+                return .retry
+            default: preconditionFailure("unexpected quit prompt")
+            }
+        })
+        for attempt in 1...2 {
+            precondition(delegate.applicationShouldTerminate(.shared) == .terminateLater)
+            precondition(delegate.applicationShouldTerminate(.shared) == .terminateLater)
+            controller.start()
+            precondition(controller.state == "idle")
+            for _ in 0..<5000 where replies.count < attempt { try await Task.sleep(nanoseconds: 1_000_000) }
+            if attempt == 1 {
+                precondition(replies == [false] && controller.recordings.needsRetry)
+                controller.start()
+                precondition(controller.state == "recording", "cancel quit must re-arm capture")
+                controller.cancel()
+            }
+        }
+        precondition(replies == [false, true] && prompts == 3, "termination must reply once per request")
+        precondition(!controller.recordings.needsRetry, "quit allowed with unsaved audio")
+        let saved = try JSONDecoder().decode([HistoryEntry].self, from: Data(contentsOf: controller.historyURL))
+        // The UI fixture supplies three entries at launch. Check all four.
+        precondition(saved.count == 4 && saved.first?.id == take.id && Set(saved.map(\.id)).count == 4)
+        let read = try AudioFileReader.read(controller.historyAudioURL(saved[0])!)
+        precondition(read == samples)
+        print("failed quit, resume, repeated writes, prior history and exact audio passed")
+    }
+
     @MainActor static func main() async throws {
         precondition(focusDisposition(role: "AXTextField", subrole: "AXSecureTextField", secureInput: false) == .secure)
         precondition(focusDisposition(role: "AXSecureTextField", subrole: nil, secureInput: false) == .secure)
@@ -45,11 +101,16 @@ enum LaunchTrace { static func mark(_ text: String) {} }
         exec /usr/bin/python3 -c '
         import json, os, sys, time
         out = os.fdopen(int(os.environ["LIGHTTTS_REPLY_FD"]), "wb", buffering=0)
+        answered = 0
         for line in sys.stdin:
             command = json.loads(line)
             action = command["action"]
             os.write(1, b"log before\n{}\n")
-            if action == "invalid":
+            if action == "transcribe":
+                body = [{}, {"text": None}, {"text": ""}, {"text": "recovered"}][answered]
+                answered += 1
+                out.write(json.dumps(dict(body, id=command["id"])).encode() + b"\n")
+            elif action == "invalid":
                 out.write(b"\xff\n")
             elif action == "oversized":
                 out.write(b"x" * (17 * 1024 * 1024) + b"\n")
@@ -73,6 +134,24 @@ enum LaunchTrace { static func mark(_ text: String) {} }
             let recovered = try await responsive.request(action: "warm")
             precondition(recovered == "ok", "reader must recover after bad frame")
         }
+        // Warm-up succeeds without a transcript. A matching transcription
+        // reply must explicitly say what it produced, including real silence.
+        var acceptedMissing = 0
+        for _ in 0..<2 {
+            do {
+                _ = try await responsive.transcribe(samples: [0.25])
+                acceptedMissing += 1
+            } catch {
+                precondition(error.localizedDescription.contains("missing text"))
+            }
+            precondition(responsive.isRunning)
+        }
+        let silent = try await responsive.transcribe(samples: [0.25])
+        let recovered = try await responsive.transcribe(samples: [0.25])
+        precondition(silent.isEmpty && recovered == "recovered")
+        print("LAB reply.missing", [acceptedMissing, 2])
+        fflush(stdout)
+        guard acceptedMissing == 0 else { exit(4) }
         responsive.terminate()
         let audioScript = try script(#"""
         exec /usr/bin/python3 -c '
@@ -167,6 +246,7 @@ enum LaunchTrace { static func mark(_ text: String) {} }
         }
         setenv("LIGHTTTS_TEST_AUDIO", wav.path, 1)
         UserDefaults.standard.set(false, forKey: "pushToTalk")
+        try await testFailedQuit()
         let priorWindow = UserDefaults.standard.object(forKey: "recordingWindow")
         defer { if let priorWindow { UserDefaults.standard.set(priorWindow, forKey: "recordingWindow") } else { UserDefaults.standard.removeObject(forKey: "recordingWindow") } }
         UserDefaults.standard.set("Classic", forKey: "recordingWindow")

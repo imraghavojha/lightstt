@@ -1,7 +1,7 @@
 name: Apple Silicon experiments
 on:
   push:
-    branches: [cloud/lightstt-axbatch-dec12, cloud/lightstt-publish-dec12, cloud/lightstt-lab-dec12, cloud/lightstt-encoder-dec12, cloud/lightstt-native-dec12, cloud/lightstt-dictation-dec12, cloud/lightstt-media-dec12]
+    branches: [cloud/lightstt-lab-dec12, cloud/lightstt-encoder-dec12, cloud/lightstt-native-dec12, cloud/lightstt-axbatch-dec12, cloud/lightstt-media-dec12]
 permissions:
   contents: read
 jobs:
@@ -307,22 +307,237 @@ jobs:
           persist-credentials: false
       - run: scripts/virtual/fixture.sh levels
       - run: LEVELS=1 scripts/virtual/run.sh
-  receipt-timings:
-    if: contains(github.event.head_commit.message, '[receipts]')
+  release-series:
+    if: contains(github.event.head_commit.message, '[v3-series]')
     runs-on: macos-26
-    timeout-minutes: 14
+    timeout-minutes: 115
     steps:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
           persist-credentials: false
-      - run: scripts/receipts/run.sh
-  editor-parity:
-    if: contains(github.event.head_commit.message, '[editor-semantics]')
+      - run: |
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+          swift --version
+          sysctl hw.memsize hw.ncpu
+          python3 scripts/lab/model.py
+      - run: scripts/lab/releases.sh series
+      - if: always()
+        run: python3 scripts/lab/model.py
+  release-confirmation:
+    if: contains(github.event.head_commit.message, '[v3-confirmation]')
     runs-on: macos-26
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: |
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+          swift --version
+          sysctl hw.memsize hw.ncpu
+          python3 scripts/lab/model.py
+      - run: scripts/lab/releases.sh confirmation
+      - if: always()
+        run: python3 scripts/lab/model.py
+  direct-fallback:
+    if: contains(github.event.head_commit.message, '[fallback]')
+    runs-on: macos-26
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/virtual/oracle.sh
+      - run: scripts/virtual/fixture.sh
+      - run: DUAL=1 scripts/virtual/run.sh
+  virtual-soak:
+    if: contains(github.event.head_commit.message, '[virtual-soak]')
+    runs-on: macos-26
+    timeout-minutes: 125
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/virtual/fixture.sh speech
+      - run: python3 scripts/lab/model.py
+      - run: LIGHTTTS_SOAK=yes scripts/virtual/speech.sh
+      - if: always()
+        run: python3 scripts/lab/model.py
+  virtual-rate:
+    if: contains(github.event.head_commit.message, '[rate]')
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/virtual/fixture.sh rate
+      - run: PROFILE=1 RATE=1 scripts/virtual/run.sh
+  model-rotations:
+    if: contains(github.event.head_commit.message, '[rotations]')
+    runs-on: macos-26
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/ci-model.sh && python3 scripts/lab/model.py
+      - run: LAB_ROTATIONS=1 scripts/lab/exercise.sh
+      - if: always()
+        run: scripts/ci-model.sh && python3 scripts/lab/model.py
+  return-trials:
+    if: contains(github.event.head_commit.message, '[return-trials]')
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: SEND_TRIALS=1 scripts/lab/delivery.sh
+  raw-continuity:
+    if: contains(github.event.head_commit.message, '[raw-continuity]')
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/virtual/fixture.sh
+      - run: RAW_AUDIT=1 DUAL=1 scripts/virtual/run.sh
+  virtual-endurance:
+    if: contains(github.event.head_commit.message, '[virtual-endurance]')
+    runs-on: macos-26
+    timeout-minutes: 245
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/virtual/fixture.sh speech
+      - run: python3 scripts/lab/model.py
+      - run: LIGHTTTS_SOAK=extended scripts/virtual/speech.sh
+      - if: always()
+        run: python3 scripts/lab/model.py
+  sustained-input:
+    if: contains(github.event.head_commit.message, '[sustained-input]')
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: LAB_SUSTAINED=yes scripts/virtual/fixture.sh speech
+      - run: LAB_SUSTAINED=yes scripts/lab/live-cost.sh
+  source-audit:
+    if: contains(github.event.head_commit.message, '[source-audit]')
+    runs-on: macos-26
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: LAB_SUSTAINED=yes scripts/virtual/fixture.sh speech
+      - run: SOURCE_AUDIT=1 LAB_SUSTAINED=yes scripts/lab/live-cost.sh
+  packet-endurance:
+    if: contains(github.event.head_commit.message, '[packet-endurance]')
+    runs-on: macos-26
+    timeout-minutes: 245
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/virtual/fixture.sh speech
+      - run: python3 scripts/lab/model.py
+      - run: |
+          src=$(mktemp -d)
+          git archive HEAD | tar -x -C "$src"
+          python3 scripts/virtual/packet_trace.py "$src"
+          cd "$src"
+          SOAK_SOURCE=1 LIGHTTTS_SOAK=extended SUSTAINED_PCM="$RUNNER_TEMP/utterance/signal.pcm" scripts/virtual/speech.sh
+      - if: always()
+        run: python3 scripts/lab/model.py
+  clipboard-race:
+    if: contains(github.event.head_commit.message, '[clipboard-race]')
+    runs-on: macos-26
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/lab/clipboard-race.sh
+  clipboard-compatibility:
+    if: contains(github.event.head_commit.message, '[clipboard-compatibility]')
+    runs-on: macos-15
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - run: scripts/semantics/run.sh
+      - run: scripts/lab/clipboard-race.sh
+  recipient-race:
+    if: contains(github.event.head_commit.message, '[recipient-race]')
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: TARGET_RACE=1 scripts/lab/focus-changes.sh
+  recipient-safety:
+    if: contains(github.event.head_commit.message, '[recipient-safety]')
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-26]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: TARGET_SAFETY=1 TARGET_RACE=1 scripts/lab/focus-changes.sh
+  migration:
+    if: contains(github.event.head_commit.message, '[migration]')
+    runs-on: macos-26
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/compare-index.sh
+  asset-probe:
+    if: contains(github.event.head_commit.message, '[asset-probe]')
+    runs-on: macos-26
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: test "$(uname -m)" = arm64 && scripts/model-files.sh --mutate && scripts/lab/asset-cost.sh
+  quit-alert:
+    if: contains(github.event.head_commit.message, '[quit-alert]')
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/lab/quit-alert.sh
+  quit-safety:
+    if: contains(github.event.head_commit.message, '[quit-safety]')
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          test "$(uname -m)" = arm64
+          Tests/LightTTSTests/run-checks.sh
+          swift test --filter History

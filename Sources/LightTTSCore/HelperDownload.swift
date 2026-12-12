@@ -40,14 +40,7 @@ public enum HelperDownload {
         defer { posix_spawnattr_destroy(&attributes) }
         try check(posix_spawn_file_actions_init(&actions))
         defer { posix_spawn_file_actions_destroy(&actions) }
-        var signals = sigset_t()
-        sigemptyset(&signals)
-        try check(posix_spawnattr_setsigmask(&attributes, &signals))
-        var flags = Int16(POSIX_SPAWN_SETSIGMASK)
-        #if canImport(Darwin)
-            flags |= Int16(POSIX_SPAWN_CLOEXEC_DEFAULT)
-        #endif
-        try check(posix_spawnattr_setflags(&attributes, flags))
+        try HelperProcess.configure(&attributes)
         // Downloads get no live helper pipes, and no file names or server
         // errors are written to user-facing logs.
         for fd in [STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO] {

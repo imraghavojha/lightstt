@@ -7,11 +7,15 @@ public final class CapturedAudio {
     public let deviceUID: String
     public let driver: any CaptureDriver
     public let interrupted: Bool
+    /// Both clocks advanced without matching frames. A timing gap does not
+    /// tell us which sounds, if any, were missing from the input.
+    public let timingGap: InputClock.Interval
     public init(pcm: PCM16k, deviceUID: String, driver: any CaptureDriver) {
         self.pcm = pcm
         self.deviceUID = deviceUID
         self.driver = driver
         self.interrupted = driver.interrupted
+        timingGap = driver.timingGap
     }
 }
 
@@ -31,6 +35,7 @@ public protocol CaptureDriver: AnyObject {
     /// Seal input synchronously. Drain work may complete on a later main-actor turn.
     func finish(_ completion: @escaping @MainActor @Sendable (PCM16k) -> Void)
     var interrupted: Bool { get }
+    var timingGap: InputClock.Interval { get }
 }
 
 extension CaptureDriver {
@@ -39,12 +44,15 @@ extension CaptureDriver {
     }
 
     public var interrupted: Bool { false }
+    public var timingGap: InputClock.Interval { .none }
     public func seal() {}
 }
 
 @MainActor
 public protocol CaptureDriverFactory {
     func makeDriver() -> any CaptureDriver
+    /// A new driver, optionally using a more compatible setup after a failed open.
+    func makeRetryDriver() -> any CaptureDriver
     /// Optional one-shot hint for an attached pin that has no input stream yet.
     /// The next open still has to verify the hardware.
     func onInputReady(_ uid: String, _ ready: @escaping @MainActor () -> Void) -> (
@@ -53,6 +61,8 @@ public protocol CaptureDriverFactory {
 }
 
 extension CaptureDriverFactory {
+    public func makeRetryDriver() -> any CaptureDriver { makeDriver() }
+
     public func onInputReady(_ uid: String, _ ready: @escaping @MainActor () -> Void) -> (
         any ScheduledCancellation
     )? { nil }

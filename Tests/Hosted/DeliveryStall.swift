@@ -31,6 +31,7 @@ enum DeliveryStall {
         let count = NSPasteboard.general.changeCount
         armed = true
         var warm = true
+        var released = true
         func begin(_ i: Int) async {
             let previous = waiting.count
             app.start()
@@ -58,6 +59,7 @@ enum DeliveryStall {
             await Probe.delay(500)
             if app.exerciseLoaded != Probe.primary { warm = false }
             Probe.require(NSPasteboard.general.changeCount == count)
+            if !FixtureOwnership.shared.observed(i) { released = false }
             Probe.step("cancel-" + String(i))
             await Probe.delay(150)
         }
@@ -83,8 +85,32 @@ enum DeliveryStall {
             app.history.count == 2 && app.history[0].text == text && app.history[1].id == first)
         Probe.require(app.exerciseLoaded == Probe.primary)
         await Probe.wait { app.history.allSatisfy { app.historyAudioURL($0) != nil } }
+        Probe.require(FixtureOwnership.shared.observed(5) && released)
         Probe.step("copied")
         await Probe.delay(200)
         RunLoop.main.perform { MainActor.assumeIsolated { NSApp.terminate(nil) } }
+    }
+}
+
+/// Track release itself, not an attempt to cancel or dequeue an operation.
+final class FixtureOwnership: @unchecked Sendable {
+    static let shared = FixtureOwnership()
+    private let lock = NSLock()
+    private var drivers = 0
+    private var released = 0
+    private var live = 0
+    func mapped() { lock.withLock { live += 1 } }
+    func unmapped() {
+        lock.withLock {
+            live -= 1
+            released += 1
+        }
+    }
+    func dropped() { lock.withLock { drivers += 1 } }
+    func observed(_ i: Int) -> Bool {
+        let values = lock.withLock { [drivers, released, live] }
+        print("LEASE", i, values[0], values[1], values[2])
+        fflush(stdout)
+        return values == [i, i, 0]
     }
 }
