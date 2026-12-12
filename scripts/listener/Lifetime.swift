@@ -73,6 +73,12 @@ private final class BlockStored {
             precondition(
                 AudioObjectRemovePropertyListenerBlock(device, &property, destination, block)
                     == noErr)
+        case 5:
+            let subscription = LTHALObservation(
+                object: device, property: key,
+                queue: destination, handler: { _, _ in ticket.fired() })
+            precondition(subscription != nil)
+            withExtendedLifetime(subscription) {}
         default: fatalError()
         }
     }
@@ -83,7 +89,8 @@ private final class BlockStored {
         return Ticket.totals + values.map(Int.init)
     }
     static func main() {
-        for mode in [2, 0, 1, 3, 4, 4, 3, 1, 0, 2] {
+        var failed = false
+        for mode in [2, 5, 0, 1, 3, 4, 4, 3, 1, 0, 2, 5] {
             let before = census()
             let began = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID)
             for _ in 0..<500 { autoreleasepool { one(mode) } }
@@ -92,6 +99,8 @@ private final class BlockStored {
             let after = census()
             print("LAB listener.delta", [mode, 500] + zip(after, before).map(-) + [Int(cpu)])
             fflush(stdout)
+            if [2, 5].contains(mode) && after[0] != before[0] { failed = true }
         }
+        if failed { exit(61) }
     }
 }

@@ -37,11 +37,9 @@ for i in "${!names[@]}"; do
     echo "$name $sha"
     echo "$name $sha" >> "$tmp/sources.txt"
     # Reuse the identical dependency build, never the previous revision's app sources.
-    for path in Package.swift Package.resolved; do
-        git show "$revision:$path" | cmp "$src/$path" -
-    done
     mv "$src/Sources" "$tmp/old-$name"
-    git archive "$revision" Sources scripts/build-app.sh | tar -x -C "$src"
+    git archive "$revision" Package.swift Sources scripts/build-app.sh | tar -x -C "$src"
+    python3 scripts/lab/check_manifest.py "$revision" "$src"
     if [[ -f "$src/Sources/LightTTSEngine/main.swift" ]]; then
         mv "$src/Sources/LightTTSEngine/main.swift" "$src/Sources/LightTTSEngine/Helper.swift"
     fi

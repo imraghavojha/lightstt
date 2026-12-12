@@ -103,6 +103,9 @@ for path in (app / "Views").rglob("*.swift"):
 for path in app.rglob("*.swift"):
     if path != app / "Platform/macOS/Insertion/ClipboardSession.swift":
         forbid(path, [r"\.(?:writeObjects|clearContents)\s*\("])
+    # Block identity must survive both calls to Core Audio. Keep registration
+    # and removal in the small native owner, including level observation.
+    forbid(path, [r"\bAudioObject(?:Add|Remove)PropertyListener(?:Block)?\s*\("])
     # Device selection is per capture. Never reroute other applications.
     if path != app / "Platform/macOS/Audio/SystemVolume.swift":
         forbid(path, [r"\bAudioObjectSetPropertyData\s*\("])
@@ -131,6 +134,7 @@ def verify_rules():
         (app / "AppController.swift", "Thread.sleep(forTimeInterval: 0.5)"),
         (app / "AppController.swift", "insertionService.deliver()"),
         (app / "AudioCapture.swift", "AudioObjectSetPropertyData()"),
+        (app / "AudioCapture.swift", "AudioObjectAddPropertyListenerBlock()"),
         (app / "AudioCapture.swift", "Timer.publish(every: 1, on: .main, in: .common)"),
         (app / "FocusTarget.swift", "NSPasteboard.general.clearContents()"),
         (runtime / "Support/Diagnostics.swift", "func record(_ text: String) {}"),
