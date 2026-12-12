@@ -77,3 +77,13 @@ jobs:
       - run: scripts/lab/exercise.sh
       - if: always()
         run: scripts/ci-model.sh && python3 scripts/lab/model.py
+  history-roundtrip:
+    if: contains(github.event.head_commit.message, '[roundtrip]')
+    runs-on: macos-26
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: scripts/lab/roundtrip.sh
