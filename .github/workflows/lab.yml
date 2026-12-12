@@ -245,4 +245,5 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - run: scripts/virtual/oracle.sh
       - run: scripts/virtual/fixture.sh
