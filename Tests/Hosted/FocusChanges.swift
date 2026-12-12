@@ -263,11 +263,25 @@ import LightTTSRuntime
                 let ticket = FocusTicket(shiftHeldAtStop: swapping == 2, receipt: saved.receipt) {
                     await saved.result()
                 }
+                var submissions = 0
+                saved.receipt.onSubmit = { submissions += 1 }
                 let outcome = await service.deliver(token, to: ticket, autoPaste: true) { true }
                 let observed = await saved.receipt.observedPaste()
                 await ClipboardSession.shared.finish()
                 let posted = outcome.delivery == .posted
+                require(swapping == -1)
                 require(posted == saved.receipt.submitted)
+                require(submissions == (posted ? 1 : 0))
+                require(posted || outcome.delivery == .historyOnly)
+                if posted {
+                    let duplicate = await service.deliver(token, to: ticket, autoPaste: true) {
+                        true
+                    }
+                    require(duplicate.delivery == .skipped && submissions == 1)
+                }
+                if let warning = outcome.warning {
+                    require(warning.contains("Library") && warning.contains("Focus changed"))
+                }
                 signal("warned", outcome.warning == nil ? 0 : 1)
                 signal("posted", (posted ? 10 : 0) + (observed ? 1 : 0))
                 swapping = -1

@@ -73,7 +73,11 @@ if [[ ${TARGET_RACE:-} == 1 ]]; then
     /usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier test.lighttts.other' "$tmp/Other.app/Contents/Info.plist"
     codesign --force --deep --sign - "$tmp/Other.app"
     cd "$tmp"
-    VIRTUAL_RUNNER=yes python3 -u "$root/scripts/lab/target_race.py"
+    if [[ ${TARGET_SAFETY:-} == 1 ]]; then
+        VIRTUAL_RUNNER=yes python3 -u "$root/scripts/lab/target_safety.py"
+    else
+        VIRTUAL_RUNNER=yes python3 -u "$root/scripts/lab/target_race.py"
+    fi
     exit
 fi
 cd "$tmp"

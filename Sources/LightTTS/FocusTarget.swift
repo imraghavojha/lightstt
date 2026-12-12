@@ -150,7 +150,7 @@ final class FocusTarget: @unchecked Sendable {
     // NSWorkspace can lag the Window Server while this app's run loop
     // is occupied. Query the foreground process across the IPC boundary.
     private func hasLiveFocus() -> Bool {
-        precondition(!Thread.isMainThread)
+        guard !Thread.isMainThread else { return false }
         guard
             let value = Self.attribute(
                 AXUIElementCreateSystemWide(), kAXFocusedApplicationAttribute),
