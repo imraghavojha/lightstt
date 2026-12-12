@@ -143,11 +143,10 @@ final class AudioCapture: @unchecked Sendable {
 
     // The file path is already sealed by the append lock. The actual hardware
     // path always runs behind any previously scheduled conversion.
-    func finish(_ complete: @escaping @MainActor @Sendable ([Float]) -> Void) {
-        guard claimSamples() else { Task { @MainActor in complete([]) }; return }
+    @MainActor func finish(_ complete: @escaping @MainActor @Sendable ([Float]) -> Void) {
+        guard claimSamples() else { complete([]); return }
         if usesTestFile {
-            let result = finalSamples()
-            Task { @MainActor in complete(result) }
+            complete(finalSamples())
         } else {
             io.async { [self] in
                 let result = finalSamples()
