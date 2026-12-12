@@ -75,6 +75,45 @@ enum Levels {
                     + [base, observed, expected, final].map { Int($0 * 10000) })
             if !matched { failures += 1 }
         }
+        require(UserDefaults.standard.string(forKey: "soundEffects") == "Off")
+        require(UserDefaults.standard.string(forKey: "recordingSound") == "None")
+        require(UserDefaults.standard.bool(forKey: "increaseMicVolume"))
+        let witness = SignalWitness.shared
+        let history = app.history.count
+        let clipboard = NSPasteboard.general.changeCount
+        func begin() async {
+            InputSelection.current = uid
+            witness.arm(4)
+            app.start()
+            await SignalExercise.wait { app.observedSignal == .silent }
+            require(app.state == "recording" && app.observedDevice == id && witness.device == id)
+            await SignalExercise.wait { read(id) == 1 }
+            try! await Task.sleep(nanoseconds: 100_000_000)
+        }
+        for i in 0..<12 {
+            let base = await write(id, i.isMultiple(of: 2) ? 0.7 : 0.55)
+            await begin()
+            if i >= 6 {
+                app.cancel()
+                require(!app.recordingPanelVisible && app.state == "idle")
+                await begin()
+            }
+            let adjustment = i % 3
+            var expected = base
+            if adjustment >= 1 { expected = await write(id, 0.35) }
+            if adjustment == 2 { expected = await write(id, 1) }
+            // Next-take choice changes while the boost still belongs to this route.
+            InputSelection.current = "org.lighttts.ci.signal.2"
+            app.cancel()
+            require(!app.recordingPanelVisible && app.state == "idle")
+            await app.testRestoration()
+            try! await Task.sleep(nanoseconds: 160_000_000)
+            let final = read(id)
+            record(
+                "actual", [i, Int(expected * 10000), Int(final * 10000), final == expected ? 1 : 0])
+            require(app.history.count == history && NSPasteboard.general.changeCount == clipboard)
+            if final != expected { failures += 1 }
+        }
         _ = await write(id, original)
         record("levels", [36, failures])
         exit(failures == 0 ? 0 : 1)

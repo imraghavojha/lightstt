@@ -23,6 +23,18 @@ if len(sys.argv) == 2:
         assert data.count(tag) == 1
         p.write_text(data.replace(tag, new))
 
+    if levels:
+        patch(
+            "Platform/macOS/Audio/SystemVolume.swift",
+            "guard attached else { return }",
+            """precondition(scope == kAudioDevicePropertyScopeInput
+            && uid == "org.lighttts.ci.signal.4" && InputDevice.systemDefault?.id != uid)
+        guard attached else { return }""",
+        )
+        with (app / "AppController.swift").open("a") as f:
+            f.write("""\nextension AppController {
+                func testRestoration() async { await audioDucking.waitForRestoration() }
+            }\n""")
     if profile:
         patch(
             "Exercise.swift",
@@ -104,7 +116,7 @@ result = subprocess.Popen(
         "-recordingSound",
         "None",
         "-increaseMicVolume",
-        "NO",
+        "YES" if levels else "NO",
         "-recordingWindow",
         "Mini",
     ],
@@ -158,6 +170,7 @@ for line in rows:
 if levels:
     assert result.returncode == 0 and rows[-1] == b"LAB signals.levels [36, 0]", result.returncode
     assert len([line for line in rows if line.startswith(b"LAB signals.adjusted ")]) == 36
+    assert len([line for line in rows if line.startswith(b"LAB signals.actual ")]) == 12
     sys.exit(0)
 if profile:
     assert result.returncode == 0 and rows[-1] == b"LAB signals.profile [6, 0]", result.returncode
