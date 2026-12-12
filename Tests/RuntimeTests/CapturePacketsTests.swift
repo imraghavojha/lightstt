@@ -131,6 +131,44 @@ final class CapturePacketsTests: XCTestCase {
         queue.drain { _ in XCTFail("in-flight data must not be exposed") }
         resume.signal()
         XCTAssertEqual(done.wait(timeout: .now() + 3), .success)
+        queue.drain { _ in XCTFail("late callback was published") }
+        XCTAssertEqual(
+            queue.write { _ in
+                XCTFail("render after timeout")
+                return true
+            }, .closed)
+        XCTAssertEqual(queue.close(), .timedOut)
+    }
+
+    func testTimeoutQuarantinesOnlyInFlightSlotAcrossSubsequentCallbacks() {
+        for completion in [CapturePackets<Packet>.Fill.failed, .buffered, .publish] {
+            let queue = CapturePackets(slots: [Packet(), Packet(), Packet()])
+            XCTAssertEqual(
+                queue.write {
+                    $0.sample = 42
+                    return true
+                }, .accepted)
+            XCTAssertEqual(
+                queue.append {
+                    $0.sample = 100
+                    return .buffered
+                }, .accepted)
+            XCTAssertEqual(
+                queue.append {
+                    XCTAssertEqual(queue.close(timeout: .now()), .timedOut)
+                    $0.sample = 200
+                    return completion
+                }, .closed)
+            XCTAssertEqual(
+                queue.append { _ in
+                    XCTFail("reopened gate")
+                    return .publish
+                }, .closed)
+            XCTAssertEqual(queue.close(), .timedOut)
+            var delivered = [Int]()
+            queue.drain { delivered.append($0.sample) }
+            XCTAssertEqual(delivered, [42])
+        }
     }
 
     func testOrderedDeliveryAcrossThreadsAndWraps() {
