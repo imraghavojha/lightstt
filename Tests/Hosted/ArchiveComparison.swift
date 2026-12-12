@@ -30,6 +30,22 @@ struct ArchiveComparison {
                 let actual = AudioProcessing.apply(
                     input, removeSilence: silence, normalize: normalize)
                 precondition(expected.elementsEqual(actual) { $0.bitPattern == $1.bitPattern })
+                let prepared = AudioProcessing.prepare(
+                    PCM16k(samples: input), removeSilence: silence, normalize: normalize)
+                precondition(prepared.count == expected.count)
+                var offset = 0
+                prepared.readChunks { chunk in
+                    let end = offset + chunk.count
+                    precondition(
+                        expected[offset..<end].elementsEqual(chunk) {
+                            $0.bitPattern == $1.bitPattern
+                        })
+                    if normalize { precondition(chunk.count <= 64000) }
+                    offset = end
+                }
+                precondition(offset == expected.count)
+                precondition(
+                    prepared.samples.elementsEqual(expected) { $0.bitPattern == $1.bitPattern })
             }
         }
         precondition(OriginalWAV.encode(input) == RecordingWAV.encode(input))
@@ -128,6 +144,10 @@ struct ArchiveComparison {
         for seed in 1...1024 {
             check(audio(length: (seed * 7919) % 60011, seed: seed))
         }
+        for count in [63_999, 64_000, 64_001, 128_000, 128_001, 999_977] {
+            for seed in [1, 2, 3, 6] { check(audio(length: count, seed: seed)) }
+        }
+        print("PASS 24 multi-chunk normalization, removal and repeated read controls")
         try verifyFiles(at: root)
         print("PASS 1037 segmentation, normalization and WAV cases plus atomic failure and retry")
     }

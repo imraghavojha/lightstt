@@ -1,5 +1,12 @@
 import Foundation
 
+/// A bounded, repeatable presentation of a recording. The count is known
+/// before publishing a helper request. Buffers are valid only in the callback.
+protocol PCMChunks: AnyObject, Sendable {
+    var count: Int { get }
+    func read(_ accept: (UnsafeBufferPointer<Float>) throws -> Void) rethrows
+}
+
 /// Immutable mono Float32 audio. History and the helper can borrow a
 /// recording concurrently, even after the capture driver is gone.
 public struct PCM16k: Equatable, Sendable {
@@ -9,6 +16,7 @@ public struct PCM16k: Equatable, Sendable {
         case array([Float])
         case region(Data)
         case zeroFill(Int)
+        case edited(any PCMChunks)
     }
     private let storage: Storage
     private var nonzero = false
@@ -27,6 +35,7 @@ public struct PCM16k: Equatable, Sendable {
 
     public var count: Int {
         switch storage {
+        case .edited(let stream): return stream.count
         case .zeroFill(let frames): return frames
         case .array(let array): return array.count
         case .region(let bytes): return bytes.count / MemoryLayout<Float>.stride
@@ -39,6 +48,7 @@ public struct PCM16k: Equatable, Sendable {
         if case .zeroFill(let frames) = storage { return [Float](repeating: 0, count: frames) }
         return withSamples { Array($0) }
     }
+    init(edited: any PCMChunks) { storage = .edited(edited) }
     public init(samples: [Float]) { storage = .array(samples) }
 
     /// Only this representation guarantees a nonempty run of positive
@@ -75,8 +85,21 @@ public struct PCM16k: Equatable, Sendable {
         }
     }
 
+    /// The helper transfer accepts a sequence of chunks. Callers that
+    /// need a contiguous result may still use withSamples.
+    public func readChunks(_ accept: (UnsafeBufferPointer<Float>) throws -> Void) rethrows {
+        if case .edited(let stream) = storage { return try stream.read(accept) }
+        try withSamples(accept)
+    }
+
     public func withSamples<T>(_ use: (UnsafeBufferPointer<Float>) throws -> T) rethrows -> T {
         switch storage {
+        case .edited(let stream):
+            var result = [Float]()
+            result.reserveCapacity(stream.count)
+            stream.read { result.append(contentsOf: $0) }
+            precondition(result.count == stream.count)
+            return try result.withUnsafeBufferPointer(use)
         case .zeroFill(let frames):
             // A caller that actually needs the samples gets every original
             // byte. Normal silent-input handling needs only the frame count.

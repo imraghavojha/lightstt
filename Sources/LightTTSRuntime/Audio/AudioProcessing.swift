@@ -136,18 +136,77 @@ public enum AudioProcessing {
         } else {
             result = Array(samples)
         }
-        if normalize && !result.isEmpty {
-            let frameSize = 16_000
-            for start in stride(from: 0, to: result.count, by: frameSize) {
-                let end = min(start + frameSize, result.count)
-                let rms = sqrt(
-                    result[start..<end].reduce(Float.zero) { $0 + $1 * $1 } / Float(end - start))
-                let gain = min(4, 0.12 / max(rms, 0.01))
-                for index in start..<end {
-                    result[index] = max(-1, min(1, result[index] * gain))
+        if normalize { applyGain(&result) }
+        return result
+    }
+
+    private static func applyGain(_ result: inout [Float]) {
+        let frameSize = 16_000
+        for start in stride(from: 0, to: result.count, by: frameSize) {
+            let end = min(start + frameSize, result.count)
+            let rms = sqrt(
+                result[start..<end].reduce(Float.zero) { $0 + $1 * $1 } / Float(end - start))
+            let gain = min(4, 0.12 / max(rms, 0.01))
+            for index in start..<end {
+                result[index] = max(-1, min(1, result[index] * gain))
+            }
+        }
+    }
+
+    /// Retain the original recording through the transfer. Never duplicate a
+    /// long take just to present edited samples to the inference client.
+    public static func prepare(
+        _ source: PCM16k, removeSilence: Bool, normalize: Bool
+    ) -> PCM16k {
+        guard (removeSilence || normalize), !source.isEmpty else { return source }
+        let ranges = removeSilence ? source.withSamples(speechRanges) : [0..<source.count]
+        let count = ranges.reduce(0) { $0 + $1.count }
+        if count == 0 { return PCM16k(samples: []) }
+        if !normalize, count == source.count { return source }
+        return PCM16k(edited: Edit(source, ranges: ranges, count: count, normalize: normalize))
+    }
+
+    private final class Edit: PCMChunks {
+        let source: PCM16k
+        let ranges: [Range<Int>]
+        let count: Int
+        let normalize: Bool
+
+        init(_ source: PCM16k, ranges: [Range<Int>], count: Int, normalize: Bool) {
+            self.source = source
+            self.ranges = ranges
+            self.count = count
+            self.normalize = normalize
+        }
+        func read(_ accept: (UnsafeBufferPointer<Float>) throws -> Void) rethrows {
+            try source.withSamples { input in
+                if !normalize {
+                    for range in ranges { try accept(UnsafeBufferPointer(rebasing: input[range])) }
+                    return
+                }
+                // Gain uses one-second windows AFTER removing silence. Keep
+                // a partial window across cuts and leave the final window unpadded.
+                let capacity = 4 * PCM16k.sampleRate
+                var batch = [Float]()
+                batch.reserveCapacity(min(capacity, count))
+                for range in ranges {
+                    var offset = range.lowerBound
+                    while offset < range.upperBound {
+                        let end = min(range.upperBound, offset + capacity - batch.count)
+                        batch.append(contentsOf: input[offset..<end])
+                        offset = end
+                        if batch.count == capacity {
+                            applyGain(&batch)
+                            try batch.withUnsafeBufferPointer(accept)
+                            batch.removeAll(keepingCapacity: true)
+                        }
+                    }
+                }
+                if !batch.isEmpty {
+                    applyGain(&batch)
+                    try batch.withUnsafeBufferPointer(accept)
                 }
             }
         }
-        return result
     }
 }
