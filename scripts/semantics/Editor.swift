@@ -122,8 +122,8 @@ import QuartzCore
             app.mainMenu = menu
         }
         DispatchQueue.main.async {
-            FileHandle.standardInput.readabilityHandler = { input in
-                let bytes = input.availableData
+            FileHandle.standardInput.readabilityHandler = { channel in
+                let bytes = channel.availableData
                 guard bytes.count == 1 else { exit(3) }
                 Task { @MainActor in
                     let code = Int(bytes[0])
