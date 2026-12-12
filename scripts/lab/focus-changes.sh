@@ -62,10 +62,9 @@ def start(*args):
 a=start("./Target.app/Contents/MacOS/Receiver")
 b=start("./Publisher",str(a.pid))
 try:
-    count=[0]*11
+    count=[0]*12
     for trial in range(6):
-        for m in range(11):
-            mode=(trial*3+m)%11
+        for mode in [11] + [(trial*3+m)%11 for m in range(11)]:
             for step,destination in enumerate([a,b,a,b,a],1):
                 value=12*step+mode
                 try: assert destination.expect("ack",bytes([value]))==value
@@ -83,7 +82,7 @@ try:
             count[mode]+=1
     a.close()
     b.close()
-    assert count==[6]*11
+    assert count==[6]*12
     print("LAB focus.verified",count)
 finally:
     for p in (a,b):

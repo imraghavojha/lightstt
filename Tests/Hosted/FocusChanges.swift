@@ -25,9 +25,9 @@ import LightTTSRuntime
 
     enum Mode: Int {
         case normal, field, window, password, initiallySecure, manualCopy, cancelled, afterPaste
-        case takeover, revoke, lateCopy
+        case takeover, revoke, lateCopy, blocked
         var shouldCopy: Bool { [.field, .window, .password, .initiallySecure].contains(self) }
-        var shouldPaste: Bool { self == .normal || self == .afterPaste }
+        var shouldPaste: Bool { self == .normal || self == .afterPaste || self == .blocked }
     }
 
     private static var pending: Mode?
@@ -47,8 +47,12 @@ import LightTTSRuntime
     private final class Target: NSTextView {
         var received = 0
         var userCopy = false
+        var block = false
         override func paste(_ sender: Any?) {
             received += 1
+            // A loaded editor can accept the event before reading the pasteboard.
+            // Block this synthetic destination only, never the publishing app.
+            if block { Thread.sleep(forTimeInterval: 1.1) }
             super.paste(sender)
             require(string.utf8.elementsEqual(token.utf8))
             if userCopy { FocusChanges.copy(manual) }
@@ -115,6 +119,7 @@ import LightTTSRuntime
                 editor.received = 0
                 editor.string = ""
                 editor.userCopy = mode == .afterPaste
+                editor.block = mode == .blocked
                 await focus(mode == .initiallySecure ? secure : editor)
                 copy(sentinel)
                 lastCount = board.changeCount
