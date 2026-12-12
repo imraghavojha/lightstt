@@ -20,10 +20,44 @@ final class FocusTarget: @unchecked Sendable {
         guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
         return value
     }
-    private static func focused(_ app: AXUIElement) -> AXUIElement? {
-        guard let value = attribute(app, kAXFocusedUIElementAttribute), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
-        return (value as! AXUIElement)
+    // Each pair describes the same point in time. Some applications only
+    // support singular lookups, so preserve their original fallback path.
+    private static func pair(_ element: AXUIElement, _ a: String, _ b: String) -> (CFTypeRef?, CFTypeRef?) {
+        var result: CFArray?
+        guard AXUIElementCopyMultipleAttributeValues(
+            element, [a,b] as CFArray, AXCopyMultipleAttributeOptions(rawValue:0), &result) == .success,
+            let fields = result as? [Any], fields.count == 2
+        else { return (attribute(element,a),attribute(element,b)) }
+        func field(_ index: Int, _ key: String) -> CFTypeRef? {
+            let value = fields[index] as CFTypeRef
+            if CFGetTypeID(value) == AXValueGetTypeID() {
+                let failure = value as! AXValue
+                var error = AXError.success
+                if AXValueGetType(failure) == .axError, AXValueGetValue(failure, .axError, &error),
+                    error == .noValue || error == .attributeUnsupported { return nil }
+                return attribute(element,key)
+            }
+            if value is NSNull { return attribute(element,key) }
+            return value
+        }
+        return (field(0,a),field(1,b))
     }
+
+    private static func focus(_ app: AXUIElement) -> (AXUIElement?, AXUIElement?) {
+        func target(_ value: CFTypeRef?) -> AXUIElement? {
+            guard let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+            return (value as! AXUIElement)
+        }
+        let (element, window) = pair(app, kAXFocusedUIElementAttribute, kAXFocusedWindowAttribute)
+        return (target(element), target(window))
+    }
+
+    private static func roles(_ element: AXUIElement?) -> (String?, String?) {
+        guard let element else { return (nil,nil) }
+        let (role, subrole) = pair(element,kAXRoleAttribute,kAXSubroleAttribute)
+        return (role as? String, subrole as? String)
+    }
+
     private static func isOpaque(_ app: NSRunningApplication?) -> Bool {
         let id = app?.bundleIdentifier?.lowercased() ?? ""
         let browsers = ["chrome", "chromium", "safari", "firefox", "edge", "brave", "arc", "opera", "vivaldi"]
@@ -53,31 +87,24 @@ final class FocusTarget: @unchecked Sendable {
                 cacheLock.unlock()
             }
         }
-        let element = focused(app)
+        let (element, window) = focus(app)
         if let element { AXUIElementSetMessagingTimeout(element, 0.25) }
-        let role = element.flatMap { attribute($0, kAXRoleAttribute) as? String }
-        let subrole = element.flatMap { attribute($0, kAXSubroleAttribute) as? String }
+        let (role, subrole) = roles(element)
         let disposition = focusDisposition(
             role: role, subrole: subrole,
             secureInput: secure, isOwnApp: pid == ProcessInfo.processInfo.processIdentifier || running?.bundleIdentifier == Bundle.main.bundleIdentifier,
             isFinder: running?.bundleIdentifier == "com.apple.finder", isOpaqueApp: opaque)
-        let window = focusedWindow(app)
         return (FocusTarget(pid: pid, disposition: disposition, element: element, window: window, shiftHeld: shiftHeld, receipt: receipt), secure)
-    }
-    private static func focusedWindow(_ app: AXUIElement) -> AXUIElement? {
-        guard let value = attribute(app, kAXFocusedWindowAttribute), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
-        return (value as! AXUIElement)
     }
     private func requireSafeFocus(timeout: Float = 0.5) throws {
         guard frontmostPID() == pid else { throw FocusError.changed }
         guard !IsSecureEventInputEnabled() else { throw FocusError.secure }
         let app = AXUIElementCreateApplication(pid); AXUIElementSetMessagingTimeout(app, timeout)
-        let currentElement = Self.focused(app)
-        guard focusMatches(capturedElement: element, currentElement: currentElement, capturedWindow: window, currentWindow: Self.focusedWindow(app), equal: { CFEqual($0, $1) }) else { throw FocusError.changed }
+        let (currentElement, currentWindow) = Self.focus(app)
+        guard focusMatches(capturedElement: element, currentElement: currentElement, capturedWindow: window, currentWindow: currentWindow, equal: { CFEqual($0, $1) }) else { throw FocusError.changed }
         if let element = currentElement {
             AXUIElementSetMessagingTimeout(element, min(timeout, 0.25))
-            let role = Self.attribute(element, kAXRoleAttribute) as? String
-            let subrole = Self.attribute(element, kAXSubroleAttribute) as? String
+            let (role, subrole) = Self.roles(element)
             if role == "AXSecureTextField" || subrole == "AXSecureTextField" { throw FocusError.secure }
         }
     }
