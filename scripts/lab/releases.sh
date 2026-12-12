@@ -9,6 +9,8 @@ previous=b2012aa8b7b4486831ee4e6dcfe49cc6db526b74
 case "$1" in
     flip) names=(candidate main); revisions=(HEAD "$base"); export LAB_VISIBLE=1 ;;
     watchdog) names=(candidate); revisions=(HEAD); export LAB_ORIGINAL_PACING=1 ;;
+    verification) names=(verification candidate); revisions=("$verification" HEAD); export LAB_VISIBLE=1 ;;
+    equal) names=(twin candidate); revisions=(HEAD HEAD); export LAB_VISIBLE=1 ;;
     visible) names=(main candidate); revisions=("$base" HEAD); export LAB_VISIBLE=1 ;;
     compare) names=(candidate previous); revisions=(HEAD "$previous"); export LAB_VISIBLE=1 ;;
     legacy) names=(main verification previous); revisions=("$base" "$verification" "$previous") ;;
@@ -57,7 +59,11 @@ for i in "${!names[@]}"; do
 done
 cd "$tmp"
 python3 "$root/scripts/lab/fixtures.py"
-python3 -u "$root/scripts/lab/releases.py" "${names[@]}"
+python3 -u "$root/scripts/lab/releases.py" "${names[@]}" | tee "$tmp/aggregate.log"
+if [[ ${LAB_VISIBLE:-} == 1 ]]; then
+    python3 "$root/scripts/lab/report_test.py" "$tmp/aggregate.log"
+    python3 "$root/scripts/lab/report.py" "$tmp/aggregate.log" >> "$GITHUB_STEP_SUMMARY"
+fi
 if [[ "$1" == legacy ]]; then
     # Independent original pacing regression, intentionally fails on an aborted recording.
     LAB_ORIGINAL_PACING=1 python3 -u "$root/scripts/lab/releases.py" main
