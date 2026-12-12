@@ -42,3 +42,14 @@ jobs:
         run: scripts/lab/releases.sh "$COMPARISON"
       - if: always()
         run: python3 scripts/lab/model.py
+  termination:
+    if: contains(github.event.head_commit.message, '[quit-probe]')
+    runs-on: macos-26
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          swiftc -O -parse-as-library scripts/lab/Quit.swift -o "$RUNNER_TEMP/quit"
+          python3 scripts/lab/quit.py "$RUNNER_TEMP/quit"
