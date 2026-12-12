@@ -39,10 +39,10 @@ final class CaptureStorage {
     func append(contentsOf chunk: UnsafeBufferPointer<Float>) {
         guard let data = chunk.baseAddress, !chunk.isEmpty else { return }
         let next = count + chunk.count
-        // Anonymous memory already reads as zero. Keep only the length
-        // until any bit differs. Comparing adjacent words after checking
+        // Unused anonymous pages already read as zero. Keep only the length
+        // of a run that fits. Comparing adjacent words after checking
         // the first one preserves negative zero and even subnormal samples.
-        if start == nil, fallback == nil, data.pointee.bitPattern == 0,
+        if data.pointee.bitPattern == 0, fallback == nil, start == nil || next <= capacity,
             chunk.count == 1 || memcmp(data, data + 1, (chunk.count - 1) * Self.width) == 0
         {
             count = next

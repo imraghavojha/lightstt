@@ -15,29 +15,32 @@ enum Silence {
         let block = 512
         let silent = [Float](repeating: 0, count: block)
         let active = (0..<block).map { Float($0 - 256) / 512 }
-        let start = mode == 0 ? frames : (mode == 1 ? 0 : frames - block)
+        func isSilent(_ frame: Int) -> Bool {
+            switch mode {
+            case 0: return true
+            case 1: return false
+            case 2: return frame < frames - block
+            case 3: return frame >= block && frame < frames - block
+            case 4: return (frame / block) % 256 >= 128
+            case 5: return (frame / block) % 25 == 0
+            default: preconditionFailure()
+            }
+        }
         precondition(frames % block == 0)
         let capture = CaptureStorage()
         stage([0])
         var offset = 0
         let began = DispatchTime.now().uptimeNanoseconds
         while offset < frames {
-            let input = offset < start ? silent : active
+            let input = isSilent(offset) ? silent : active
             input.withUnsafeBufferPointer { capture.append(contentsOf: $0) }
             offset += block
         }
         let stop = DispatchTime.now().uptimeNanoseconds
         let original = capture.take()
         precondition(original.count == frames)
-        #if PRIOR_STORAGE
-            let reason = original.withSamples {
-                AudioProcessing.recordingError(
-                    samples: $0, duration: Double(frames) / 16000, pushToTalk: false)
-            }
-        #else
-            let reason = AudioProcessing.recordingError(
-                samples: original, duration: Double(frames) / 16000, pushToTalk: false)
-        #endif
+        let reason = AudioProcessing.recordingError(
+            samples: original, duration: Double(frames) / 16000, pushToTalk: false)
         let end = DispatchTime.now().uptimeNanoseconds
         precondition(
             (mode == 0 && reason?.contains("silent") == true) || (mode != 0 && reason == nil))
@@ -48,7 +51,7 @@ enum Silence {
             silent.withUnsafeBytes { zeros in
                 active.withUnsafeBytes { signal in
                     for j in stride(from: 0, to: frames, by: block) {
-                        let bytes = j < start ? zeros : signal
+                        let bytes = isSilent(j) ? zeros : signal
                         precondition(memcmp(ptr + j, bytes.baseAddress!, bytes.count) == 0)
                     }
                 }
