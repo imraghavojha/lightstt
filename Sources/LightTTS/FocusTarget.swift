@@ -238,7 +238,7 @@ final class FocusTarget: @unchecked Sendable {
         // the frontmost PID. Do the fresh Accessibility IPC off the UI
         // thread, then fence both cancellation and clipboard ownership.
         let unchanged = (try? requireSafeFocus()) != nil
-        func validatePublication(_ unchanged: Bool) throws {
+        @MainActor func validatePublication(_ unchanged: Bool) throws {
             guard isCurrent() else { throw FocusError.cancelled }
             guard board.changeCount == published else { throw FocusError.superseded }
             guard unchanged, frontmostPID() == pid, !IsSecureEventInputEnabled(),
