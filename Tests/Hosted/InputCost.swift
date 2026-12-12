@@ -37,9 +37,21 @@ enum InputCost {
         }
     }
 
+    static let index = Int(ProcessInfo.processInfo.environment["PIN_SIGNAL"]!)!
+    static var selected: String { "org.lighttts.ci.signal.\(index)" }
+    static func format(_ format: AVAudioFormat) {
+        print("LAB format", [Int(format.sampleRate), Int(format.channelCount)])
+        fflush(stdout)
+    }
+    static func check(_ data: UnsafeBufferPointer<Float>, raw: Int, calls: Int, errors: Int) {
+        let evidence = Signature.measure(data, expected: index, frames: raw)
+        print("LAB integrity", evidence + [calls, errors])
+        fflush(stdout)
+    }
+
     static func checkDevice(_ device: AudioDeviceID?) {
         guard let device, device != kAudioObjectUnknown,
-            AudioSettings.device(for: "", scope: kAudioDevicePropertyScopeInput) == device
+            AudioSettings.device(for: selected, scope: kAudioDevicePropertyScopeInput) == device
         else { exit(4) }
         event(2)
     }
@@ -75,10 +87,10 @@ enum InputCost {
         precondition((defaults.string(forKey: "inputDeviceUID") ?? "").isEmpty)
         precondition(AVCaptureDevice.authorizationStatus(for: .audio) == .authorized)
         if env["PIN_INPUT"] == "yes" {
-            guard let pin = InputDevice.systemDefault?.id, !pin.isEmpty,
-                AudioSettings.device(for: pin, scope: kAudioDevicePropertyScopeInput)
-                    == AudioSettings.device(for: "", scope: kAudioDevicePropertyScopeInput)
-            else { exit(5) }
+            let pin = selected
+            precondition((0..<5).contains(index))
+            precondition(
+                AudioSettings.device(for: pin, scope: kAudioDevicePropertyScopeInput) != nil)
             var arguments = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
             arguments["inputDeviceUID"] = pin
             defaults.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
