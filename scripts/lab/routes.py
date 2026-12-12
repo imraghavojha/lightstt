@@ -54,4 +54,4 @@ for line in r.stdout.splitlines():
         if b'.total' in line:
             total=json.loads(line.split(b' ',2)[2])
 assert r.returncode==0 and total==[144,0] and unplug==[6], ('route exercise',r.returncode)
-assert watch == list(range(4)), ("missing readback failures",watch)
+assert watch == list(range(7)), ("missing readback failures",watch)
