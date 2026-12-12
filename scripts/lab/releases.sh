@@ -7,6 +7,7 @@ base=6090f82c45e584e778ac696627fb43e2e1238eeb
 verification=886c66ec04aaa6634c20a275f1dae2ed187683f4
 previous=b2012aa8b7b4486831ee4e6dcfe49cc6db526b74
 case "$1" in
+    series) names=(main candidate); revisions=("$base" HEAD); export LAB_VISIBLE=1 LAB_SERIES=2 ;;
     flip) names=(candidate main); revisions=(HEAD "$base"); export LAB_VISIBLE=1 ;;
     watchdog) names=(candidate); revisions=(HEAD); export LAB_ORIGINAL_PACING=1 ;;
     verification) names=(verification candidate); revisions=("$verification" HEAD); export LAB_VISIBLE=1 ;;
@@ -29,7 +30,9 @@ clang -O2 -fobjc-arc -dynamiclib -framework AppKit -framework QuartzCore \
 for i in "${!names[@]}"; do
     name=${names[i]}
     revision=${revisions[i]}
-    echo "$name $(git rev-parse "$revision")"
+    sha=$(git rev-parse "$revision")
+    echo "$name $sha"
+    echo "$name $sha" >> "$tmp/sources.txt"
     # Reuse the identical dependency build, never the previous revision's app sources.
     for path in Package.swift Package.resolved; do
         git show "$revision:$path" | cmp "$src/$path" -
@@ -58,11 +61,26 @@ for i in "${!names[@]}"; do
     defaults write "$domain" keepModelLoaded -bool true
 done
 cd "$tmp"
+python3 - <<'PY'
+from pathlib import Path
+import json
+rows = [line.split() for line in Path("sources.txt").read_text().splitlines()]
+Path("source-revisions.json").write_text(json.dumps(dict(rows)))
+PY
 python3 "$root/scripts/lab/fixtures.py"
 python3 -u "$root/scripts/lab/releases.py" "${names[@]}" | tee "$tmp/aggregate.log"
+files=("$tmp/aggregate.log")
+if [[ $1 == series ]]; then
+    # Reuse the signed binaries, model, controls and exact input bytes.
+    # Each half has its own new receiver, apps, histories and helpers.
+    LAB_INDEX=1 python3 -u "$root/scripts/lab/releases.py" candidate main | tee "$tmp/reverse.log"
+    files+=("$tmp/reverse.log")
+fi
 if [[ ${LAB_VISIBLE:-} == 1 ]]; then
-    python3 "$root/scripts/lab/report_test.py" "$tmp/aggregate.log"
-    python3 "$root/scripts/lab/report.py" "$tmp/aggregate.log" >> "$GITHUB_STEP_SUMMARY"
+    for file in "${files[@]}"; do
+        python3 "$root/scripts/lab/report_test.py" "$file"
+    done
+    python3 "$root/scripts/lab/report.py" --require-manifest "${files[@]}" >> "$GITHUB_STEP_SUMMARY"
 fi
 if [[ "$1" == legacy ]]; then
     # Independent original pacing regression, intentionally fails on an aborted recording.

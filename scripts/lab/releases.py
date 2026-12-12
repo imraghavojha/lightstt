@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 
+from measurements import manifest, schedule
 from resources import columns, delta, probe, report, rounded, sample, summary, timebase
 
 probe.displayText.restype = c.c_uint64
@@ -25,6 +26,8 @@ assert (len(names) >= 2 or original) and set(names) <= {'main', 'previous', 'ver
 clips = ['brief', 'short', 'medium', 'long']
 duration = {key: Path(key + '.pcm').stat().st_size / 64000 for key in clips}
 model = dict(id='parakeet-v3', name='Parakeet TDT 0.6B v3', engine='parakeet', version='v3')
+if external and Path('source-revisions.json').is_file():
+    report('manifest', manifest(names))
 report('audio_seconds', duration)
 
 
@@ -344,11 +347,7 @@ def experiment():
     for thread in threads:
         thread.start()
     # Interleave launch order, payloads, and windows above and below the 15 s boundary.
-    plan = ['brief', 'short', 'short', 'medium', 'brief', 'short', 'short'] * 5
-    if receiver:
-        plan += ['short','brief','medium','short','short','brief','short','short','brief','long','medium','short']
-    for pos in [31, 20, 6]:
-        plan.insert(pos, 'long')
+    plan = schedule(receiver is not None)
     warm = {name: defaultdict(list) for name in names}
     charges = {name: defaultdict(list) for name in names}
     memory = defaultdict(list)
