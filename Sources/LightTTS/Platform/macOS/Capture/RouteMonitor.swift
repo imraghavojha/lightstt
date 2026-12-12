@@ -1,4 +1,4 @@
-import AVFoundation
+import Foundation
 import CoreAudio
 import LightTTSRuntime
 
@@ -8,10 +8,9 @@ final class RouteMonitor {
     private let queue: DispatchQueue
     private let listener: AudioObjectPropertyListenerBlock
     private var installed: [(AudioObjectID, AudioObjectPropertyAddress)] = []
-    private var configuration: NSObjectProtocol?
 
     init(
-        engine: AVAudioEngine, route: RouteIdentity, queue: DispatchQueue,
+        route: RouteIdentity, queue: DispatchQueue,
         changed: @escaping @Sendable () -> Void
     ) {
         self.queue = queue
@@ -21,9 +20,7 @@ final class RouteMonitor {
         if route.followsDefault { listen(system, kAudioHardwarePropertyDefaultInputDevice) }
         listen(route.device, kAudioDevicePropertyDeviceIsAlive)
         listen(route.device, kAudioDevicePropertyStreams, scope: kAudioDevicePropertyScopeInput)
-        configuration = NotificationCenter.default.addObserver(
-            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
-        ) { _ in queue.async(execute: changed) }
+        listen(route.device, kAudioDevicePropertyNominalSampleRate)
     }
 
     private func listen(
@@ -40,7 +37,6 @@ final class RouteMonitor {
     }
 
     deinit {
-        if let configuration { NotificationCenter.default.removeObserver(configuration) }
         for (object, property) in installed {
             var address = property
             AudioObjectRemovePropertyListenerBlock(object, &address, queue, listener)

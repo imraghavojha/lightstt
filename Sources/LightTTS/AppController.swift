@@ -312,8 +312,8 @@ import Darwin
             return
         }
         let processingStart = Date()
-        // AVAudioEngine teardown can block the main thread; retain the stopped capture
-        // until after text insertion instead of releasing it on the stop path.
+        // The capture queue already owns hardware teardown. Only the sealed samples
+        // are available to this transcription.
         LaunchTrace.mark("stop-setup-start")
         testAudio = nil
         endDucking()

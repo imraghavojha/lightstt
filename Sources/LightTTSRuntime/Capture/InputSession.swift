@@ -68,7 +68,7 @@ public final class InputSession {
             route = active
             work = nil
             diagnostics.record(.routeVerified)
-            // The tap can run before engine.start returns. Keep any real sample
+            // Input can arrive before open returns. Keep any real sample
             // observations, but do not present them until route readback succeeded.
             if health?.signal == .waiting { health = InputHealth(now: scheduler.monotonicTime) }
             observe?(.opened(active))
