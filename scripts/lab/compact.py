@@ -1,4 +1,4 @@
-"""Paired, retained, release engines with the same private audio transport as the app.
+"""Counterbalanced, retained, release engines with the same private audio transport as the app.
 
 Re-use the same unlinked fd only between completed commands. Exercise model load
 and replacement at the process boundary. Neither audio nor responses leave the job.
@@ -7,6 +7,7 @@ and replacement at the process boundary. Neither audio nor responses leave the j
 from collections import defaultdict
 from pathlib import Path
 import json
+from itertools import permutations
 import os
 import random
 import select
@@ -17,8 +18,8 @@ from time import monotonic, sleep
 from resources import sample, delta, rounded, summary, report
 
 catalog = json.loads((Path(sys.argv[2]) / "Sources/LightTTSCore/Resources/models.json").read_text())
-arms = ["stock", "compact"]
-assert "MallocSpaceEfficient" not in os.environ
+arms = ["stock", "compact", "uncached"]
+assert "MallocSpaceEfficient" not in os.environ and "MallocLargeCache" not in os.environ
 rng = random.Random(211006)
 clips = ["brief", "short", "medium", "long", "brief", "short", "medium", "short"]
 inputs = {x: Path(x + ".pcm").read_bytes() for x in clips}
@@ -34,6 +35,8 @@ class Worker:
         env = dict(os.environ, LIGHTTTS_REPLY_FD="3", LIGHTTTS_PCM_FD="4")
         if arm == "compact":
             env["MallocSpaceEfficient"] = "1"
+        elif arm == "uncached":
+            env["MallocLargeCache"] = "0"
         # First reserve descriptors 3 and 4 against in-order dup2 collisions.
         with open(os.devnull, "r+b") as null, open(os.devnull) as guard_fd:
             rd, send = os.pipe()
@@ -93,25 +96,27 @@ for model_name in ["parakeet-v3", "whisper-tiny.en"]:
     model = next(m for m in catalog if m["id"] == model_name)
     reference = {}
     metrics = defaultdict(list)
-    ratios = []
-    for epoch in range(4):
+    ratios = defaultdict(list)
+    orders = list(permutations(arms))
+    for epoch, order in enumerate(orders):
         workers = {}
-        plan = clips * 4
+        plan = clips * 2
         rng.shuffle(plan)
         plan = ["short", *plan, "extended", "short", "short"]
         try:
-            for arm in arms[:: (-1) ** epoch]:
+            for arm in order:
                 w = workers[arm] = Worker(arm)
                 w.request("warm", model=model)
                 metrics[arm + ".load"].append([(monotonic() - w.start) * 1000, *sample(w.pid)])
             for i, name in enumerate(plan):
                 phase = "first" if not i else "extended" if name == "extended" else "warm"
                 group = {}
-                for arm in arms[:: (-1) ** (i + epoch)]:
+                for arm in orders[(epoch + i + 1) % len(orders)]:
                     row = group[arm] = workers[arm].transcribe(name)
                     metrics[arm + "." + phase].append(row)
-                ratios.append([a / b for a, b in zip(group["compact"][:2], group["stock"][:2])])
-                report(model_name + ".pair", [epoch, i, name, *[group[a] for a in arms]])
+                for arm in arms[1:]:
+                    ratios[arm].append([a / b for a, b in zip(group[arm][:2], group["stock"][:2])])
+                report(model_name + ".trial", [epoch, i, name, *[group[a] for a in arms]])
             sleep(2)
             for arm, w in workers.items():
                 metrics[arm + ".settled"].append(sample(w.pid))
@@ -123,8 +128,10 @@ for model_name in ["parakeet-v3", "whisper-tiny.en"]:
         report(model_name + "." + key, summary(rows))
     for arm in arms:
         rows = metrics[arm + ".warm"]
-        assert len(rows) == 136
+        assert len(rows) == 108
         report(model_name + ".warm_cpu." + arm, round(sum(v[1] for v in rows), 3))
-    assert len(ratios) == 144 and len(reference) == len(inputs)
-    report(model_name + ".ratio", summary(ratios))
-    report(model_name + ".complete", [len(ratios), len(reference), 0])
+    assert len(reference) == len(inputs)
+    for arm in arms[1:]:
+        assert len(ratios[arm]) == 120
+        report(model_name + ".ratio." + arm, summary(ratios[arm]))
+    report(model_name + ".complete", [120, len(arms), len(reference), 0])
