@@ -16,7 +16,7 @@ final class Converter {
     private var offset: UInt32 = 0
     private var supplyAll: Bool
     private static let waiting: OSStatus = -65
-    init?(_ format: AVAudioFormat, variant: Int = 0) {
+    init?(_ format: AVAudioFormat, variant: Int = 3) {
         guard format.commonFormat == .pcmFormatFloat32, !format.isInterleaved,
             format.sampleRate > 0,
             let output = AVAudioFormat(
@@ -35,16 +35,21 @@ final class Converter {
                 MemoryLayout<AudioChannelLayout>.size - MemoryLayout<AudioChannelDescription>.size
                 + Int(layout.layout.pointee.mNumberChannelDescriptions)
                 * MemoryLayout<AudioChannelDescription>.stride
-            _ = AudioConverterSetProperty(
-                unit, kAudioConverterInputChannelLayout, UInt32(bytes), layout.layout)
+            guard
+                AudioConverterSetProperty(
+                    unit, kAudioConverterInputChannelLayout, UInt32(bytes), layout.layout) == noErr
+            else { return nil }
             if let layout = output.channelLayout {
                 let out =
                     MemoryLayout<AudioChannelLayout>.size
                     - MemoryLayout<AudioChannelDescription>.size + Int(
                         layout.layout.pointee.mNumberChannelDescriptions)
                     * MemoryLayout<AudioChannelDescription>.stride
-                _ = AudioConverterSetProperty(
-                    unit, kAudioConverterOutputChannelLayout, UInt32(out), layout.layout)
+                guard
+                    AudioConverterSetProperty(
+                        unit, kAudioConverterOutputChannelLayout, UInt32(out), layout.layout)
+                        == noErr
+                else { return nil }
             }
         }
     }
@@ -66,7 +71,7 @@ final class Converter {
         let frames = source.supplyAll ? left : min(left, requested.pointee)
         let channels = source.format.channelCount
         guard let audio = block.floatChannelData else { return -1 }
-        target.pointee.mNumberBuffers = channels
+        guard target.pointee.mNumberBuffers == channels, frames > 0 else { return -1 }
         let list = UnsafeMutableAudioBufferListPointer(target)
         for i in 0..<Int(channels) {
             list[i] = AudioBuffer(

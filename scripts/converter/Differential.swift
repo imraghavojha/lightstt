@@ -70,8 +70,11 @@ enum Differential {
         var failed = 0
         var native = 0
         var lower = 0
-        for hz in [8000, 16000, 24000, 32000, 44100, 48000, 96000] {
-            for ch in [1, 2, 4] {
+        for hz in [
+            8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000, 88200, 96000, 176400,
+            192000,
+        ] {
+            for ch in [1, 2, 3, 4, 6, 8] {
                 var group = 0
                 var reasons = [Int](repeating: 0, count: 5)
                 for signal in 0..<3 {

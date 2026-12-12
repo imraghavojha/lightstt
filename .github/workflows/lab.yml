@@ -209,3 +209,24 @@ jobs:
         with:
           persist-credentials: false
       - run: scripts/converter/run.sh
+  accurate-conversion:
+    if: contains(github.event.head_commit.message, '[convert-layout]')
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          test "$(uname -m)" = arm64
+          swiftc -parse-as-library -O -whole-module-optimization Sources/LightTTS/Platform/macOS/Capture/MicrophoneStream.swift scripts/converter/*.swift -o "$RUNNER_TEMP/convert"
+          for variant in 2 3; do "$RUNNER_TEMP/convert" "$variant"; done
+  live-conversion:
+    if: contains(github.event.head_commit.message, '[convert-live]')
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/converter/live.sh
