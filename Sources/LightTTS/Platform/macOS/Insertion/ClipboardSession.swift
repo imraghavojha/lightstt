@@ -91,8 +91,12 @@ final class ClipboardSession: TranscriptClipboard {
             }
             throw FocusError.superseded
         }
+        // clearContents returns our ownership revision. Writing representations
+        // does not change it. A later revision belongs to another publisher,
+        // even if that publisher copied exactly the same string.
         let count = board.changeCount
-        guard let actual = board.string(forType: .string), actual.utf8.elementsEqual(text.utf8),
+        guard count == cleared, let actual = board.string(forType: .string),
+            actual.utf8.elementsEqual(text.utf8),
             board.changeCount == count
         else { throw FocusError.superseded }
         Diagnostics.shared.record(.clipboardVerified)
@@ -144,7 +148,7 @@ final class ClipboardSession: TranscriptClipboard {
         }
         let count = board.changeCount
         let written = board.pasteboardItems ?? []
-        guard written.count == snapshot.count,
+        guard count == cleared, written.count == snapshot.count,
             zip(written, snapshot).allSatisfy({ item, values in
                 values.allSatisfy { item.data(forType: $0.0) == $0.1 }
             }), count == board.changeCount

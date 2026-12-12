@@ -3,7 +3,9 @@
 from pathlib import Path
 import os
 import subprocess
-import time
+import time, tempfile, re, json
+
+trace = tempfile.TemporaryFile()
 from receiver import Receiver
 
 assert os.environ["RUNNER_ENVIRONMENT"] == "github-hosted"
@@ -13,7 +15,7 @@ assert subprocess.check_output(["sysctl", "-n", "hw.model"]).startswith(b"Virtua
 def start(*args):
     peer = object.__new__(Receiver)
     peer.process = subprocess.Popen(
-        args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0
+        args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=trace, bufsize=0
     )
     peer.pid = peer.expect("online")
     assert peer.pid == peer.process.pid
@@ -36,18 +38,40 @@ try:
             Path("switched").unlink(missing_ok=True)
             ack(a, 1)
             ack(sender, 2)
-            assert sender.expect("handoff", bytes([144 + mode])) == mode
+            offset = trace.tell()
+            try:
+                assert sender.expect("handoff", bytes([144 + mode])) == mode
+            except Exception:
+                markers = re.findall(
+                    rb"FOCUS ([a-z]+)\n", os.pread(trace.fileno(), trace.tell() - offset, offset)
+                )
+                stage = (
+                    b"before",
+                    b"live",
+                    b"post",
+                    b"lost",
+                    b"read",
+                    b"exact",
+                    b"deadline",
+                    b"send",
+                    b"final",
+                )
+                print(
+                    "LAB recipient.fault",
+                    json.dumps([trial, mode, sender.process.poll(), *[markers.count(k) for k in stage]]),
+                )
+                raise
             ack(b, 7)
             Path("switched").touch()
             warning = sender.expect("warned")
-            print("LAB recipient.warning", [trial,mode,warning])
+            print("LAB recipient.warning", [trial, mode, warning])
             publication = sender.expect("posted")
             assert sender.expect("ack") == 144 + mode
             time.sleep(0.15)
             seen = []
             for p in hosts:
                 route = p.expect("route", bytes([128 + mode]))
-                print("LAB recipient.route",[trial,mode,len(seen),route])
+                print("LAB recipient.route", [trial, mode, len(seen), route])
                 seen.append(p.expect("receipt"))
                 assert p.expect("ack") == 128 + mode
             # Each control reports Return count, paste count and exact final text.

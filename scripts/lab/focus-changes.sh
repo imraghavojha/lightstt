@@ -41,6 +41,19 @@ record("Insertion/AccessibilityReadback.swift","let matches = before.observes", 
 record("Insertion/AccessibilityReadback.swift","var range = CFRange(location:",'fputs("FOCUS selected\\n",stderr); ')
 record("Insertion/AccessibilityReadback.swift","received = true", 'fputs("FOCUS returned\\n",stderr); ')
 record("Insertion/AccessibilityReadback.swift","if matches {", 'if matches { fputs("FOCUS exact\\n",stderr) }; ')
+if os.environ.get("TARGET_RACE") == "1":
+    for flag,anchor in [
+        ("live","let active = hasLiveFocus()"),
+        ("post","keyUp.postToPid(pid)"),
+        ("lost","if moved { throw FocusError.focusLostAfterPost }\n    }"),
+        ("deadline","guard let deadline = await receipt?.confirmedReturnDeadline()"),
+        ("send","guard hasLiveFocus() else"),
+        ("final","guard DispatchTime.now() < deadline")
+    ]:
+        expr = 'fputs("FOCUS '+flag+'\\n", stderr); '
+        if flag == "lost":
+            expr = 'if moved { '+expr+' }; '
+        record("FocusTarget.swift",anchor,expr)
 PATCH
 swiftc -O -parse-as-library -L "$tmp" -I "$tmp" -lLightTTSRuntime -Xlinker -rpath -Xlinker "$tmp" \
     "$tmp"/Insertion/*.swift "$tmp/FocusTarget.swift" \

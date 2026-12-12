@@ -108,10 +108,10 @@ public final class PasteObservation: @unchecked Sendable {
                         lock.withLock({ waiters[.send] != nil }), changed?() != true
                     {
                         queue.asyncAfter(deadline: reservedSendCheck) { [self] in
-                            retry(attempt, changed: changed)
+                            retry(attempt, reserveLast: changed != nil)
                         }
                     } else {
-                        retry(attempt, changed: changed)
+                        retry(attempt, reserveLast: changed != nil)
                     }
                 }
             }
@@ -120,7 +120,7 @@ public final class PasteObservation: @unchecked Sendable {
 
     private func retry(
         _ attempt: @escaping @Sendable (PasteObservation) -> Result,
-        changed: (@Sendable () -> Bool)? = nil
+        reserveLast: Bool = false
     ) {
         guard current else { return finish(false) }
         let result = attempt(self)
@@ -133,12 +133,16 @@ public final class PasteObservation: @unchecked Sendable {
         // A cursor hint can be transient. Preserve one last opportunity
         // for a changed editor inside the original deadline. Never post a
         // second paste or take a metadata change as proof of insertion.
-        if let changed, .now() < finalSendCheck, finalSendCheck < sendDeadline,
+        // A second hint can spend the last 60 ms on metadata alone. Go
+        // straight to the exact read. When the first hint arrived early,
+        // use the original reserved slot and leave time to post Return.
+        let next = DispatchTime.now() < reservedSendCheck ? reservedSendCheck : finalSendCheck
+        if reserveLast, .now() < next, next < sendDeadline,
             lock.withLock({ waiters[.send] != nil })
         {
-            queue.asyncAfter(deadline: finalSendCheck) { [self] in
+            queue.asyncAfter(deadline: next) { [self] in
                 guard current else { return finish(false) }
-                if .now() < sendDeadline, lock.withLock({ waiters[.send] != nil }), changed() {
+                if .now() < sendDeadline, lock.withLock({ waiters[.send] != nil }) {
                     retry(attempt)
                 } else {
                     deferConfirmation(attempt)
