@@ -99,5 +99,5 @@ jobs:
           persist-credentials: false
       - run: |
           test "$(uname -m)" = arm64
-          swiftc -O scripts/lab/Transport.swift -o "$RUNNER_TEMP/transport"
+          swiftc -O -import-objc-header scripts/lab/transport.h scripts/lab/Transport.swift -o "$RUNNER_TEMP/transport"
           python3 scripts/lab/transport.py "$RUNNER_TEMP/transport"

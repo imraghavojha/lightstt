@@ -59,7 +59,7 @@ private func child() {
     let source = fill(frames)
     var mapping: UnsafeMutableRawPointer?
     if CommandLine.arguments.count == 4 {
-        let fd = shm_open(CommandLine.arguments[3], O_RDONLY, 0)
+        let fd = transport_open(CommandLine.arguments[3], O_RDONLY, 0)
         precondition(fd >= 0)
         mapping = mmap(nil, 4 * frames, PROT_READ, MAP_SHARED, fd, 0)
         precondition(mapping != MAP_FAILED)
@@ -110,7 +110,7 @@ private func run(mode: String, duration: Int, rounds: Int) {
     var mapping: UnsafeMutableRawPointer?
     if mode == "shared" {
         let key = "/pcm-" + UUID().uuidString.prefix(22)
-        let fd = shm_open(String(key), O_CREAT | O_EXCL | O_RDWR, 0o600)
+        let fd = transport_open(String(key), O_CREAT | O_EXCL | O_RDWR, 0o600)
         precondition(fd >= 0 && ftruncate(fd, off_t(samples.count * 4)) == 0)
         mapping = mmap(nil, samples.count * 4, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0)
         precondition(mapping != MAP_FAILED)
