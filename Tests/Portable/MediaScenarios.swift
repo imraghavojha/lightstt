@@ -129,6 +129,31 @@ func checkMediaScenarios() throws {
         metadata: ["kMRMediaRemoteNowPlayingInfoContentItemIdentifier": "b"])
     precondition(
         a != b && a != .unavailable && b != .unavailable, "remote item replacement ignored")
+    // The last system query can return a stale snapshot while its
+    // subscription already reports that the user has taken control.
+    for switchPlayer in [true, false] {
+        let gate = MediaGate()
+        let player = PlaybackFixture()
+        player.onProbe = {
+            if player.observer != nil {
+                if switchPlayer {
+                    player.observer?.playerChanged()
+                } else {
+                    player.observer?.playbackChanged(false)
+                }
+                player.onProbe = nil
+            }
+        }
+        let session = MediaPauseSession(
+            controller: RemotePlayback(
+                client: player, gate: gate, update: {}, report: { _ in }))
+        gate.setOperation(gate.start())
+        var failed = false
+        do { try session.begin() } catch is PlayerPauseError { failed = true }
+        gate.setOperation(gate.stop())
+        session.end()
+        precondition(failed && player.commands.isEmpty, "overrode a player change during lookup")
+    }
     for scenario in 0...16 {
         let gate = MediaGate()
         let player = PlaybackFixture()
