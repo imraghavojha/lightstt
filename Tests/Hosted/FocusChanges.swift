@@ -42,6 +42,9 @@ import LightTTSRuntime
     // before posting. An independent process proves the replacement is key.
     static func interleave(_ edge: Int) {
         guard swapping == edge else { return }
+        // One external application switch per trial. A repeated safety
+        // check must observe that same switch, not request another one.
+        swapping = -1
         signal("handoff", edge)
         let limit = ProcessInfo.processInfo.systemUptime + 5
         while !FileManager.default.fileExists(atPath: "switched") {
