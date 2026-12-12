@@ -12,11 +12,16 @@ cp -R Tests/RuntimeTests "$tmp/Tests/"
 cat > "$tmp/Package.swift" <<'SWIFT'
 // swift-tools-version: 5.9
 import PackageDescription
+#if canImport(AppKit)
+let unavailable: [String] = []
+#else
+let unavailable = ["Insertion/TranscriptPasteboardItem.swift"]
+#endif
 let package = Package(name: "LightTTSRuntimeChecks", targets: [
-    .target(name: "LightTTSRuntime", exclude: ["Insertion/TranscriptPasteboardItem.swift"]),
-    .testTarget(name: "RuntimeTests", dependencies: ["LightTTSRuntime"],
-                exclude: ["InsertionServiceTests.swift"])
+    .target(name: "LightTTSRuntime", exclude: unavailable),
+    .testTarget(name: "RuntimeTests", dependencies: ["LightTTSRuntime"])
 ])
 SWIFT
 echo 'Standalone runtime suite. AppKit pasteboard tests run separately on macOS.'
-swift test --package-path "$tmp" -j 4 "$@"
+swift test --package-path "$tmp" --cache-path "$tmp/cache" \
+    --config-path "$tmp/config" --security-path "$tmp/security" -j 4 "$@"

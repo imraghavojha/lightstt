@@ -1,4 +1,6 @@
-import AppKit
+#if canImport(AppKit)
+    import AppKit
+#endif
 import Foundation
 import XCTest
 @testable import LightTTSRuntime
@@ -25,11 +27,15 @@ private final class FakeTarget: TextTarget, @unchecked Sendable {
 @MainActor
 private final class FakeClipboard: TranscriptClipboard {
     var writes: [(String, Bool)] = []
-    var recordedTypes: [[NSPasteboard.PasteboardType]] = []
+    #if canImport(AppKit)
+        var recordedTypes: [[NSPasteboard.PasteboardType]] = []
+    #endif
     func write(_ text: String, allowClipboardHistory: Bool) {
         writes.append((text, allowClipboardHistory))
-        recordedTypes.append(
-            transcriptPasteboardItem(text, allowClipboardHistory: allowClipboardHistory).types)
+        #if canImport(AppKit)
+            recordedTypes.append(
+                transcriptPasteboardItem(text, allowClipboardHistory: allowClipboardHistory).types)
+        #endif
     }
 }
 
@@ -274,23 +280,27 @@ final class InsertionServiceTests: XCTestCase {
         XCTAssertEqual(target.restores, [true])
     }
 
-    func testClipboardMarkerTypes() async {
-        let clipboard = FakeClipboard()
-        let service = makeService(
-            result: FocusResult(target: nil, disposition: .unavailable), clipboard: clipboard,
-            history: false)
-        _ = await service.deliver("private", to: service.captureAtStop(), autoPaste: false) { true }
-        let types = Set(clipboard.recordedTypes[0].map(\.rawValue))
-        XCTAssertEqual(
-            types,
-            [
-                NSPasteboard.PasteboardType.string.rawValue, "org.nspasteboard.TransientType",
-                "org.nspasteboard.ConcealedType",
-            ])
-        clipboard.write("public", allowClipboardHistory: true)
-        XCTAssertEqual(clipboard.recordedTypes[1], [.string])
-    }
+    #if canImport(AppKit)
+        func testClipboardMarkerTypes() async {
+            let clipboard = FakeClipboard()
+            let service = makeService(
+                result: FocusResult(target: nil, disposition: .unavailable), clipboard: clipboard,
+                history: false)
+            _ = await service.deliver("private", to: service.captureAtStop(), autoPaste: false) {
+                true
+            }
+            let types = Set(clipboard.recordedTypes[0].map(\.rawValue))
+            XCTAssertEqual(
+                types,
+                [
+                    NSPasteboard.PasteboardType.string.rawValue, "org.nspasteboard.TransientType",
+                    "org.nspasteboard.ConcealedType",
+                ])
+            clipboard.write("public", allowClipboardHistory: true)
+            XCTAssertEqual(clipboard.recordedTypes[1], [.string])
+        }
 
+    #endif
     func testNativeNonEditableControlsAndOpaqueEditors() {
         for role in ["AXButton", "AXList", "AXTable", "AXMenu", "AXStaticText"] {
             XCTAssertEqual(
