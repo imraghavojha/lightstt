@@ -32,6 +32,7 @@ final class HistoryArchive: @unchecked Sendable {
     struct SaveResult {
         let url: URL
         let fellBack: Bool
+        let preservedPrevious: Bool
         let error: Error?
         let metadata: Metadata?
         let outstanding: Int
@@ -67,12 +68,17 @@ final class HistoryArchive: @unchecked Sendable {
     // can accept its first recording. Saves queued before the UI receives the
     // library include those original rows, even during immediate termination.
     private var initial: Initial?
+    // A queued save can still name the unavailable volume while the main
+    // actor is processing the first fallback. Pin the serial writer until
+    // the caller acknowledges that switch, even if the volume reappears.
+    private var redirect: (requested: URL, active: URL)?
 
     func beginLoading(from url: URL, read: @escaping (URL) throws -> [HistoryEntry]) {
         queue.async { [self] in
             do {
                 initial = Initial(entries: try read(url), unreadable: false)
             } catch CocoaError.fileReadNoSuchFile {
+                index.expectMissing(url)
                 initial = Initial(entries: [], unreadable: false)
             } catch {
                 index.preserveBeforeWriting(url)
@@ -151,17 +157,32 @@ final class HistoryArchive: @unchecked Sendable {
                 }
             }
             let metadata = recording.flatMap { pending[$0.id] }
-            let write = persistence.save(in: url.deletingLastPathComponent(), fallback: fallback) {
-                try index.save(entries, to: $0)
+            let requested = url.deletingLastPathComponent()
+            if let pinned = redirect,
+                pinned.requested.path != requested.path || pinned.active.path != fallback?.path
+            {
+                redirect = nil
             }
+            let target = redirect?.active ?? requested
+            var preserved = false
+            let write = persistence.save(in: target, fallback: redirect == nil ? fallback : nil) {
+                preserved = try index.save(
+                    entries, to: $0,
+                    switching: fallback != nil && redirect == nil && $0.path != url.path)
+            }
+            if write.fellBack && write.error == nil {
+                redirect = (requested, write.folder)
+            }
+            let redirected = write.fellBack || redirect != nil
             if !cleanup.reconcile(
                 entries, initial: initial?.entries, snapshotCount: snapshot.count, url: url,
-                successful: write.error == nil && !write.fellBack)
+                successful: write.error == nil && !redirected)
             {
                 reportCleanupFailure()
             }
             let result = SaveResult(
-                url: url, fellBack: write.fellBack, error: write.error, metadata: metadata,
+                url: url, fellBack: redirected, preservedPrevious: preserved, error: write.error,
+                metadata: metadata,
                 outstanding: persistence.pendingCount, retainedBytes: persistence.pendingBytes)
             DispatchQueue.main.async { completion(result) }
         }

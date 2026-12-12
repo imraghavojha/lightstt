@@ -373,17 +373,20 @@ final class HistoryLibrary {
         unsavedBytes = result.retainedBytes
         needsRetry = result.error != nil
         let changedFolder =
-            result.fellBack
+            result.fellBack && result.error == nil
             && UserDefaults.standard.string(forKey: "historyFolder")
                 == result.url.deletingLastPathComponent().path
         if changedFolder { UserDefaults.standard.removeObject(forKey: "historyFolder") }
         Diagnostics.shared.record(result.error == nil ? .historySaved : .historyFailed)
         if let error = result.error {
+            warning =
+                "History could not be saved: \(error.localizedDescription). It will be retried on the next save."
+        } else if result.preservedPrevious {
             let prefix =
                 changedFolder ? "History folder unavailable. Using Application Support. " : ""
             warning =
                 prefix
-                + "History could not be saved: \(error.localizedDescription). It will be retried on the next save."
+                + "An existing Library was preserved in a history-previous file in the current folder."
         } else if changedFolder {
             warning = "History folder unavailable. Using Application Support instead."
         } else if !result.fellBack, warning?.contains("History could not be saved:") == true {
