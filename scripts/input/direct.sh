@@ -12,6 +12,10 @@ for mode in main candidate; do
         target="$src/Sources/LightTTS/Platform/macOS/Capture/HALInput.swift"
         sed -n '/^final class InputBlock {/,/^}/p' "$target" > "$tmp/Block.swift"
         cat scripts/input/Direct.swift "$tmp/Block.swift" > "$target"
+        # Before activation only the registered object can be read. The
+        # second check must still use the ID observed in the I/O callback.
+        sed -i '' 's/guard InputDevice.matches(unit.device, expected: expected), let stream/guard InputDevice.matches(expected.device, expected: expected), let stream/' "$src/Sources/LightTTS/AudioCapture.swift"
+        grep -q 'guard isActive, unit.healthy, InputDevice.matches(unit.device, expected: expected)' "$src/Sources/LightTTS/AudioCapture.swift"
     else
         python3 scripts/lab/live-cost.py "$src"
         sed -i '' -e 's/InputCost.event(5, samples.count);/precondition(!broken \&\& samples.allSatisfy { $0 == 0 }); InputCost.event(5, samples.count);/' "$src/Sources/LightTTS/AudioCapture.swift"
