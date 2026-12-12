@@ -96,6 +96,13 @@ public final class InsertionService: InsertionServicing {
                     return true
                 }.value
                 guard started else { return InsertionOutcome(delivery: .skipped) }
+            } catch FocusError.destinationMoved {
+                // The temporary clipboard will roll back. A permanent,
+                // verified copy is already committed. Never publish twice.
+                if focus.receipt.submitted { return InsertionOutcome(delivery: .copied) }
+                return InsertionOutcome(
+                    delivery: .historyOnly,
+                    warning: "Focus changed before pasting. Find the transcript in Library.")
             } catch {
                 if focus.receipt.submitted {
                     if send && isCurrent() {

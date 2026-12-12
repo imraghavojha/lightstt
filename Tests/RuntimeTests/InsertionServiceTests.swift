@@ -231,6 +231,7 @@ final class InsertionServiceTests: XCTestCase {
     func testWorkerErrorsPreserveCopyAndWarningBehavior() async {
         for (error, delivery, warning) in [
             (FocusError.cancelled, InsertionOutcome.Delivery.skipped, false),
+            (.destinationMoved, .historyOnly, true),
             (.clipboardChanged, .copied, false),
             (.modifiersHeld, .copied, true),
         ] {
