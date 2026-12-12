@@ -60,7 +60,58 @@ private final class MixerFixture: OutputVolumeControlling {
     }
 }
 
+private final class ManualTransport: PlayerControlling {
+    var playback = "playing"
+    var commands = [String]()
+    var onItemLookup: (() -> Void)?
+    var onVerification: (() -> Void)?
+    func runningPlayers() -> [String] { ["direct"] }
+    func authorized(_ player: String) -> Bool { true }
+    func state(_ player: String) -> String? { playback }
+    func preparePause(_ player: String) { onItemLookup?() }
+    func ownershipValid(_ player: String) -> Bool {
+        onVerification?()
+        return true
+    }
+    func pause(_ player: String) -> Bool {
+        commands.append("pause")
+        playback = "paused"
+        return true
+    }
+    func resume(_ player: String) -> Bool {
+        commands.append("play")
+        playback = "playing"
+        return true
+    }
+}
+
+private func checkManualChanges() throws {
+    for beforePause in [true, false] {
+        for userChoice in beforePause ? ["paused", "stopped"] : ["stopped", "playing"] {
+            let gate = MediaGate()
+            let transport = ManualTransport()
+            let session = MediaPauseSession(
+                controller: PlayerMediaController(players: transport, gate: gate))
+            let change = { [unowned transport] in transport.playback = userChoice }
+            if beforePause {
+                transport.onItemLookup = change
+            } else {
+                transport.onVerification = change
+            }
+            gate.setOperation(gate.start())
+            try session.begin()
+            gate.setOperation(gate.stop())
+            session.end()
+            precondition(
+                transport.playback == userChoice
+                    && transport.commands == (beforePause ? [] : ["pause"]),
+                beforePause ? "claimed a manual pause" : "played after a manual change")
+        }
+    }
+}
+
 func checkMediaScenarios() throws {
+    try checkManualChanges()
     for value: Any in ["", "0", NSNumber(value: 0), NSNull(), ["ignored"]] {
         let metadata: NSDictionary = [
             "kMRMediaRemoteNowPlayingInfoUniqueIdentifier": value, "title": "test",
