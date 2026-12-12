@@ -9,7 +9,7 @@ extension SettingsView {
     var header: some View {
         StatusHeader(
             title: controller.settingsSelection, dark: dark, signal: controller.signalLabel,
-            devices: devices, selectedInput: selectedInput)
+            devices: devices)
     }
 }
 
@@ -24,7 +24,7 @@ private struct StatusHeader: View {
     let dark: Bool
     @ObservedObject var signal: MicrophoneLabel
     @ObservedObject var devices: InputCatalogue
-    let selectedInput: String
+    @AppStorage(InputSelection.key, store: SettingsDefaults.store) private var selectedInput = ""
 
     var body: some View {
         let choices = devices.choices(for: selectedInput)
@@ -36,23 +36,20 @@ private struct StatusHeader: View {
                     "lighttts.inputStatus")
             }
             Menu {
-                let selected = selectedInput
                 if let status = signal.value {
                     Text(status)
                     Text("Changes apply to the next recording")
                     Divider()
                 }
-                ForEach(choices, id: \.id) { device in
-                    Button {
-                        InputSelection.current = device.id
-                    } label: {
-                        if device.id == selected {
-                            Label(device.name, systemImage: "checkmark")
-                        } else {
-                            Text(device.name)
-                        }
+                Picker(
+                    "Microphone",
+                    selection: Binding(
+                        get: { selectedInput }, set: { InputSelection.current = $0 })
+                ) {
+                    ForEach(choices, id: \.id) { device in
+                        Text(device.name).tag(device.id)
                     }
-                }
+                }.pickerStyle(.inline).labelsHidden()
             } label: {
                 Image(systemName: "laptopcomputer").font(.system(size: 14)).foregroundStyle(
                     .secondary)

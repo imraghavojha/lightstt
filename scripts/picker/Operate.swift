@@ -102,10 +102,14 @@ final class PickerDriver {
                 labels.firstIndex(of: prior) ?? -1,
                 items.filter { !string($0, kAXMenuItemMarkCharAttribute).isEmpty }.count,
             ])
-        emit("order",labels.map { choices.firstIndex(of: $0) ?? -1 })
+        emit("order", labels.map { choices.firstIndex(of: $0) ?? -1 })
         require(labels.count >= 3 && Set(labels).count == items.count)
         require(labels[0].hasPrefix("System Default") && labels[1].hasPrefix("Pin "))
         require(prior == labels[previous])
+        let checked = items.indices.filter {
+            !string(items[$0], kAXMenuItemMarkCharAttribute).isEmpty
+        }
+        require(checked == [previous])
         if choices.isEmpty { choices = labels }
         require(labels == choices)
         press(items[index])
