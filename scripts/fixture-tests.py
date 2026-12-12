@@ -10,7 +10,7 @@ import tempfile
 from unittest.mock import patch
 
 from lab import live_instrument
-from virtual import instrument
+from virtual import instrument, packet_trace
 
 BASE = "6090f82c45e584e778ac696627fb43e2e1238eeb"
 FLAGS = (
@@ -75,6 +75,9 @@ def check():
             for options in [[], ["LAB_SUSTAINED"]]:
                 prepare(copy(sources), live_instrument, options)
         prepare(copy(latest), live_instrument, ["LAB_SUSTAINED", "SOURCE_AUDIT"])
+        root = copy(latest)
+        packet_trace.install(root)
+        parse(root)
         for script in ["install_exercise.py", "observe.py"]:
             root = copy(latest)
             subprocess.run(

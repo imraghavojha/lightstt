@@ -60,41 +60,43 @@ def install(root):
             )
     if os.getenv("SOURCE_AUDIT") == "1":
         assert native
-        shutil.copy("Tests/Hosted/SourceCheck.swift", app)
-        hal = "Platform/macOS/Capture/HALInput.swift"
+        monitor_packets(app, replace)
         replace(
-            hal, "if preferDirect, let direct", 'if preferDirect, getenv("TEST_UNIT")==nil, let direct'
+            "AudioCapture.swift",
+            "result.withSamples(InputCost.proof)",
+            "result.withSamples(InputCost.proof);source?.verify(result)",
         )
-        replace(hal, "private let planes: UnsafePointer", "fileprivate let planes: UnsafePointer")
-        replace(
-            hal,
-            "    private(set) var clock =",
-            "    let audit=SourceCheck()\n    private(set) var clock =",
-        )
-        replace(
-            hal,
-            "            let stamp = time.pointee",
-            """            let stamp = time.pointee
+
+
+def monitor_packets(app, replace):
+    shutil.copy("Tests/Hosted/SourceCheck.swift", app)
+    hal = "Platform/macOS/Capture/HALInput.swift"
+    replace(hal, "if preferDirect, let direct", 'if preferDirect, getenv("TEST_UNIT")==nil, let direct')
+    replace(hal, "private let planes: UnsafePointer", "fileprivate let planes: UnsafePointer")
+    replace(
+        hal,
+        "    private(set) var clock =",
+        "    let audit=SourceCheck()\n    private(set) var clock =",
+    )
+    replace(
+        hal,
+        "            let stamp = time.pointee",
+        """            let stamp = time.pointee
             audit.observe(block.planes[0]+Int(block.length-frames),frames,stamp)""",
-        )
-        replace(
-            hal,
-            "        let status = render.packets.close()",
-            "        let status = render.packets.close(); precondition(status != .timedOut)",
-        )
-        replace(
-            hal,
-            "    func seal() -> Bool",
-            """    func verify(_ audio:PCM16k){
+    )
+    replace(
+        hal,
+        "        let status = render.packets.close()",
+        "        let status = render.packets.close(); precondition(status != .timedOut)",
+    )
+    replace(
+        hal,
+        "    func seal() -> Bool",
+        """    func verify(_ audio:PCM16k){
         let direct:Bool
         if case .device = source {direct=true} else {direct=false}
         precondition(format.channelCount==1 && format.sampleRate==16000)
         render.audit.compare(audio,direct:direct,gap:render.clock.longest.rawValue)
     }
     func seal() -> Bool""",
-        )
-        replace(
-            "AudioCapture.swift",
-            "result.withSamples(InputCost.proof)",
-            "result.withSamples(InputCost.proof);source?.verify(result)",
-        )
+    )
