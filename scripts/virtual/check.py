@@ -1,94 +1,17 @@
 """Run the actual application with a test observer. Preserve AUHAL input and converted data."""
 
-import os, re, shutil, subprocess, sys
+import os, re, subprocess, sys
 from pathlib import Path
 
 assert os.environ["RUNNER_ENVIRONMENT"] == "github-hosted"
 assert subprocess.check_output(["sysctl", "-n", "hw.model"]).startswith(b"VirtualMac")
+levels = os.getenv("LEVELS") == "1"
+rate = os.getenv("RATE") == "1"
 profile = os.getenv("PROFILE") == "1"
 if len(sys.argv) == 2:
-    app = Path(sys.argv[1]) / "Sources/LightTTS"
-    for file in ["Exercise.swift", "Signature.swift"]:
-        shutil.copy(Path("Tests/VirtualInput") / file, app)
+    from instrument import install
 
-    if profile:
-        shutil.copy(Path("Tests/VirtualInput/Profile.swift"), app)
-
-    def patch(file, tag, new):
-        p = app / file
-        data = p.read_text()
-        assert data.count(tag) == 1
-        p.write_text(data.replace(tag, new))
-
-    if profile:
-        patch(
-            "Exercise.swift",
-            "private var reported: AudioObjectID?",
-            """private var bytes = Data()
-    var captured:Data { lock.withLock { bytes } }
-    private var reported: AudioObjectID?""",
-        )
-        patch(
-            "Exercise.swift",
-            "result = row + [gap ? 1 : 0]",
-            """bytes = audio.withSamples { Data(buffer:$0) }
-            result = row + [gap ? 1 : 0]""",
-        )
-
-    tag = "delegate?.catalogDidLoad()"
-    patch(
-        "LightTTSApp.swift",
-        tag,
-        tag
-        + """
-            if let controller { Task { @MainActor in await SignalExercise.run(controller, menu: menu) } }""".replace(
-            "SignalExercise", "Profile" if profile else "SignalExercise"
-        ),
-    )
-    patch(
-        "AppController.swift",
-        "await AVCaptureDevice.requestAccess(for: .audio)",
-        "AVCaptureDevice.authorizationStatus(for: .audio) == .authorized",
-    )
-    patch(
-        "AppController.swift",
-        "    var recordingPanelVisible: Bool",
-        """    var observedDevice: UInt32? { input.route?.device }
-    var observedSignal: InputHealth.Signal? { input.signal }
-    var recordingPanelVisible: Bool""",
-    )
-    tag = "    private func microphoneItem() -> NSMenuItem {"
-    patch(
-        "Views/MenuBar/MenuBarController.swift",
-        tag,
-        "    func signalMenu() -> NSMenu { microphoneItem().submenu! }\n" + tag,
-    )
-    tag = "        try unit.start()"
-    patch("AudioCapture.swift", tag, tag + "\n        SignalWitness.shared.opened(unit)")
-    tag = "        let result = samples.take()"
-    patch(
-        "AudioCapture.swift",
-        tag,
-        tag
-        + """
-        if let source, !interrupted {
-            SignalWitness.shared.drained(result,frames:source.testFrames,gap:source.testGap)
-        }""",
-    )
-    if profile:
-        patch("AudioCapture.swift", "if let source, !interrupted {", "if let source {")
-    hal = "Platform/macOS/Capture/HALInput.swift"
-    patch(
-        hal,
-        "    var healthy: Bool {",
-        """    var testFrames:Int { render.testFrames }
-    var testGap:Bool { render.clock.advanced || render.clock.reversed }
-    var healthy: Bool {""",
-    )
-    tag = "    private(set) var clock = InputClock()"
-    patch(hal, tag, "    private(set) var testFrames = 0\n" + tag)
-    tag = "            clock.observe("
-    patch(hal, tag, "            testFrames += Int(frames)\n" + tag)
+    install(Path(sys.argv[1]))
     sys.exit(0)
 
 program = sys.argv[2]
@@ -101,7 +24,7 @@ result = subprocess.Popen(
         "-recordingSound",
         "None",
         "-increaseMicVolume",
-        "NO",
+        "YES" if levels else "NO",
         "-recordingWindow",
         "Mini",
     ],
@@ -152,6 +75,38 @@ rows = [
 ]
 for line in rows:
     print(line.decode())
+if levels:
+    assert result.returncode == 0 and rows[-1] == b"LAB signals.levels [36, 0]", result.returncode
+    assert len([line for line in rows if line.startswith(b"LAB signals.adjusted ")]) == 36
+    assert len([line for line in rows if line.startswith(b"LAB signals.actual ")]) == 12
+    assert rows.count(b"LAB signals.stale [2]") == 1
+    assert rows.count(b"LAB signals.silent [18]") == 1
+    sys.exit(0)
+if os.getenv("RAW_AUDIT") == "1":
+    import json
+
+    audit = [
+        json.loads(line.split(maxsplit=2)[2]) for line in rows if line.startswith(b"LAB signals.raw ")
+    ]
+    assert len(audit) == 40 and all(len(row) == 11 and row[-2:] == [1, 1] for row in audit)
+    rows = [line for line in rows if not line.startswith(b"LAB signals.raw ")]
+    takes = [
+        json.loads(line.split(maxsplit=2)[2]) for line in rows if line.startswith(b"LAB signals.take ")
+    ]
+    assert len(takes) == 40 and all(a[0] == t[5] and a[2] == t[6] for a, t in zip(audit, takes))
+if os.getenv("DUAL") == "1":
+    refused = [line for line in rows if line == b"LAB signals.refused [1]"]
+    assert len(refused) == (40 if os.environ["INJECT"] == "failure" else 0)
+    drained = [line for line in rows if line == b"LAB signals.empty [1]"]
+    assert len(drained) == len(refused)
+    rows = [line for line in rows if line not in refused and line not in drained]
+if rate:
+    index = 1 if os.environ["RATE_MODE"] == "direct" else 0
+    assert result.returncode == 0 and rows[-1] == f"LAB signals.rate [{index}, 4, 0]".encode(), (
+        result.returncode
+    )
+    assert len([line for line in rows if line.startswith(b"LAB signals.ratecut ")]) == 4
+    sys.exit(0)
 if profile:
     assert result.returncode == 0 and rows[-1] == b"LAB signals.profile [6, 0]", result.returncode
     assert len([line for line in rows if line.startswith(b"LAB signals.recovered ")]) == 4

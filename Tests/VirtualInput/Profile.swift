@@ -186,6 +186,7 @@ import LightTTSCore
         record("inventory", [actions.count, failures])
         check(failures == 0)
         await interrupted(app, menu: menu)
+        await lateInput(app)
         record("profile", [actions.count, failures])
         check(failures == 0)
         RunLoop.main.perform { MainActor.assumeIsolated { NSApp.terminate(nil) } }
@@ -219,6 +220,11 @@ import LightTTSCore
         func cancel() async {
             app.cancel()
             await SignalExercise.wait { !witness.measurements.isEmpty }
+            record(
+                "cancel",
+                witness.measurements + [
+                    app.state == "idle" ? 1 : 0, app.recordingPanelVisible ? 1 : 0,
+                ])
             check(witness.measurements[8] == 1 && app.state == "idle" && !app.recordingPanelVisible)
         }
         for (step, operation) in ["remove", "sleep", "remove", "sleep"].enumerated() {
@@ -231,6 +237,7 @@ import LightTTSCore
             check(
                 app.observedDevice == nil && app.observedSignal == nil
                     && InputSelection.current == key)
+            record("cut", witness.measurements)
             check(witness.measurements[8] == 1)
             check(app.history.count == baseline + step + 1)
             let entry = app.history[0]
@@ -254,4 +261,55 @@ import LightTTSCore
             record("recovered", [step, delay, saved.count])
         }
     }
+    private static func lateInput(_ app: AppController) async {
+        let prior = app.history.count
+        let board = NSPasteboard.general.changeCount
+        let witness = SignalWitness.shared
+        func listed() -> Bool {
+            InputCatalogue.shared.choices(for: "").contains { $0.id == key }
+        }
+        var failed = 0
+        for (index, delay) in [780, 1020, 670, 850, 920, 725].enumerated() {
+            check(InputSelection.current == key && listed())
+            witness.arm(3)
+            change("remove")
+            await SignalExercise.wait { !listed() }
+            let route = direct(key)
+            check(route != nil && InputSelection.current == key)
+            app.start()
+            try! await Task.sleep(nanoseconds: UInt64(delay) * 1_000_000)
+            let cancel = index % 3 == 1
+            if cancel { app.cancel() }
+            let waiting = app.state == "starting" && app.observedDevice == nil
+            let start = DispatchTime.now().uptimeNanoseconds
+            change("add")
+            await SignalExercise.wait { listed() }
+            if cancel {
+                try! await Task.sleep(nanoseconds: 450_000_000)
+                check(app.state == "idle" && app.observedDevice == nil && witness.device == nil)
+            } else {
+                await SignalExercise.wait {
+                    app.observedSignal == .receiving || app.state == "error"
+                }
+            }
+            let elapsed = Int((DispatchTime.now().uptimeNanoseconds - start) / 1_000_000)
+            let opened =
+                app.state == "recording" && app.observedSignal == .receiving
+                && app.observedDevice == route && witness.device == route
+            record(
+                "late", [index, delay, cancel ? 1 : 0, waiting ? 1 : 0, opened ? 1 : 0, elapsed])
+            if !cancel && (!waiting || !opened) { failed += 1 }
+            if opened { try! await Task.sleep(nanoseconds: 1_000_000_000) }
+            app.cancel()
+            if opened {
+                await SignalExercise.wait { !witness.measurements.isEmpty }
+                check(witness.measurements[8] == 1)
+            }
+            check(
+                InputSelection.current == key && app.history.count == prior
+                    && NSPasteboard.general.changeCount == board)
+        }
+        check(failed == 0)
+    }
+
 }

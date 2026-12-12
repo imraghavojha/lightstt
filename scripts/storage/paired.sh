@@ -12,8 +12,8 @@ for name in array pages; do
     revision="$base"
     if [[ $name == pages ]]; then revision=HEAD; fi
     echo "$name $(git rev-parse "$revision")"
-    for path in Package.swift Package.resolved; do git show "$revision:$path" | cmp "$src/$path" -; done
-    git archive "$revision" Sources | tar -xC "$src"
+    git archive "$revision" Package.swift Sources | tar -xC "$src"
+    python3 scripts/lab/check_manifest.py "$revision" "$src"
     app="$src/Sources/LightTTS"
     echo >> "$app/AudioCapture.swift"
     cat scripts/storage/FullCapture.swift >> "$app/AudioCapture.swift"

@@ -56,7 +56,8 @@ private final class NativeTimerCancellation: ScheduledCancellation {
 }
 
 @MainActor
-struct NativeTranscriptionScheduler: RuntimeScheduling {
+struct NativeTranscriptionScheduler: InputScheduling {
+    var sampleTime: @Sendable () -> TimeInterval { { ProcessInfo.processInfo.systemUptime } }
     var wallTime: Date { Date() }
     var monotonicTime: TimeInterval { ProcessInfo.processInfo.systemUptime }
     func schedule(after delay: TimeInterval, _ action: @escaping @MainActor () -> Void)

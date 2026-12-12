@@ -1,4 +1,6 @@
-import AppKit
+#if canImport(AppKit)
+    import AppKit
+#endif
 import Foundation
 import XCTest
 @testable import LightTTSRuntime
@@ -6,12 +8,14 @@ import XCTest
 private final class FakeTarget: TextTarget, @unchecked Sendable {
     var calls: [String] = []
     var error: FocusError?
+    var whenPosting: (() -> Void)?
     var ranOnMainThread: Bool?
     var restores: [Bool] = []
     func paste(
         _ text: String, restoreClipboard: Bool, allowClipboardHistory: Bool, isCurrent: () -> Bool
     ) throws {
         restores.append(restoreClipboard)
+        whenPosting?()
         try record("paste: \(text)")
     }
     func sendReturn(isCurrent: () -> Bool) throws { try record("return") }
@@ -24,12 +28,18 @@ private final class FakeTarget: TextTarget, @unchecked Sendable {
 
 @MainActor
 private final class FakeClipboard: TranscriptClipboard {
+    var preparing: (() -> Void)?
+    func prepareForDelivery() async { preparing?() }
     var writes: [(String, Bool)] = []
-    var recordedTypes: [[NSPasteboard.PasteboardType]] = []
+    #if canImport(AppKit)
+        var recordedTypes: [[NSPasteboard.PasteboardType]] = []
+    #endif
     func write(_ text: String, allowClipboardHistory: Bool) {
         writes.append((text, allowClipboardHistory))
-        recordedTypes.append(
-            transcriptPasteboardItem(text, allowClipboardHistory: allowClipboardHistory).types)
+        #if canImport(AppKit)
+            recordedTypes.append(
+                transcriptPasteboardItem(text, allowClipboardHistory: allowClipboardHistory).types)
+        #endif
     }
 }
 
@@ -223,6 +233,7 @@ final class InsertionServiceTests: XCTestCase {
     func testWorkerErrorsPreserveCopyAndWarningBehavior() async {
         for (error, delivery, warning) in [
             (FocusError.cancelled, InsertionOutcome.Delivery.skipped, false),
+            (.destinationMoved, .historyOnly, true),
             (.clipboardChanged, .copied, false),
             (.modifiersHeld, .copied, true),
         ] {
@@ -274,23 +285,27 @@ final class InsertionServiceTests: XCTestCase {
         XCTAssertEqual(target.restores, [true])
     }
 
-    func testClipboardMarkerTypes() async {
-        let clipboard = FakeClipboard()
-        let service = makeService(
-            result: FocusResult(target: nil, disposition: .unavailable), clipboard: clipboard,
-            history: false)
-        _ = await service.deliver("private", to: service.captureAtStop(), autoPaste: false) { true }
-        let types = Set(clipboard.recordedTypes[0].map(\.rawValue))
-        XCTAssertEqual(
-            types,
-            [
-                NSPasteboard.PasteboardType.string.rawValue, "org.nspasteboard.TransientType",
-                "org.nspasteboard.ConcealedType",
-            ])
-        clipboard.write("public", allowClipboardHistory: true)
-        XCTAssertEqual(clipboard.recordedTypes[1], [.string])
-    }
+    #if canImport(AppKit)
+        func testClipboardMarkerTypes() async {
+            let clipboard = FakeClipboard()
+            let service = makeService(
+                result: FocusResult(target: nil, disposition: .unavailable), clipboard: clipboard,
+                history: false)
+            _ = await service.deliver("private", to: service.captureAtStop(), autoPaste: false) {
+                true
+            }
+            let types = Set(clipboard.recordedTypes[0].map(\.rawValue))
+            XCTAssertEqual(
+                types,
+                [
+                    NSPasteboard.PasteboardType.string.rawValue, "org.nspasteboard.TransientType",
+                    "org.nspasteboard.ConcealedType",
+                ])
+            clipboard.write("public", allowClipboardHistory: true)
+            XCTAssertEqual(clipboard.recordedTypes[1], [.string])
+        }
 
+    #endif
     func testNativeNonEditableControlsAndOpaqueEditors() {
         for role in ["AXButton", "AXList", "AXTable", "AXMenu", "AXStaticText"] {
             XCTAssertEqual(
@@ -401,5 +416,54 @@ extension InsertionServiceTests {
         ticket.receipt.submit()
         XCTAssertEqual(commits, 1)
         XCTAssertEqual(clipboard.writes.count, 1)
+    }
+}
+
+extension InsertionServiceTests {
+    func testCancellationWhilePreparingAnOverlappingWriteRevokesCopyAndPaste() async {
+        for automatic in [true, false] {
+            let clipboard = FakeClipboard()
+            let target = FakeTarget()
+            let service = makeService(
+                result: FocusResult(target: target, disposition: .editable), clipboard: clipboard)
+            var current = true
+            clipboard.preparing = { current = false }
+            let ticket = service.captureAtStop()
+            let outcome = await service.deliver("test", to: ticket, autoPaste: automatic) {
+                current
+            }
+            XCTAssertFalse(current)
+            XCTAssertEqual(outcome.delivery, .skipped)
+            XCTAssertTrue(clipboard.writes.isEmpty && target.calls.isEmpty)
+            XCTAssertFalse(ticket.receipt.submitted)
+        }
+    }
+}
+
+extension InsertionServiceTests {
+    func testFocusLossAfterARealPostWarnsWithoutSendingAgainOrOverwritingClipboard() async {
+        for shift in [false, true] {
+            let target = FakeTarget()
+            let clipboard = FakeClipboard()
+            let service = makeService(
+                result: FocusResult(target: target, disposition: .editable),
+                clipboard: clipboard, send: true, shift: shift)
+            let ticket = service.captureAtStop()
+            let submission = ticket.receipt
+            var commits = 0
+            submission.onSubmit = { commits += 1 }
+            target.whenPosting = { DispatchQueue.main.sync { submission.submit() } }
+            target.error = .focusLostAfterPost
+            let outcome = await service.deliver("test", to: ticket, autoPaste: true) { true }
+            XCTAssertEqual(outcome.delivery, .posted)
+            XCTAssertTrue(outcome.warning?.contains("Library") == true)
+            let verified = await submission.observedPaste()
+            XCTAssertFalse(verified)
+            let repeated = await service.deliver("test", to: ticket, autoPaste: true) { true }
+            XCTAssertEqual(repeated.delivery, .skipped)
+            XCTAssertEqual(target.calls, ["paste: test"])
+            XCTAssertEqual(commits, 1)
+            XCTAssertTrue(clipboard.writes.isEmpty)
+        }
     }
 }

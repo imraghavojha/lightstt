@@ -34,24 +34,40 @@ public:
 // The generated sentence exists only in the temporary build directory.
 // The driver has no output streams and never opens a file.
 class Speech final : public aspl::IORequestHandler, public aspl::ControlRequestHandler {
-    std::atomic_uint32_t position{0};
+    std::atomic_uint32_t position{0}, opens{0}, reads{0}, gaps{0};
+    std::atomic_int64_t next{0}, delta{0};
 
 public:
     OSStatus OnStartIO() override {
+        opens++;
         position.store(0);
+        reads.store(0);
+        gaps.store(0);
+        next.store(0);
+        delta.store(0);
         return kAudioHardwareNoError;
     }
 
+    CFStringRef frames() const {
+        return CFStringCreateWithFormat(kCFAllocatorDefault, nullptr, CFSTR("%u %u %u %u %lld"),
+            opens.load(), reads.load(), position.load(), gaps.load(), (long long)delta.load());
+    }
     void OnReadClientInput(const std::shared_ptr<aspl::Client>&,
-        const std::shared_ptr<aspl::Stream>&, Float64, Float64, void* data,
+        const std::shared_ptr<aspl::Stream>&, Float64, Float64 timestamp, void* data,
         UInt32 length) override {
         auto* samples = static_cast<SInt16*>(data);
         const UInt32 n = length / sizeof(SInt16);
         const auto base = position.fetch_add(n);
+        const auto clock = static_cast<int64_t>(timestamp);
+        const auto expected = next.exchange(clock + n);
+        if (reads++ != 0 && clock != expected) {
+            gaps++;
+            delta.fetch_add(clock - expected);
+        }
         for (UInt32 i = 0; i < n; ++i) {
             auto offset = base + i;
-            samples[i] = offset >= 8000 && offset - 8000 < std::size(sentence)
-                ? sentence[offset - 8000] : 0;
+            samples[i] = offset >= 8000 && offset - 8000 < sentenceRepeats * std::size(sentence)
+                ? sentence[(offset - 8000) % std::size(sentence)] : 0;
         }
     }
 };
@@ -59,6 +75,9 @@ public:
 
 #if LIGHTTTS_PROFILE
 #include "Profile.hpp"
+#if LIGHTTTS_RATE
+#include "Rate.hpp"
+#endif
 #endif
 
 std::shared_ptr<aspl::Driver> makeFixture() {
@@ -78,10 +97,25 @@ std::shared_ptr<aspl::Driver> makeFixture() {
 #else
         auto device = std::make_shared<aspl::Device>(context, params);
 #endif
-        device->AddStreamAsync(aspl::Direction::Input);
+#if LIGHTTTS_RATE
+        if (index == 3) {
+            aspl::StreamParameters spec;
+            spec.Direction = aspl::Direction::Input;
+            device->AddStreamAsync(std::make_shared<RateStream>(context, device, spec));
+        } else
+#endif
+        {
+            device->AddStreamAsync(aspl::Direction::Input);
+        }
+#if LIGHTTTS_LEVELS
+        // Input-only, non-default and unattached to sample processing.
+        // HAL performs the same quantization and notifications as a device.
+        if (index == 4) device->AddVolumeControlAsync(kAudioObjectPropertyScopeInput);
+#endif
 #if __has_include("TestUtterance.inc")
         if (index == 5) {
             auto speech = std::make_shared<Speech>();
+            device->RegisterCustomProperty(0x6c746672, [speech](){return speech->frames();});
             device->SetControlHandler(speech);
             device->SetIOHandler(speech);
         } else

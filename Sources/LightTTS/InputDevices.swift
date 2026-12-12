@@ -81,8 +81,9 @@ extension InputDeviceDescriptor {
     static func resolve(_ deviceUID: String) throws -> RouteIdentity {
         guard let device = AudioSettings.device(for: deviceUID, scope: kAudioDevicePropertyScopeInput),
               let route = RouteIdentity(selection: deviceUID, device: device, uid: uid(of: device)),
-              isInput(device), isAlive(device)
+              isAlive(device)
         else { throw SpeechError.audio("The selected microphone is unavailable.") }
+        guard isInput(device) else { throw CaptureServiceError.awaitingInputStream }
         return route
     }
 

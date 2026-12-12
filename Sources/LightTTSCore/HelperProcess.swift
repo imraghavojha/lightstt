@@ -16,6 +16,31 @@ public final class HelperProcess: @unchecked Sendable {
     private var stopping = false
     private var success = false
 
+    #if canImport(Darwin)
+        public typealias SpawnAttributes = posix_spawnattr_t?
+    #else
+        public typealias SpawnAttributes = posix_spawnattr_t
+    #endif
+
+    /// A launcher may be on a thread with blocked signals, and an ignored
+    /// disposition survives exec. Give either kind of child a clean mask
+    /// and a working termination signal. Do not change the parent process.
+    public static func configure(_ attributes: inout SpawnAttributes) throws {
+        func check(_ status: Int32) throws {
+            guard status == 0 else { throw POSIXError(POSIXErrorCode(rawValue: status) ?? .EIO) }
+        }
+        var signals = sigset_t()
+        sigemptyset(&signals)
+        try check(posix_spawnattr_setsigmask(&attributes, &signals))
+        sigaddset(&signals, SIGTERM)
+        try check(posix_spawnattr_setsigdefault(&attributes, &signals))
+        var flags = Int16(POSIX_SPAWN_SETSIGDEF) | Int16(POSIX_SPAWN_SETSIGMASK)
+        #if canImport(Darwin)
+            flags |= Int16(POSIX_SPAWN_CLOEXEC_DEFAULT)
+        #endif
+        try check(posix_spawnattr_setflags(&attributes, flags))
+    }
+
     public init(
         spawn: () throws -> pid_t, lifetime: DispatchGroup? = nil,
         onUnexpectedExit: @escaping @Sendable () -> Void = {}
