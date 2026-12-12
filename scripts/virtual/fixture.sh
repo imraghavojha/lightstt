@@ -16,9 +16,14 @@ git init -q "$src"
 git -C "$src" fetch -q --depth=1 https://github.com/gavv/libASPL.git "$pin"
 git -C "$src" checkout --quiet --detach FETCH_HEAD
 test "$(git -C "$src" rev-parse HEAD)" = "$pin"
+if [[ ${1:-} == speech ]]; then
+    python3 scripts/virtual/sentence.py "$tmp"
+fi
+profile=0
+if [[ ${1:-} == profile ]]; then profile=1; fi
 # Build the pinned library and this test source directly. No upstream install scripts.
-clang++ -Wno-reorder-init-list -std=c++17 -O1 -bundle -framework CoreAudio -framework CoreFoundation \
-    -I"$src/include" "$src"/src/*.cpp Tests/VirtualInput/Signal.cpp -o "$binary"
+clang++ -DLIGHTTTS_PROFILE="$profile" -Wno-reorder-init-list -std=c++17 -O1 -bundle -framework CoreAudio -framework CoreFoundation \
+    -I"$tmp" -I"$src/include" "$src"/src/*.cpp Tests/VirtualInput/Signal.cpp -o "$binary"
 swiftc Tests/VirtualInput/Check.swift -o "$tmp/check"
 python3 - "$driver/Contents/Info.plist" <<'PY'
 import sys,plistlib
@@ -39,11 +44,9 @@ codesign --verify --strict "$driver"
 sudo -n /bin/cp -R "$driver" "$target"
 # Core Audio enumerates HAL bundles at startup. Reload only the service
 # in this fresh VM, before any client or test is running.
-if ! sudo -n /bin/launchctl kickstart -k system/com.apple.audio.coreaudiod; then
-    sudo -n /usr/bin/killall -TERM coreaudiod
-fi
+sudo -n /bin/launchctl kickstart -k system/com.apple.audio.coreaudiod
 for n in {1..25}; do
-    if "$tmp/check"; then exit 0; fi
+    if "$tmp/check" "${1:-}"; then exit 0; fi
     sleep 1
 done
 echo "Fixture was not registered" >&2

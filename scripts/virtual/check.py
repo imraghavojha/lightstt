@@ -5,10 +5,14 @@ from pathlib import Path
 
 assert os.environ["RUNNER_ENVIRONMENT"] == "github-hosted"
 assert subprocess.check_output(["sysctl", "-n", "hw.model"]).startswith(b"VirtualMac")
+profile = os.getenv("PROFILE") == "1"
 if len(sys.argv) == 2:
     app = Path(sys.argv[1]) / "Sources/LightTTS"
     for file in ["Exercise.swift", "Signature.swift"]:
         shutil.copy(Path("Tests/VirtualInput") / file, app)
+
+    if profile:
+        shutil.copy(Path("Tests/VirtualInput/Profile.swift"), app)
 
     def patch(file, tag, new):
         p = app / file
@@ -22,7 +26,9 @@ if len(sys.argv) == 2:
         tag,
         tag
         + """
-            if let controller { Task { @MainActor in await SignalExercise.run(controller, menu: menu) } }""",
+            if let controller { Task { @MainActor in await SignalExercise.run(controller, menu: menu) } }""".replace(
+            "SignalExercise", "Profile" if profile else "SignalExercise"
+        ),
     )
     patch(
         "AppController.swift",
@@ -93,6 +99,9 @@ rows = [
 ]
 for line in rows:
     print(line.decode())
+if profile:
+    assert result.returncode == 0 and rows[-1] == b"LAB signals.profile [6, 0]", result.returncode
+    sys.exit(0)
 assert result.returncode == 0 and len(rows) == 41 and rows[-1] == b"LAB signals.totals [40, 0]", (
     result.returncode
 )

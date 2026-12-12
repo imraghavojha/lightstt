@@ -27,9 +27,10 @@ func streamCount(_ device: AudioObjectID, input: Bool) -> Int {
     return Int(bytes) / MemoryLayout<AudioStreamID>.size
 }
 
-let total = Set((0..<5).compactMap(device))
+let expected = CommandLine.arguments.last == "speech" ? 6 : 5
+let total = Set((0..<expected).compactMap(device))
 for fixture in total {
     precondition(streamCount(fixture, input: true) == 1 && streamCount(fixture, input: false) == 0)
 }
-if total.count != 5 { exit(3) }
-print("PASS five distinct input-only fixture devices registered with HAL")
+if total.count != expected { exit(3) }
+print("PASS", expected, "distinct input-only fixture devices registered with HAL")
