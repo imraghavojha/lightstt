@@ -23,6 +23,9 @@ for kind in field plain rich; do
 <key>CFBundlePackageType</key><string>APPL</string>
 </dict></plist>
 PLIST
+    if [[ "$kind" = plain && ${SEND_TRIALS:-0} == 1 ]]; then
+        python3 -u scripts/lab/return_trials.py "$app/MacOS/Receiver" "$kind" "$tmp/Publisher"
+    fi
     modes=(action keys)
     if [[ "$kind" = plain ]]; then modes+=(drop corrupt late); fi
     if [[ "$kind" = plain ]]; then modes+=(sendnormal sendlate senddrop sendcorrupt sendcancel sendslow); fi
