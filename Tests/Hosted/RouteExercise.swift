@@ -111,7 +111,8 @@ enum RouteExercise {
             let checked = menu.realMicrophones().items.filter { $0.state == .on }
             check(checked.count == 1 && checked[0].representedObject as? String == uid)
             check(
-                InputSelection.current == uid && SettingsView(controller: app).selectedInput == uid)
+                InputSelection.current == uid
+                    && SettingsView(controller: app).header.selectedInput == uid)
         }
         let initialHistory = app.history.count
         let firstCount = NSPasteboard.general.changeCount

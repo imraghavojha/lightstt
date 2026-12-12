@@ -265,7 +265,7 @@ enum HostedInteraction {
             for id in ["", internalMic.id, headset.id] {
                 choose("Microphone", id)
                 let settings = SettingsView(controller: app)
-                require(InputSelection.current == id && settings.selectedInput == id)
+                require(InputSelection.current == id && settings.header.selectedInput == id)
                 let menuIDs = submenu("Microphone").items.compactMap {
                     $0.representedObject as? String
                 }
