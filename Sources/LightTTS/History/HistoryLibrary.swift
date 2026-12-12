@@ -420,6 +420,12 @@ final class HistoryLibrary {
         }
     }
 
+    /// mayQuit already retried every failed write. The user may have
+    /// explicitly declined another save, even if storage is now available.
+    func finishApprovedQuit() async {
+        await drain(final: true)
+    }
+
     enum UnsavedDecision { case retry, stay, discard }
 
     /// Keep ownership of every unpersisted take until the write succeeds,
