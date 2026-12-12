@@ -91,3 +91,13 @@ jobs:
           root=$PWD
           cd "$RUNNER_TEMP"
           PYTHONPATH="$root/scripts/lab" python3 -u "$root/scripts/native/floor.py"
+  meter:
+    if: contains(github.event.head_commit.message, '[meter-cost]')
+    runs-on: macos-26
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: scripts/native/meter.sh
