@@ -4,10 +4,10 @@ set -euo pipefail
 root="$PWD"
 tmp=$(mktemp -d)
 src="$tmp/source"
-base=6090f82c45e584e778ac696627fb43e2e1238eeb
+base=63585a501658397f9e92934aaa82331add63a40c
 git worktree add --detach "$src" "$base"
 clang -O2 -fobjc-arc -dynamiclib -framework Foundation scripts/lab/resources.m -o "$tmp/resources.dylib"
-for name in main candidate; do
+for name in block candidate; do
     revision="$base"
     if [[ "$name" = candidate ]]; then revision=HEAD; fi
     echo "$name $(git rev-parse "$revision")"

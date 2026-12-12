@@ -8,6 +8,17 @@ import CoreAudio
 final class DeviceInput {
     private let id: AudioDeviceID
     private let registration: AudioDeviceIOProcID
+    private let reader: Reader
+
+    private final class Reader {
+        let deliver: (UnsafePointer<AudioBufferList>, UnsafePointer<AudioTimeStamp>) -> Void
+        init(
+            _ deliver: @escaping (UnsafePointer<AudioBufferList>, UnsafePointer<AudioTimeStamp>) ->
+                Void
+        ) {
+            self.deliver = deliver
+        }
+    }
 
     private static func count(_ id: AudioDeviceID, _ scope: AudioObjectPropertyScope) -> Int? {
         var key = AudioObjectPropertyAddress(
@@ -66,14 +77,22 @@ final class DeviceInput {
     ) {
         self.id = id
         var proc: AudioDeviceIOProcID?
-        let code = AudioDeviceCreateIOProcIDWithBlock(&proc, id, nil) { _, input, time, _, _ in
-            render(input, time)
+        reader = Reader(render)
+        let callback: AudioDeviceIOProc = { _, _, input, time, _, _, context in
+            guard let context else { return kAudio_ParamError }
+            Unmanaged<Reader>.fromOpaque(context).takeUnretainedValue().deliver(input, time)
+            return noErr
         }
+        let code = AudioDeviceCreateIOProcID(
+            id, callback, Unmanaged.passUnretained(reader).toOpaque(), &proc)
         guard code == noErr, let proc else { return nil }
         registration = proc
     }
 
-    deinit { AudioDeviceDestroyIOProcID(id, registration) }
+    deinit {
+        AudioDeviceDestroyIOProcID(id, registration)
+        withExtendedLifetime(reader) {}
+    }
 
     func start() -> OSStatus { AudioDeviceStart(id, registration) }
     func stop() -> OSStatus { AudioDeviceStop(id, registration) }

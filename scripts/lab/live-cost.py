@@ -31,6 +31,9 @@ if len(sys.argv) == 2:
     else:
         replace('AudioCapture.swift', 'try engine.start()',
                 'try engine.start(); InputCost.verify(engine.inputNode.audioUnit)')
+    replace("Platform/macOS/Capture/HALInput.swift","    var healthy: Bool {", """    var testDirect: Bool { if case .device = source { return true };return false }
+    var healthy: Bool {""")
+    replace('AudioCapture.swift','InputCost.checkDevice(unit.device)', 'precondition(unit.testDirect); InputCost.checkDevice(unit.device)')
     sys.exit()
 
 from resources import sample, delta, rounded, report
@@ -40,7 +43,7 @@ def prop(name):
 
 assert prop('hw.model').startswith(b'VirtualMac') or prop('kern.hv_vmm_present') == b'1'
 env = dict(os.environ, VIRTUAL_RUNNER='yes', LIGHTTTS_TEST_MODEL='uninstalled')
-for i, name in enumerate(['main', 'candidate', 'candidate', 'main'] * 2):
+for i, name in enumerate(['block', 'candidate', 'candidate', 'block'] * 2):
     env['PIN_INPUT'] = 'yes' if i < 4 else 'no'
     p = subprocess.Popen(['./' + name, '--ui-fixture', '-soundEffects', 'Off', '-recordingSound', 'None',
                           '-increaseMicVolume', 'NO', '-recordingWindow', 'Mini'],
@@ -64,7 +67,7 @@ for i, name in enumerate(['main', 'candidate', 'candidate', 'main'] * 2):
                     assert subprocess.run(['pgrep', '-P', str(p.pid)], capture_output=True).returncode == 1
                 if n == 2:
                     aggregate = frames
-                    assert not aggregate or (i >= 4 and name == 'main')
+                    assert not aggregate or (i >= 4 and name == 'block')
                 if n == 3:
                     time.sleep(max(0, marks[n] + 60 - time.monotonic()))
                     p.stdin.write(bytes([84]))

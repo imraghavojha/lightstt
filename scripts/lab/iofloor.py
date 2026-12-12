@@ -183,6 +183,9 @@ def trial(mode, i):
                 for x in points
             )
             report("clock.coincident", [i, len(points), len(reference), matched])
+            if points and reference:
+                # Host timestamps are never exported. Relative milliseconds only.
+                report("clock.distance", [[x[1], y[1], round((x[0]-y[0])*timebase/1e6,3)] for x in points for y in reference])
         for key in processes:
             report(
                 mode + "." + key, [i, round(elapsed, 3), delta(before[key], after[key], 60 / elapsed)]
