@@ -48,7 +48,7 @@ private final class EditingRecording: RecordingControlling {
 
 final class ShortcutServiceTests: XCTestCase {
     @MainActor
-    func testEditingPersistenceResetAndCancelAvailability() throws {
+    func testEditingPersistenceResetAndCancelAvailability() async throws {
         let name = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
@@ -78,7 +78,7 @@ final class ShortcutServiceTests: XCTestCase {
     }
 
     @MainActor
-    func testConflictsAndUnavailableRegistration() throws {
+    func testConflictsAndUnavailableRegistration() async throws {
         let name = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
@@ -99,7 +99,7 @@ final class ShortcutServiceTests: XCTestCase {
         service.cancelEditing()
     }
     @MainActor
-    func testEditingFinishesActivePushSession() throws {
+    func testEditingFinishesActivePushSession() async throws {
         let name = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
@@ -122,7 +122,7 @@ final class ShortcutServiceTests: XCTestCase {
     }
 
     @MainActor
-    func testRequiredBindingsRejectDisabledAndValidatePersistedValues() throws {
+    func testRequiredBindingsRejectDisabledAndValidatePersistedValues() async throws {
         let name = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }

@@ -30,7 +30,7 @@ private final class RouterRecording: RecordingControlling {
 
 final class RecordingTriggerRouterTests: XCTestCase {
     @MainActor
-    func testPushOwnershipAndMouseBoundary() {
+    func testPushOwnershipAndMouseBoundary() async {
         let recording = RouterRecording()
         let scheduler = ManualScheduler()
         let router = RecordingTriggerRouter(recording: recording, scheduler: scheduler)

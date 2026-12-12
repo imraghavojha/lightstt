@@ -14,6 +14,13 @@ public final class TranscriptionService: TranscriptionServicing {
     private var warmWaiters: Set<UUID> = []
     private var generation = UUID()
     private var timer: (any ScheduledCancellation)?
+    private var timerID: UInt64 = 0
+    private var closed = false
+    private struct Selection {
+        let configuration: EngineConfiguration?
+    }
+    private var deferredSelection: Selection?
+    private var borrowed: EngineConfiguration?
     private var liveUses = 0
     private var historyClients: [UUID: any EngineClient] = [:]
     private var historyLoads: [UUID: Task<Void, Error>] = [:]
@@ -35,7 +42,12 @@ public final class TranscriptionService: TranscriptionServicing {
 
     public func snapshots() -> AsyncStream<TranscriptionSnapshot> {
         let id = UUID()
-        return AsyncStream { continuation in
+        return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
+            if closed {
+                continuation.yield(snapshot)
+                continuation.finish()
+                return
+            }
             observers[id] = continuation
             continuation.yield(snapshot)
             continuation.onTermination = { [weak self] _ in
@@ -51,10 +63,31 @@ public final class TranscriptionService: TranscriptionServicing {
         }
     }
 
+    /// The model selected at Stop owns that take until delivery or cancellation.
+    /// Changes while loading or processing are coalesced to the final selection.
+    /// A missing selection means the model is unavailable or was removed.
+    public func select(_ configuration: EngineConfiguration?) {
+        guard !closed else { return }
+        if case .processing = phase {
+            deferredSelection = Selection(configuration: configuration)
+            return
+        }
+        deferredSelection = nil
+        guard let configuration else {
+            clearLive()
+            return
+        }
+        if phase == .starting || phase == .recording || policy.onACPower {
+            warm(configuration)
+        } else if loaded != configuration && warming != configuration {
+            clearLive()
+        }
+    }
+
     /// Starts a speculative load. Reusing a load does not extend its idle timeout.
     /// Callers initiate warming on AC connection and handle load or crash errors in their UI.
     public func warm(_ configuration: EngineConfiguration) {
-        if loaded == configuration || warming == configuration {
+        if closed || loaded == configuration || warming == configuration {
             return
         }
         clearLive()
@@ -65,6 +98,7 @@ public final class TranscriptionService: TranscriptionServicing {
         let factory = self.factory
         warmTask = Task { [weak self] in
             do {
+                try Task.checkCancellation()
                 let engine = try await factory.load(configuration) { [weak self] in
                     self?.crashed(token: token)
                 }
@@ -82,11 +116,17 @@ public final class TranscriptionService: TranscriptionServicing {
                 return
             } catch {
                 if let self, self.generation == token {
+                    // A failed load and the child's exit callback can arrive in either order.
+                    self.generation = UUID()
                     self.warming = nil
                     self.warmTask = nil
+                    self.warmWaiters.removeAll()
                     self.publish()
                     self.resetTimer()
-                    if !(error is CancellationError) { self.onFailure(error.localizedDescription) }
+                    if !(error is CancellationError) {
+                        Diagnostics.shared.record(.engineFailure)
+                        self.onFailure(error.localizedDescription)
+                    }
                 }
                 throw error
             }
@@ -126,18 +166,22 @@ public final class TranscriptionService: TranscriptionServicing {
     public func transcribe(
         _ audio: PCM16k, using configuration: EngineConfiguration, purpose: TranscriptionPurpose
     ) async throws -> String {
+        try Task.checkCancellation()
+        guard !closed else { throw CancellationError() }
         switch purpose {
         case .history:
             // Reuse an idle resident helper. A concurrent live request must keep
             // independent cancellation and must never wait behind history work.
-            if liveUses == 0, loaded == configuration, phase == .idle || phase == .done {
-                return try await transcribe(audio, using: configuration, purpose: .live)
+            if liveUses == 0, loaded == configuration, let engine = client,
+                phase == .idle || phase == .done
+            {
+                return try await borrowForHistory(
+                    audio, using: engine, configuration: configuration)
             }
             return try await transcribeHistory(audio, configuration: configuration)
         case .live:
             liveUses += 1
-            timer?.cancel()
-            timer = nil
+            cancelTimer()
             defer {
                 liveUses -= 1
                 resetTimer()
@@ -167,6 +211,45 @@ public final class TranscriptionService: TranscriptionServicing {
         }
     }
 
+    /// A resident engine can work on history until a new recording needs the
+    /// live slot. Never queue that recording behind an unbounded history request.
+    private func borrowForHistory(
+        _ audio: PCM16k, using engine: any EngineClient, configuration: EngineConfiguration
+    ) async throws -> String {
+        let id = UUID()
+        let token = generation
+        let history = historyGeneration
+        cancelTimer()
+        historyClients[id] = engine
+        borrowed = configuration
+        client = nil
+        loaded = nil
+        publish()
+        defer {
+            if generation == token {
+                borrowed = nil
+                if client == nil { generation = UUID() }
+            }
+            historyClients.removeValue(forKey: id)?.terminate()
+        }
+        return try await withTaskCancellationHandler {
+            let result = try await engine.transcribe(audio)
+            try Task.checkCancellation()
+            guard historyGeneration == history else { throw CancellationError() }
+            if token == generation, policy.keepLoaded || policy.onACPower {
+                client = historyClients.removeValue(forKey: id)
+                loaded = configuration
+                publish()
+                resetTimer()
+            }
+            return result
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.historyClients.removeValue(forKey: id)?.terminate()
+            }
+        }
+    }
+
     private func transcribeHistory(
         _ audio: PCM16k, configuration: EngineConfiguration
     ) async throws -> String {
@@ -174,6 +257,7 @@ public final class TranscriptionService: TranscriptionServicing {
         let token = historyGeneration
         let factory = self.factory
         let load = Task { [weak self] in
+            try Task.checkCancellation()
             let engine = try await factory.load(configuration, onCrash: {})
             guard let self, !Task.isCancelled, token == self.historyGeneration else {
                 engine.terminate()
@@ -210,18 +294,29 @@ public final class TranscriptionService: TranscriptionServicing {
     public func updateResidency(policy: ModelResidencyPolicy, phase: RecordingPhase) {
         self.policy = policy
         self.phase = phase
+        if let change = deferredSelection {
+            select(change.configuration)
+        }
         resetTimer()
     }
 
     public func invalidate(modelID: String?) {
-        guard modelID == nil || loaded?.modelID == modelID || warming?.modelID == modelID else {
+        guard
+            modelID == nil || loaded?.modelID == modelID || warming?.modelID == modelID
+                || borrowed?.modelID == modelID
+        else {
             return
         }
         clearLive()
     }
 
     public func shutdown() {
+        guard !closed else { return }
+        closed = true
+        deferredSelection = nil
         clearLive()
+        for observer in observers.values { observer.finish() }
+        observers.removeAll()
         historyGeneration = UUID()
         for load in historyLoads.values { load.cancel() }
         historyLoads.removeAll()
@@ -238,8 +333,8 @@ public final class TranscriptionService: TranscriptionServicing {
 
     private func clearLive() {
         generation = UUID()
-        timer?.cancel()
-        timer = nil
+        borrowed = nil
+        cancelTimer()
         warmTask?.cancel()
         warmTask = nil
         warmWaiters.removeAll()
@@ -251,18 +346,24 @@ public final class TranscriptionService: TranscriptionServicing {
         publish()
     }
 
-    private func resetTimer() {
+    private func cancelTimer() {
+        // Invalidating a Timer does not retract an already enqueued action.
+        timerID &+= 1
         timer?.cancel()
         timer = nil
+    }
+
+    private func resetTimer() {
+        cancelTimer()
         guard liveUses == 0, client != nil || warmTask != nil,
             let delay = policy.idleUnloadDelay(for: phase)
         else { return }
         if delay == 0 {
             clearLive()
         } else {
-            let token = generation
+            let token = timerID
             timer = scheduler.schedule(after: delay) { [weak self] in
-                guard let self, self.generation == token, self.liveUses == 0,
+                guard let self, self.timerID == token, self.liveUses == 0,
                     self.policy.idleUnloadDelay(for: self.phase) != nil
                 else { return }
                 self.clearLive()

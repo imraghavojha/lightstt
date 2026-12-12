@@ -13,6 +13,7 @@ import SwiftUI
     private var downloadTask: Task<Void, Never>?
     var onChange: (() -> Void)?
     var onMessage: ((String) -> Void)?
+    var canDelete: ((String) -> Bool)?
     var onInvalidation: ((String?) -> Void)?
     private var message = "" { didSet { onMessage?(message) } }
 
@@ -255,6 +256,10 @@ import SwiftUI
     }
     func deleteModel(_ model: Model) {
         guard busyModel == nil else { return }
+        guard canDelete?(model.id) != false else {
+            message = "This model is transcribing a recording. Try again when it finishes."
+            return
+        }
         busyModel = model.id
         modelOperation = "Deleting model…"
         Task {

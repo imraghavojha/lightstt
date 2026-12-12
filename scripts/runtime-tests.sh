@@ -1,0 +1,22 @@
+#!/bin/bash
+# Standalone SwiftPM package. Linux has no Apple frameworks or binary inference
+# dependency. The macOS job still runs the full package, including the native
+# pasteboard item tests. Keep the list of platform-only files explicit.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+mkdir -p "$tmp/Sources" "$tmp/Tests"
+cp -R Sources/LightTTSRuntime "$tmp/Sources/"
+cp -R Tests/RuntimeTests "$tmp/Tests/"
+cat > "$tmp/Package.swift" <<'SWIFT'
+// swift-tools-version: 5.9
+import PackageDescription
+let package = Package(name: "LightTTSRuntimeChecks", targets: [
+    .target(name: "LightTTSRuntime", exclude: ["Insertion/TranscriptPasteboardItem.swift"]),
+    .testTarget(name: "RuntimeTests", dependencies: ["LightTTSRuntime"],
+                exclude: ["InsertionServiceTests.swift"])
+])
+SWIFT
+echo 'Standalone runtime suite. AppKit pasteboard tests run separately on macOS.'
+swift test --package-path "$tmp" -j 4 "$@"

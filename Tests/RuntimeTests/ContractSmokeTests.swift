@@ -25,7 +25,7 @@ final class ManualScheduler: RuntimeScheduling {
         jobs.append(Job(deadline: monotonicTime + max(0, delay), token: token, action: action))
         return token
     }
-    func advance(by interval: TimeInterval) {
+    func advance(by interval: TimeInterval, includingCancelled: Bool = false) {
         precondition(interval >= 0)
         let target = monotonicTime + interval
         while let index = jobs.indices.filter({ jobs[$0].deadline <= target }).min(by: {
@@ -34,7 +34,7 @@ final class ManualScheduler: RuntimeScheduling {
             let job = jobs.remove(at: index)
             wallTime.addTimeInterval(job.deadline - monotonicTime)
             monotonicTime = job.deadline
-            if !job.token.cancelled {
+            if !job.token.cancelled || includingCancelled {
                 job.action()
             }
         }

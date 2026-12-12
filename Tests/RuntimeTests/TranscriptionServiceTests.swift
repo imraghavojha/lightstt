@@ -392,4 +392,145 @@ final class TranscriptionServiceTests: XCTestCase {
         XCTAssertEqual(other.terminations, 1)
         XCTAssertNil(service.snapshot.loaded)
     }
+
+    func testEnqueuedIdleTimerCannotUnloadUnderReplacementPolicy() async throws {
+        let factory = TestFactory()
+        let scheduler = ManualScheduler()
+        let service = TranscriptionService(factory: factory, scheduler: scheduler)
+        service.updateResidency(
+            policy: .init(keepLoaded: true, onACPower: false, unloadAfter: 5), phase: .idle)
+        let load = Task { try await service.prepare(a) }
+        await factory.waitForRequests(1)
+        let engine = TestEngine()
+        factory.requests[0].continuation.resume(returning: engine)
+        try await load.value
+        scheduler.advance(by: 4)
+        service.updateResidency(
+            policy: .init(keepLoaded: true, onACPower: false, unloadAfter: 60), phase: .idle)
+        // RunLoop callback already enqueued its MainActor action before cancel.
+        scheduler.advance(by: 1, includingCancelled: true)
+        XCTAssertEqual(service.snapshot.loaded, a)
+        XCTAssertEqual(engine.terminations, 0)
+        scheduler.advance(by: 59)
+        XCTAssertEqual(engine.terminations, 1)
+        XCTAssertNil(service.snapshot.loaded)
+    }
+
+    func testLateCrashAfterLoadFailureIsReportedOnlyOnce() async {
+        let factory = TestFactory()
+        var failures = 0
+        let service = TranscriptionService(factory: factory, scheduler: ManualScheduler()) { _ in
+            failures += 1
+        }
+        let load = Task { try await service.prepare(a) }
+        await factory.waitForRequests(1)
+        factory.requests[0].continuation.resume(throwing: CocoaError(.fileReadCorruptFile))
+        _ = await load.result
+        factory.requests[0].crash()
+        XCTAssertEqual(failures, 1)
+    }
+
+    func testShutdownIsTerminalEvenForDelayedCatalogCallback() async {
+        let factory = TestFactory()
+        let service = TranscriptionService(factory: factory, scheduler: ManualScheduler())
+        service.shutdown()
+        service.warm(a)
+        XCTAssertNil(service.snapshot.warming)
+        service.shutdown()
+    }
+
+    func testSelectingMultipleModelsDuringStopCompletesOriginalThenLoadsLatest() async throws {
+        let factory = TestFactory()
+        let service = TranscriptionService(factory: factory, scheduler: ManualScheduler())
+        let power = ModelResidencyPolicy(keepLoaded: true, onACPower: true, unloadAfter: 300)
+        service.updateResidency(policy: power, phase: .processing(.loadingModel))
+        let inference = Task { try await service.transcribe(audio, using: a, purpose: .live) }
+        await factory.waitForRequests(1)
+        service.select(b)
+        XCTAssertEqual(service.snapshot.warming, a)
+        let engine = TestEngine()
+        engine.suspend = true
+        factory.requests[0].continuation.resume(returning: engine)
+        await engine.waitUntilStarted()
+        service.updateResidency(policy: power, phase: .processing(.transcribing))
+        let next = EngineConfiguration(modelID: "another", language: "en")
+        service.select(nil)
+        service.select(next)
+        XCTAssertEqual(service.snapshot.loaded, a)
+        XCTAssertEqual(engine.terminations, 0)
+        engine.pending?.resume(returning: "complete")
+        let result = try await inference.value
+        XCTAssertEqual(result, "complete")
+        service.updateResidency(policy: power, phase: .done)
+        XCTAssertEqual(engine.terminations, 1)
+        XCTAssertEqual(service.snapshot.warming, next)
+        await factory.waitForRequests(2)
+        XCTAssertEqual(factory.requests.count, 2)
+        XCTAssertEqual(factory.requests[1].configuration, next)
+        let replacement = TestEngine()
+        factory.requests[1].continuation.resume(returning: replacement)
+        try await service.prepare(next)
+        factory.requests[0].crash()
+        XCTAssertEqual(service.snapshot.loaded, next)
+        service.select(next)
+        XCTAssertEqual(replacement.terminations, 0)
+        service.shutdown()
+    }
+
+    func testDeferredSelectionOnBatteryRespectsResidencyAndColdStart() async throws {
+        let factory = TestFactory()
+        let service = TranscriptionService(factory: factory, scheduler: ManualScheduler())
+        let battery = ModelResidencyPolicy(keepLoaded: true, onACPower: false, unloadAfter: 60)
+        service.updateResidency(policy: battery, phase: .recording)
+        service.select(a)
+        await factory.waitForRequests(1)
+        let engine = TestEngine()
+        factory.requests[0].continuation.resume(returning: engine)
+        try await service.prepare(a)
+        service.updateResidency(policy: battery, phase: .processing(.transcribing))
+        service.select(b)
+        service.updateResidency(policy: battery, phase: .idle)
+        XCTAssertEqual(engine.terminations, 1)
+        XCTAssertNil(service.snapshot.loaded)
+        XCTAssertNil(service.snapshot.warming)
+        service.updateResidency(policy: battery, phase: .starting)
+        service.select(b)
+        XCTAssertEqual(service.snapshot.warming, b)
+        await factory.waitForRequests(2)
+        factory.requests[1].continuation.resume(returning: TestEngine())
+        try await service.prepare(b)
+        service.shutdown()
+    }
+
+    func testRecordingOvertakesBorrowedHistoryWithoutKillingEitherRequest() async throws {
+        let factory = TestFactory()
+        let service = TranscriptionService(factory: factory, scheduler: ManualScheduler())
+        service.warm(a)
+        await factory.waitForRequests(1)
+        let borrowed = TestEngine()
+        borrowed.suspend = true
+        factory.requests[0].continuation.resume(returning: borrowed)
+        try await service.prepare(a)
+        let background = Task {
+            try await service.transcribe(audio, using: a, purpose: .history(entryID: UUID()))
+        }
+        await borrowed.waitUntilStarted()
+        XCTAssertNil(service.snapshot.loaded)
+        service.updateResidency(
+            policy: .init(keepLoaded: true, onACPower: true, unloadAfter: 30), phase: .recording)
+        service.select(b)
+        await factory.waitForRequests(2)
+        let live = TestEngine()
+        factory.requests[1].continuation.resume(returning: live)
+        let result = try await service.transcribe(audio, using: b, purpose: .live)
+        XCTAssertEqual(result, "text")
+        XCTAssertEqual(borrowed.terminations, 0)
+        borrowed.pending?.resume(returning: "history")
+        let transcript = try await background.value
+        XCTAssertEqual(transcript, "history")
+        XCTAssertEqual(borrowed.terminations, 1)
+        XCTAssertEqual(live.terminations, 0)
+        XCTAssertEqual(service.snapshot.loaded, b)
+        service.shutdown()
+    }
 }

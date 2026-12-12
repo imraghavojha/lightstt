@@ -185,7 +185,7 @@ struct ModelsPageView: View {
             Spacer()
             HStack(spacing: 8) {
                 if ui.installed?.contains(model.id) == true {
-                    Button(selectedModel == model.id ? "Selected" : "Use in all modes") { selectedModel = model.id; controller.reloadSelectedModel() }.buttonStyle(FooterButton()).disabled(selectedModel == model.id)
+                    Button(selectedModel == model.id ? "Selected" : "Use in all modes") { controller.selectModel(model.id) }.buttonStyle(FooterButton()).disabled(selectedModel == model.id)
                     Button { deleting = model } label: { Image(systemName: "trash.fill").frame(width: 28, height: 28).background(Color.primary.opacity(0.12), in: RoundedRectangle(cornerRadius: 6)) }.buttonStyle(.responsive).disabled(controller.library.busyModel != nil)
                 } else if controller.library.busyModel == model.id && controller.library.modelOperation != nil { ProgressView().controlSize(.small) }
                 else if controller.library.busyModel == model.id { ModelProgressView(progress: controller.library.modelProgress, cancel: controller.library.cancelDownload, detail: true) }

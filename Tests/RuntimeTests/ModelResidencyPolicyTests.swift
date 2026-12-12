@@ -4,7 +4,7 @@ import XCTest
 
 @MainActor
 final class ModelResidencyPolicyTests: XCTestCase {
-    func testPolicyDecisions() {
+    func testPolicyDecisions() async {
         let ac = ModelResidencyPolicy(keepLoaded: false, onACPower: true, unloadAfter: 10)
         let battery = ModelResidencyPolicy(keepLoaded: true, onACPower: false, unloadAfter: 10)
         let noKeep = ModelResidencyPolicy(keepLoaded: false, onACPower: false, unloadAfter: 10)

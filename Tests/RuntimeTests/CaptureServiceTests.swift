@@ -36,12 +36,12 @@ private final class CaptureFakeFactory: CaptureDriverFactory {
 
 @MainActor
 final class CaptureServiceTests: XCTestCase {
-    func testDeviceStopAndDriverLifetime() throws {
+    func testDeviceStopAndDriverLifetime() async throws {
         let factory = CaptureFakeFactory()
         let service = CaptureService(factory: factory)
         try service.start(deviceUID: "microphone", onLevel: { _ in })
         XCTAssertEqual(factory.last?.receivedUID, "microphone")
-        weak let driver = factory.last
+        weak var driver = factory.last
         var audio = service.stop()
         XCTAssertEqual(audio?.deviceUID, "microphone")
         XCTAssertEqual(audio?.pcm.samples, [0.25, -0.5])
@@ -53,7 +53,7 @@ final class CaptureServiceTests: XCTestCase {
         XCTAssertNil(driver)
     }
 
-    func testStartFailureAndRetry() throws {
+    func testStartFailureAndRetry() async throws {
         let factory = CaptureFakeFactory()
         let failed = CaptureFakeDriver()
         failed.shouldFail = true
@@ -67,7 +67,7 @@ final class CaptureServiceTests: XCTestCase {
         service.cancel()
     }
 
-    func testCancelIsIdempotent() throws {
+    func testCancelIsIdempotent() async throws {
         let factory = CaptureFakeFactory()
         let driver = CaptureFakeDriver()
         factory.next = driver

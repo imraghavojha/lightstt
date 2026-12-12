@@ -14,6 +14,7 @@ jobs:
         with:
           persist-credentials: false
       - run: swift --version && scripts/portable.sh --mutate
+      - run: scripts/runtime-tests.sh
   native:
     runs-on: macos-26
     timeout-minutes: 35

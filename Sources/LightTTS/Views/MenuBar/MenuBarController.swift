@@ -168,9 +168,8 @@ enum SettingsWindowSizing {
         openSettingsWindow()
     }
     @objc private func selectModel(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? String, UserDefaults.standard.string(forKey: "selectedModel") != id else { return }
-        UserDefaults.standard.set(id, forKey: "selectedModel")
-        app.reloadSelectedModel()
+        guard let id = sender.representedObject as? String else { return }
+        app.selectModel(id)
     }
     @objc private func selectMicrophone(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String else { return }

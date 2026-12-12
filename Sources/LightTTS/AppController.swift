@@ -8,7 +8,6 @@ import LightTTSCore
 import ServiceManagement
 
 import Darwin
-import IOKit.ps
 
 
 
@@ -17,7 +16,7 @@ import IOKit.ps
         didSet {
             guard oldValue.stage != session.stage else { return }
             hotkey.setRecording(CancelRegistrationState.isActiveSession(state))
-            updateResidency()
+            modelSession.update(phase: session.phase)
             refreshHUD()
         }
     }
@@ -46,15 +45,14 @@ import IOKit.ps
     let library = ModelLibrary()
     var models: [Model] { library.models }
     var onCatalogReady: (() -> Void)?
-    private lazy var transcriptionService = makeNativeTranscriptionService(resolveModel: { [weak self] id in
-        guard let model = self?.models.first(where: { $0.id == id }), ModelStore.exists(model) else {
-            throw SpeechError.model("Download a model in Models settings first.")
-        }
-        return model
-    }, onFailure: { [weak self] error in
-        guard let self, CancelRegistrationState.isActiveSession(self.state) else { return }
-        self.fail(error)
-    })
+    private lazy var modelSession = ModelSession(library: library) { [weak self] _ in
+        // A speculative load can fail while the microphone is still open.
+        // Preserve captured audio and retry once at Stop. Inference errors
+        // propagate to the task that actually owns the recording.
+        guard let self, self.state == "recording" else { return }
+        self.message = "Speech engine unavailable. Will retry when you stop."
+    }
+    private var quitting = false
 
     @Published private(set) var inputStatus: String?
     private let input = InputSession(factory: NativeCaptureDriverFactory(), scheduler: NativeTranscriptionScheduler())
@@ -72,7 +70,6 @@ import IOKit.ps
     private var sessionAutoPaste = true
     private var testAudio: [Float]?
     private var defaultsObserver: NSObjectProtocol?
-    private var powerSource: CFRunLoopSource?
     private var recordingUsesPushToTalk = false
     @Published var historyMigration: Progress?
     private let archive = HistoryArchive()
@@ -105,12 +102,12 @@ import IOKit.ps
                 self.pruneHistory()
         }
     }
-    func refreshModelIdleTimeout() { if state == "idle" || state == "error" { scheduleEngineUnload() } }
+    func refreshModelIdleTimeout() { modelSession.update(phase: session.phase) }
     override init() {
         super.init()
         library.onChange = { [weak self] in self?.objectWillChange.send() }
         library.onMessage = { [weak self] in self?.message = $0 }
-        library.onInvalidation = { [weak self] in self?.transcriptionService.invalidate(modelID: $0) }
+        modelSession.update(phase: .idle)
         let historyURL = self.historyURL
         Task {
             let data = await Task.detached(priority: .utility) { () -> ([Model], [HistoryEntry]) in
@@ -120,6 +117,7 @@ import IOKit.ps
                 return (catalog + custom, Array(history.prefix(500)))
             }.value
 
+            guard !self.quitting else { return }
             self.library.installCatalog(data.0)
             if CommandLine.arguments.contains("--ui-fixture") {
                 var sample = HistoryEntry(text: "A short sample transcription for the settings preview.", date: Date())
@@ -137,26 +135,19 @@ import IOKit.ps
             }
             if CommandLine.arguments.contains("--history-detail") { self.selectedHistory = self.history.first }
             LaunchTrace.mark("catalog-ready"); self.onCatalogReady?()
-            if self.onACPower && !CommandLine.arguments.contains("--ui-fixture") { self.warmSelected() }
+            if !CommandLine.arguments.contains("--ui-fixture") { self.modelSession.warmOnAC() }
 
             await ModelStore.refreshAppleStatus(); self.objectWillChange.send()
 
         }
         if UserDefaults.standard.string(forKey: "recordingWindow") == "Classic" { UserDefaults.standard.set("Mini", forKey: "recordingWindow") }
         if UserDefaults.standard.string(forKey: "recordingSound") == "Muffle" { UserDefaults.standard.set("Lower", forKey: "recordingSound") }
-        powerSource = IOPSNotificationCreateRunLoopSource({ context in
-            guard let context else { return }
-            let controller = Unmanaged<AppController>.fromOpaque(context).takeUnretainedValue()
-            Task { @MainActor in controller.powerChanged() }
-        }, Unmanaged.passUnretained(self).toOpaque())?.takeRetainedValue()
-        if let powerSource { CFRunLoopAddSource(CFRunLoopGetMain(), powerSource, .defaultMode) }
-        updateResidency()
         popup.cancel = { [weak self] in self?.cancel() }
         popup.redisplay = { [weak self] in self?.showPanel() }
         defaultsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.state == "idle", ProcessInfo.processInfo.environment["LIGHTTTS_UI_SHOT_STATE"] == nil else { return }
-                if !self.onACPower && !self.keepModelLoaded { self.updateResidency() }
+                self.modelSession.update(phase: self.session.phase)
                 self.popup.hide()
             }
         }
@@ -188,40 +179,11 @@ import IOKit.ps
         settingsSelection = selection
     }
     func leaveLibrary() { historySearchVisible = false; historySearch = ""; selectSettings(previousSettingsSelection) }
-    private func configuration(for model: Model) -> EngineConfiguration {
-        let language = UserDefaults.standard.string(forKey: "canaryLanguage." + (model.fallbackID ?? model.id)) ?? "en"
-        return EngineConfiguration(modelID: model.id, language: language)
-    }
-    func warmSelected() {
-        let selected = ProcessInfo.processInfo.environment["LIGHTTTS_TEST_MODEL"] ?? UserDefaults.standard.string(forKey: "selectedModel") ?? ModelDefaults.selectedModel
-        guard let model = models.first(where: { $0.id == selected }), ModelStore.exists(model) else { return }
-        transcriptionService.warm(configuration(for: model))
-    }
-    func reloadSelectedModel() {
-        transcriptionService.invalidate(modelID: nil)
-        if onACPower { warmSelected() }
-    }
-    private var cachedACPower = AppController.readPower()
-    private var onACPower: Bool { powerSource == nil ? Self.readPower() : cachedACPower }
-    private static func readPower() -> Bool {
-        guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(), let source = IOPSGetProvidingPowerSourceType(info)?.takeUnretainedValue() else { return false }
-        return source as String == kIOPSACPowerValue
-    }
-    private func powerChanged() {
-        let next = Self.readPower()
-        guard cachedACPower != next else { return }
-        cachedACPower = next
-        updateResidency()
-        if onACPower { warmSelected() }
-    }
-    private func updateResidency() {
-        let defaults = UserDefaults.standard
-        let timeout = defaults.object(forKey: "modelIdleTimeoutSeconds") == nil ? 300 : defaults.double(forKey: "modelIdleTimeoutSeconds")
-        transcriptionService.updateResidency(policy: ModelResidencyPolicy(keepLoaded: keepModelLoaded, onACPower: onACPower, unloadAfter: timeout), phase: session.phase)
-    }
+    func selectModel(_ id: String) { modelSession.select(id) }
+    func reloadSelectedModel() { modelSession.selectionChanged() }
     func ensureHotkey() -> Bool { hotkey.ready || installHotkey() }
     @discardableResult func installHotkey() -> Bool {
-        guard !isTestAudio && !CommandLine.arguments.contains("--ui-fixture") && !ShortcutButton.isRecording && !MouseShortcutButton.isRecording else { return false }
+        guard !quitting && !isTestAudio && !CommandLine.arguments.contains("--ui-fixture") && !ShortcutButton.isRecording && !MouseShortcutButton.isRecording else { return false }
         hotkey.onShortcut = { [weak self] down in self?.handleShortcut(down) }
         hotkey.onPush = { [weak self] down in self?.router.handle(down ? .pushDown : .pushUp) }
         hotkey.onMouse = { [weak self] down in self?.router.handle(down ? .mouseDown : .mouseUp) }
@@ -241,7 +203,7 @@ import IOKit.ps
     func toggleRecording() { router.handle(.toggle) }
     func start(trigger: RecordingTrigger) { start(pushToTalk: trigger == .pushToTalk) }
     func start(pushToTalk: Bool = false) {
-        guard state == "idle" || state == "done", historyMigration == nil, reprocessingHistoryID == nil else { return }
+        guard !quitting, state == "idle" || state == "done", historyMigration == nil else { return }
         guard pendingHistoryPreparation < maximumPendingHistoryPreparation else {
             fail("History is still saving. Try recording again in a moment."); return
         }
@@ -252,7 +214,7 @@ import IOKit.ps
         LaunchTrace.mark("recording-start-request")
         armPanelDeadline(seconds: 30, generation: current, message: "Recording could not start in time. Try again.")
         showPanel()
-        warmSelected()
+        modelSession.selectionChanged()
         sessionAutoPaste = UserDefaults.standard.object(forKey: "autoPaste") as? Bool ?? true
         if isTestAudio {
             if ProcessInfo.processInfo.environment["LIGHTTTS_TEST_PASTE"] == "1" {
@@ -394,20 +356,21 @@ import IOKit.ps
         if elapsed < 0.5 { dismissSilently(); return }
         if let error = AudioProcessing.recordingError(samples: rawSamples, duration: elapsed, pushToTalk: usedPushToTalk) { fail(error); return }
 
+        LaunchTrace.mark("model-check-start")
+        let request = modelSession.claimAtStop()
+        LaunchTrace.mark("model-check-end")
         LaunchTrace.mark("processing-task-enqueued")
         processing = Task { [finishedCapture] in
             defer { withExtendedLifetime(finishedCapture) {} }
             guard !Task.isCancelled, current == generation else { return }
             LaunchTrace.mark("processing-task-start")
             do {
-                let selected = ProcessInfo.processInfo.environment["LIGHTTTS_TEST_MODEL"] ?? UserDefaults.standard.string(forKey: "selectedModel") ?? ModelDefaults.selectedModel
-                LaunchTrace.mark("model-check-start")
-                guard let model = models.first(where: { $0.id == selected }), ModelStore.exists(model) else { throw SpeechError.model("Download a model in Models settings first.") }
-                LaunchTrace.mark("model-check-end")
-                let configuration = configuration(for: model)
-                if transcriptionService.snapshot.loaded != configuration {
+                guard let request else { throw SpeechError.model("Download a model in Models settings first.") }
+                let model = request.model
+                let configuration = request.configuration
+                if modelSession.engine.snapshot.loaded != configuration {
                     session.advance(.loading, for: current)
-                    try await transcriptionService.prepare(configuration)
+                    try await modelSession.engine.prepare(configuration)
                     try Task.checkCancellation(); guard current == generation else { return }
                     session.advance(.processing, for: current)
                 }
@@ -424,7 +387,7 @@ import IOKit.ps
                 LaunchTrace.mark("audio-processing-end")
                 guard !samples.isEmpty else { if current == generation { dismissSilently() }; return }
                 LaunchTrace.mark("inference-start")
-                let text = try await transcriptionService.transcribe(PCM16k(samples: samples), using: configuration, purpose: .live)
+                let text = try await modelSession.engine.transcribe(PCM16k(samples: samples), using: configuration, purpose: .live)
                 LaunchTrace.mark("inference-finished")
 
                 guard current == generation else { return }
@@ -524,6 +487,7 @@ import IOKit.ps
     private func finishSession(abortInference: Bool, failure: String? = nil) {
         panelDeadline?.cancel()
         endDucking()
+        if abortInference { unloadEngine() }
         session.invalidate(failed: failure != nil)
         processing?.cancel()
         processing = nil
@@ -531,7 +495,6 @@ import IOKit.ps
         if inputStatus != nil { inputStatus = nil }
         testAudio = nil
         recordingUsesPushToTalk = false
-        if abortInference { unloadEngine() }
         message = failure ?? ""
         if failure != nil { showPanel() } else { hide() }
         runPendingHistoryReprocess()
@@ -540,7 +503,7 @@ import IOKit.ps
     private func hide() {
         if session.stage != .idle { session.invalidate() }
         processing = nil
-        if onACPower { warmSelected() }
+        if !quitting { modelSession.warmOnAC() }
         popup.hide(animated: true)
     }
     func refreshRecordingWindow() { showPanel() }
@@ -550,11 +513,7 @@ import IOKit.ps
         message = "Microphone access is required."
         showPanel()
     }
-    private var keepModelLoaded: Bool {
-        UserDefaults.standard.object(forKey: "keepModelLoaded") as? Bool ?? true
-    }
-    private func unloadEngine() { transcriptionService.invalidate(modelID: nil) }
-    private func scheduleEngineUnload() { updateResidency() }
+    private func unloadEngine() { modelSession.engine.invalidate(modelID: nil) }
     func fail(_ text: String) {
         Diagnostics.shared.record(.failure)
         finishSession(abortInference: processing != nil, failure: text)
@@ -594,6 +553,7 @@ import IOKit.ps
         let url = historyURL.deletingLastPathComponent().appendingPathComponent("Recordings", isDirectory: true).appendingPathComponent(file)
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
+    private var historyTask: Task<Void, Never>?
     private var pendingHistoryReprocess: HistoryEntry?
     private func runPendingHistoryReprocess() {
         guard let item = pendingHistoryReprocess else { return }
@@ -602,25 +562,34 @@ import IOKit.ps
         if history.contains(where: { $0.id == item.id }) { processHistoryAgain(item) }
     }
     func processHistoryAgain(_ item: HistoryEntry) {
-        guard reprocessingHistoryID == nil, historyMigration == nil, pendingHistoryPreparation == 0, let url = historyAudioURL(item) else { return }
+        guard !quitting, reprocessingHistoryID == nil, historyMigration == nil, let url = historyAudioURL(item) else { return }
         reprocessingHistoryID = item.id; historyProcessingError = nil
-        if CancelRegistrationState.isActiveSession(state) { pendingHistoryReprocess = item; return }
-        let selected = UserDefaults.standard.string(forKey: "selectedModel") ?? ModelDefaults.selectedModel
-        Task {
+        if pendingHistoryPreparation > 0 || CancelRegistrationState.isActiveSession(state) { pendingHistoryReprocess = item; return }
+        let request = modelSession.selected()
+        modelSession.historyRequest = request
+        historyTask = Task {
+            defer {
+                reprocessingHistoryID = nil
+                modelSession.historyRequest = nil
+                historyTask = nil
+            }
             do {
-                guard let model = models.first(where: { $0.id == selected }), ModelStore.exists(model) else { throw SpeechError.model("Download a model in Models settings first.") }
+                try Task.checkCancellation()
+                guard let request else { throw SpeechError.model("Download a model in Models settings first.") }
+                let model = request.model
                 let start = Date()
                 let remove = UserDefaults.standard.bool(forKey: "removeSilence"), normalize = UserDefaults.standard.bool(forKey: "normalizeAudio")
                 let samples = try await Task.detached(priority: .userInitiated) { AudioProcessing.apply(try AudioFileReader.read(url), removeSilence: remove, normalize: normalize) }.value
-                let text = try await transcriptionService.transcribe(PCM16k(samples: samples), using: configuration(for: model), purpose: .history(entryID: item.id))
+                try Task.checkCancellation()
+                let text = try await modelSession.engine.transcribe(PCM16k(samples: samples), using: request.configuration, purpose: .history(entryID: item.id))
+                try Task.checkCancellation()
                 guard !text.isEmpty else { throw SpeechError.audio("No speech detected.") }
                 if let index = history.firstIndex(where: { $0.id == item.id }) {
                     history[index].text = text; history[index].modelName = model.name; history[index].processingDuration = Date().timeIntervalSince(start)
                     if selectedHistory?.id == item.id { selectedHistory = history[index] }
                     saveHistory()
                 }
-            } catch { historyProcessingError = (item.id, error.localizedDescription) }
-            reprocessingHistoryID = nil
+            } catch { if !Task.isCancelled { historyProcessingError = (item.id, error.localizedDescription) } }
         }
     }
     func stopHistoryPlayback() { segmentStop?.cancel(); segmentStop = nil; historyPlayer?.stop(); historyPlayer = nil; playingHistoryID = nil }
@@ -636,7 +605,13 @@ import IOKit.ps
         } catch { message = error.localizedDescription }
     }
     func revealHistory(_ item: HistoryEntry) { NSWorkspace.shared.activateFileViewerSelecting([historyAudioURL(item) ?? historyURL]) }
-    func deleteHistory(_ id: UUID) { guard historyMigration == nil else { return }; if playingHistoryID == id { stopHistoryPlayback() }; if let item = history.first(where: { $0.id == id }) { deleteRecordings([item]) }; history.removeAll { $0.id == id }; saveHistory() }
+    func deleteHistory(_ id: UUID) {
+        guard historyMigration == nil else { return }
+        if reprocessingHistoryID == id {
+            historyTask?.cancel()
+            if pendingHistoryReprocess?.id == id { pendingHistoryReprocess = nil; reprocessingHistoryID = nil }
+        }
+        if playingHistoryID == id { stopHistoryPlayback() }; if let item = history.first(where: { $0.id == id }) { deleteRecordings([item]) }; history.removeAll { $0.id == id }; saveHistory() }
     private func deleteRecordings(_ entries: [HistoryEntry]) {
         let directory = historyURL.deletingLastPathComponent().appendingPathComponent("Recordings", isDirectory: true)
         let names = entries.compactMap { item -> String? in
@@ -670,12 +645,17 @@ import IOKit.ps
             else if !result.fellBack && self.historyWarning?.contains("History could not be saved:") == true { self.historyWarning = nil }
     }
     func beginQuit() {
-        if let powerSource { CFRunLoopSourceInvalidate(powerSource) }
+        guard !quitting else { return }
+        quitting = true
+        hotkey.stop()
+        if let defaultsObserver { NotificationCenter.default.removeObserver(defaultsObserver) }
+        stopHistoryPlayback()
+        historyTask?.cancel()
+        modelSession.shutdown()
         library.cancelDownload(); processing?.cancel()
         pendingHistoryReprocess = nil
         endDucking()
         if state != "idle" { cancel() }
-        transcriptionService.shutdown()
     }
     func finishQuit() async {
         await audioDucking.waitForRestoration()
