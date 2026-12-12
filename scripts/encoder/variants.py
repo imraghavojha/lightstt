@@ -126,6 +126,9 @@ def variant(spec, key):
     if key in ['dispatch', 'branchweights']:
         from conditional import conditional
         conditional(spec, 48, key == 'branchweights')
+    elif key == 'adaptive':
+        from adaptive import adaptive
+        adaptive(spec)
     elif key == 'softmax':
         keep_softmax(spec, 48)
     elif key == 'sum':
