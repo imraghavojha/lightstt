@@ -40,7 +40,8 @@ def prop(name):
 
 assert prop('hw.model').startswith(b'VirtualMac') or prop('kern.hv_vmm_present') == b'1'
 env = dict(os.environ, VIRTUAL_RUNNER='yes', LIGHTTTS_TEST_MODEL='uninstalled')
-for i, name in enumerate(['main', 'candidate', 'candidate', 'main']):
+for i, name in enumerate(['main', 'candidate', 'candidate', 'main'] * 2):
+    env['PIN_INPUT'] = 'yes' if i < 4 else 'no'
     p = subprocess.Popen(['./' + name, '--ui-fixture', '-soundEffects', 'Off', '-recordingSound', 'None',
                           '-increaseMicVolume', 'NO', '-recordingWindow', 'Mini'],
                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0, env=env)
@@ -61,13 +62,16 @@ for i, name in enumerate(['main', 'candidate', 'candidate', 'main']):
                 marks[n], counters[n] = time.monotonic(), sample(p.pid)
                 if n in (1, 3, 4):
                     assert subprocess.run(['pgrep', '-P', str(p.pid)], capture_output=True).returncode == 1
+                if n == 2:
+                    aggregate = frames
+                    assert not aggregate or (i >= 4 and name == 'main')
                 if n == 5:
                     received = frames
         assert p.wait(timeout=8) == 0
         elapsed = marks[4] - marks[3]
         assert 59.95 <= elapsed <= 61
         assert abs(received / 16000 - elapsed) < .35, ('missing frames', name, received)
-        report('live.' + name, dict(run=i, frames=received, seconds=round(elapsed, 3),
+        report('live.' + name, dict(run=i, pin=i < 4, aggregate=aggregate, frames=received, seconds=round(elapsed, 3),
             initial=rounded(counters[1]), opening=delta(counters[1], counters[3]),
             opening_ms=round(1000*(marks[3]-marks[1]), 3),
             active=delta(counters[3], counters[4], 60 / elapsed),

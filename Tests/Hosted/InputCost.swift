@@ -11,6 +11,30 @@ enum InputCost {
         fflush(stdout)
     }
 
+    // Only an exact direct device match, or the sole active input of
+    // AVAudioEngine's implicit default aggregate, can identify a route.
+    static func inputs(_ device: AudioDeviceID) -> [AudioDeviceID] {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioAggregateDevicePropertyActiveSubDeviceList,
+            mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(device, &address, 0, nil, &size) == noErr, size > 0,
+            size % 4 == 0
+        else { return [] }
+        var ids = [AudioDeviceID](repeating: 0, count: Int(size) / 4)
+        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &ids) == noErr else {
+            return []
+        }
+        return ids.filter { id in
+            var streams = AudioObjectPropertyAddress(
+                mSelector: kAudioDevicePropertyStreams,
+                mScope: kAudioDevicePropertyScopeInput, mElement: kAudioObjectPropertyElementMain)
+            var bytes: UInt32 = 0
+            precondition(AudioObjectGetPropertyDataSize(id, &streams, 0, nil, &bytes) == noErr)
+            return bytes > 0
+        }
+    }
+
     static func checkDevice(_ device: AudioDeviceID?) {
         guard let device, device != kAudioObjectUnknown,
             AudioSettings.device(for: "", scope: kAudioDevicePropertyScopeInput) == device
@@ -26,6 +50,14 @@ enum InputCost {
                 unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global,
                 0, &device, &bytes) == noErr
         else { exit(3) }
+        if let expected = AudioSettings.device(for: "", scope: kAudioDevicePropertyScopeInput),
+            expected != device,
+            UserDefaults.standard.string(forKey: "inputDeviceUID")?.isEmpty != false,
+            inputs(device) == [expected]
+        {
+            event(2, 1)
+            return
+        }
         checkDevice(device)
     }
 
@@ -40,6 +72,16 @@ enum InputCost {
         precondition(!defaults.bool(forKey: "increaseMicVolume"))
         precondition((defaults.string(forKey: "inputDeviceUID") ?? "").isEmpty)
         precondition(AVCaptureDevice.authorizationStatus(for: .audio) == .authorized)
+        if env["PIN_INPUT"] == "yes" {
+            guard let pin = InputDevice.systemDefault?.id, !pin.isEmpty,
+                AudioSettings.device(for: pin, scope: kAudioDevicePropertyScopeInput)
+                    == AudioSettings.device(for: "", scope: kAudioDevicePropertyScopeInput)
+            else { exit(5) }
+            var arguments = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+            arguments["inputDeviceUID"] = pin
+            defaults.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
+            precondition(defaults.string(forKey: "inputDeviceUID") == pin)
+        }
         let history = app.history.count
         let clipboard = NSPasteboard.general.changeCount
         try! await Task.sleep(nanoseconds: 2_000_000_000)
