@@ -1,0 +1,204 @@
+import AppKit
+import ApplicationServices
+import LightTTSRuntime
+
+/// One host with two windows, three controls and a synthetic pasteboard.
+/// A separate process captures focus, then waits for the host to change it.
+@main @MainActor enum FocusChanges {
+    private static let token = "LightTTS — 終わり 🧑‍💻"
+    private static let sentinel = "before"
+    private static let manual = "copied manually"
+    private static let board = NSPasteboard.general
+    private static let destination = "test.lighttts.focus"
+    private static func require(_ condition: Bool, _ line: UInt64 = #line) {
+        if !condition {
+            print("fault", line)
+            fflush(stdout)
+            exit(4)
+        }
+    }
+
+    private static func signal(_ label: String, _ n: Int) {
+        print(label, n)
+        fflush(stdout)
+    }
+
+    enum Mode: Int {
+        case normal, field, window, password, initiallySecure, manualCopy, cancelled, afterPaste
+        var shouldCopy: Bool { [.field, .window, .password, .initiallySecure].contains(self) }
+        var shouldPaste: Bool { self == .normal || self == .afterPaste }
+    }
+
+    private final class Target: NSTextView {
+        var received = 0
+        var userCopy = false
+        override func paste(_ sender: Any?) {
+            received += 1
+            super.paste(sender)
+            require(string.utf8.elementsEqual(token.utf8))
+            if userCopy { FocusChanges.copy(manual) }
+        }
+    }
+
+    private static func copy(_ value: String) {
+        board.clearContents()
+        require(board.setString(value, forType: .string) && board.string(forType: .string) == value)
+    }
+
+    @MainActor private final class Host {
+        let panel = NSWindow(
+            contentRect: NSRect(x: 110, y: 70, width: 720, height: 340), styleMask: .titled,
+            backing: .buffered, defer: false)
+        let second = NSWindow(
+            contentRect: NSRect(x: 165, y: 120, width: 615, height: 275), styleMask: .titled,
+            backing: .buffered, defer: false)
+        let editor = Target(frame: NSRect(x: 20, y: 105, width: 670, height: 190))
+        let alternate = NSTextField(frame: NSRect(x: 24, y: 50, width: 620, height: 32))
+        let secure = NSSecureTextField(frame: NSRect(x: 24, y: 8, width: 550, height: 32))
+        let other = NSTextView(frame: NSRect(x: 10, y: 12, width: 552, height: 225))
+        var lastCount = 0
+
+        init() {
+            editor.isRichText = false
+            editor.smartInsertDeleteEnabled = false
+            editor.isAutomaticTextReplacementEnabled = false
+            panel.contentView?.addSubview(editor)
+            panel.contentView?.addSubview(alternate)
+            panel.contentView?.addSubview(secure)
+            second.contentView?.addSubview(other)
+            let menu = NSMenu()
+            let app = NSMenuItem()
+            app.submenu = NSMenu(title: "App")
+            menu.addItem(app)
+            let item = NSMenuItem()
+            let edit = NSMenu(title: "Edit")
+            edit.addItem(
+                withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+            item.submenu = edit
+            menu.addItem(item)
+            NSApp.mainMenu = menu
+        }
+        private func focus(_ target: NSView) async {
+            let window = target.window!
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            require(window.makeFirstResponder(target))
+            window.display()
+            try! await Task.sleep(nanoseconds: 165_000_000)
+            require(window.isKeyWindow && window.isVisible && window.isOnActiveSpace)
+            require(NSWorkspace.shared.frontmostApplication?.processIdentifier == getpid())
+            if let field = target as? NSTextField {
+                require(
+                    field.currentEditor() != nil && field.currentEditor() === window.firstResponder)
+            } else {
+                require(window.firstResponder === target)
+            }
+        }
+        func execute(_ step: Int, _ mode: Mode) async {
+            switch step {
+            case 1:
+                editor.received = 0
+                editor.string = ""
+                editor.userCopy = mode == .afterPaste
+                await focus(mode == .initiallySecure ? secure : editor)
+                copy(sentinel)
+                lastCount = board.changeCount
+            case 3:
+                switch mode {
+                case .field: await focus(alternate)
+                case .password: await focus(secure)
+                case .window: await focus(other)
+                case .manualCopy:
+                    copy(manual)
+                    lastCount = board.changeCount
+                default: break
+                }
+            case 5:
+                try! await Task.sleep(nanoseconds: 185_000_000)
+                panel.display()
+                require(editor.received == (mode.shouldPaste ? 1 : 0))
+                require(editor.string.utf8.elementsEqual((mode.shouldPaste ? token : "").utf8))
+                require(
+                    alternate.stringValue.isEmpty && secure.stringValue.isEmpty
+                        && other.string.isEmpty)
+                let user = mode == .manualCopy || mode == .afterPaste
+                let value = mode.shouldCopy ? token : (user ? manual : sentinel)
+                require(board.string(forType: .string)?.utf8.elementsEqual(value.utf8) == true)
+                require(
+                    (board.changeCount == lastCount) == (mode == .cancelled || mode == .manualCopy))
+            default: exit(5)
+            }
+        }
+    }
+
+    @MainActor private final class Publisher {
+        let pid: pid_t
+        let service = makeNativeInsertionService()
+        var captured: FocusTicket?
+        init(_ pid: pid_t) { self.pid = pid }
+        func trusted() -> Bool {
+            NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+                && NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == destination
+        }
+        func execute(_ step: Int, _ mode: Mode) async {
+            require(trusted())
+            if step == 2 {
+                let ticket = service.captureAtStop()
+                let state = await ticket.result()
+                if mode == .initiallySecure {
+                    require(state.disposition == .secure)
+                } else {
+                    require(state.disposition == .editable)
+                }
+                captured = ticket
+                return
+            }
+            guard step == 4, let ticket = captured else { exit(6) }
+            let outcome = await service.deliver(token, to: ticket, autoPaste: true) {
+                self.trusted() && mode != .cancelled
+            }
+            if mode.shouldCopy {
+                require(outcome.delivery == .copied && ticket.receipt.submitted)
+            } else if mode.shouldPaste {
+                let confirmed = await ticket.receipt.observedPaste()
+                require(confirmed && outcome.delivery == .posted)
+            } else {
+                let expected: InsertionOutcome.Delivery =
+                    mode == .manualCopy ? .historyOnly : .skipped
+                require(outcome.delivery == expected && !ticket.receipt.submitted)
+            }
+            await ClipboardSession.shared.finish()
+            captured = nil
+        }
+    }
+
+    static func main() {
+        let env = ProcessInfo.processInfo.environment
+        require(
+            env["GITHUB_ACTIONS"] == "true" && env["RUNNER_ENVIRONMENT"] == "github-hosted"
+                && env["VIRTUAL_RUNNER"] == "yes")
+        require(AXIsProcessTrusted() && CGPreflightPostEventAccess())
+        let app = NSApplication.shared
+        let target = Bundle.main.bundleIdentifier == destination
+        app.setActivationPolicy(target ? .regular : .accessory)
+        let host = target ? Host() : nil
+        let publisher = target ? nil : Publisher(pid_t(CommandLine.arguments[1])!)
+        DispatchQueue.main.async {
+            FileHandle.standardInput.readabilityHandler = { input in
+                let bytes = input.availableData
+                guard bytes.count == 1 else { exit(7) }
+                Task { @MainActor in
+                    let value = Int(bytes[0])
+                    if value == 81 { exit(0) }
+                    let step = value / 10
+                    let mode = Mode(rawValue: value % 10)!
+                    if let host { await host.execute(step, mode) }
+                    if let publisher { await publisher.execute(step, mode) }
+                    signal("ack", value)
+                }
+            }
+            signal("online", Int(getpid()))
+        }
+        app.run()
+    }
+}

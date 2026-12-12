@@ -3,7 +3,6 @@ Sources/LightTTS/AppController.swift
 Sources/LightTTS/AudioCapture.swift
 Sources/LightTTS/AudioProcessing.swift
 Sources/LightTTS/AudioSettings.swift
-Sources/LightTTS/FocusTarget.swift
 Sources/LightTTS/HelperEngine.swift
 Sources/LightTTS/HotkeyMonitor.swift
 Sources/LightTTS/InputDevices.swift
