@@ -3,6 +3,26 @@ import ApplicationServices
 import LightTTSRuntime
 import QuartzCore
 
+private final class FaultReceiver: NSTextView {
+    var posts = 0
+    override func paste(_ sender: Any?) {
+        posts += 1
+        switch PasteExercise.mode {
+        case "drop": return
+        case "late":
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.105) { [weak self] in
+                self?.acceptPaste()
+            }
+        case "corrupt":
+            insertText(
+                String(repeating: "x", count: PasteExercise.samples[0].utf16.count),
+                replacementRange: selectedRange())
+        default: super.paste(sender)
+        }
+    }
+    private func acceptPaste() { super.paste(nil) }
+}
+
 /// Real pasteboard and native text controls on a disposable, unsigned guest.
 /// The keyboard pass requires existing privileges AND the exact synthetic
 /// receiver in front. Never ask for permissions or paste into an arbitrary app.
@@ -24,7 +44,9 @@ enum PasteExercise {
         "A first line.\nAnother line.\n\n終わり",
     ]
 
-    static var native: Bool { ProcessInfo.processInfo.environment["LAB_PASTE"] == "keys" }
+    static let mode = ProcessInfo.processInfo.environment["LAB_PASTE"]!
+    static var native: Bool { mode != "action" }
+    static var fault: Bool { ["drop", "late", "corrupt"].contains(mode) }
 
     static func sendKeys() async {
         let index = Int(CommandLine.arguments[2])!
@@ -61,6 +83,7 @@ enum PasteExercise {
         fflush(stdout)
         require(count("pastePosted") == 1 && count("clipboardRestored") == 1)
         require(count("pasteObserved") + count("pasteUnconfirmed") == 1)
+        if fault { require(count("pasteObserved") == (mode == "late" ? 1 : 0)) }
         exit(0)
     }
 
@@ -103,7 +126,7 @@ enum PasteExercise {
             styleMask: [.titled, .closable], backing: .buffered, defer: false)
         let root = window.contentView!
         let field = NSTextField(frame: NSRect(x: 10, y: 110, width: 595, height: 28))
-        let view = NSTextView(frame: root.bounds)
+        let view = FaultReceiver(frame: root.bounds)
         view.isRichText = kind == "rich"
         if kind == "field" { root.addSubview(field) } else { root.addSubview(view) }
         let menu = NSMenu()
@@ -138,6 +161,7 @@ enum PasteExercise {
         var rejected = 0
         for (index, expected) in samples.enumerated() {
             if kind == "field" && expected.contains("\n") { continue }
+            if fault && index != 0 { break }
             editor.string = prefix + replacement + suffix
             editor.setSelectedRange(selected)
             let start = PasteReadback(
@@ -180,6 +204,20 @@ enum PasteExercise {
             window.display()
             CATransaction.flush()
             require(window.isVisible && editor.window === window && board.changeCount == sent)
+            if fault {
+                require(view.posts == 1)
+                if Self.mode != "late" {
+                    let replacementText =
+                        Self.mode == "drop"
+                        ? replacement : String(repeating: "x", count: expected.utf16.count)
+                    require(
+                        editor.string.utf8.elementsEqual((prefix + replacementText + suffix).utf8))
+                    require(!observes(expected))
+                    print("LAB paste." + Self.mode, 1)
+                    fflush(stdout)
+                    return
+                }
+            }
             require(editor.string.utf8.elementsEqual((prefix + expected + suffix).utf8))
             require(observes(expected))
             require(!observes(String(repeating: "x", count: expected.utf16.count)))

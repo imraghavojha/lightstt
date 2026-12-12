@@ -35,16 +35,24 @@ enum AccessibilityReadback {
             selection: NSRange(location: range.location, length: range.length), count: count)
     }
 
-    static func matches(before: PasteReadback, text: String, element: AXUIElement) -> Bool {
-        before.observes(text, after: snapshot(element)) { slice in
+    static func check(
+        before: PasteReadback, text: String, element: AXUIElement, ticket: PasteObservation
+    ) -> PasteObservation.Result {
+        var received = false
+        let matches = before.observes(text, after: snapshot(element)) { slice in
             var range = CFRange(location: slice.location, length: slice.length)
             var content: CFTypeRef?
-            guard !IsSecureEventInputEnabled(), let value = AXValueCreate(.cfRange, &range),
+            guard ticket.current, !IsSecureEventInputEnabled(),
+                let value = AXValueCreate(.cfRange, &range),
                 AXUIElementCopyParameterizedAttributeValue(
                     element, kAXStringForRangeParameterizedAttribute as CFString, value, &content
                 ) == .success
             else { return nil }
+            received = true
             return content as? String
         }
+        if matches { return .observed }
+        // Never re-read content that already failed the exact comparison.
+        return received || IsSecureEventInputEnabled() ? .rejected : .pending
     }
 }

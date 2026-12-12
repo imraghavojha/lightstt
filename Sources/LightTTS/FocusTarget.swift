@@ -68,14 +68,14 @@ final class FocusTarget: @unchecked Sendable {
         guard let value = attribute(app, kAXFocusedWindowAttribute), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
         return (value as! AXUIElement)
     }
-    private func requireSafeFocus() throws {
+    private func requireSafeFocus(timeout: Float = 0.5) throws {
         guard frontmostPID() == pid else { throw FocusError.changed }
         guard !IsSecureEventInputEnabled() else { throw FocusError.secure }
-        let app = AXUIElementCreateApplication(pid); AXUIElementSetMessagingTimeout(app, 0.5)
+        let app = AXUIElementCreateApplication(pid); AXUIElementSetMessagingTimeout(app, timeout)
         let currentElement = Self.focused(app)
         guard focusMatches(capturedElement: element, currentElement: currentElement, capturedWindow: window, currentWindow: Self.focusedWindow(app), equal: { CFEqual($0, $1) }) else { throw FocusError.changed }
         if let element = currentElement {
-            AXUIElementSetMessagingTimeout(element, 0.25)
+            AXUIElementSetMessagingTimeout(element, min(timeout, 0.25))
             let role = Self.attribute(element, kAXRoleAttribute) as? String
             let subrole = Self.attribute(element, kAXSubroleAttribute) as? String
             if role == "AXSecureTextField" || subrole == "AXSecureTextField" { throw FocusError.secure }
@@ -130,15 +130,16 @@ final class FocusTarget: @unchecked Sendable {
             Diagnostics.shared.record(.pasteUnconfirmed)
             return
         }
-        // Observe once, off the delivery path. Never repost a command on an
-        // uncertain result or delay the next recording while waiting for AX.
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.045) { [self] in
-            guard let element, (try? requireSafeFocus()) != nil, frontmostPID() == pid,
-                  AccessibilityReadback.matches(before: before, text: text, element: element) else {
-                Diagnostics.shared.record(.pasteUnconfirmed)
-                return
-            }
-            Diagnostics.shared.record(.pasteObserved)
+        let observation = PasteObservation { matched in
+            Diagnostics.shared.record(matched ? .pasteObserved : .pasteUnconfirmed)
+        }
+        observation.observe { [self] ticket in
+            guard let element, ticket.current, frontmostPID() == pid else { return .rejected }
+            do { try requireSafeFocus(timeout: 0.08) }
+            catch FocusError.secure { return .rejected }
+            catch { return .pending }
+            guard ticket.current, frontmostPID() == pid else { return .rejected }
+            return AccessibilityReadback.check(before: before, text: text, element: element, ticket: ticket)
         }
     }
 }

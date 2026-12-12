@@ -23,7 +23,9 @@ for kind in field plain rich; do
 <key>CFBundlePackageType</key><string>APPL</string>
 </dict></plist>
 PLIST
-    for mode in action keys; do
+    modes=(action keys)
+    if [[ "$kind" = plain ]]; then modes+=(drop corrupt late); fi
+    for mode in "${modes[@]}"; do
     LAB_PASTE="$mode" python3 - "$app/MacOS/Receiver" "$kind" "$tmp/Publisher" <<'PY'
 import json, re, subprocess, sys, os
 out = subprocess.run(sys.argv[1:], timeout=75, capture_output=True)
@@ -38,7 +40,12 @@ for line in out.stdout.splitlines():
             evidence.append(json.loads(value))
 assert out.returncode == 0, f'paste experiment status {out.returncode}'
 n = 4 if sys.argv[2]=='field' else 5
-if os.environ['LAB_PASTE']=='action':
+mode = os.environ['LAB_PASTE']
+if mode in ('drop', 'corrupt'):
+    assert facts['paste.' + mode] == 1 and evidence == [[0,1,0,1,1]]
+elif mode == 'late':
+    assert facts['paste.keysplain'] == [1,2] and evidence == [[0,1,1,0,1]]
+elif mode=='action':
     assert facts['paste.'+sys.argv[2]] == [n,n*3]
 else:
     assert facts['paste.keys'+sys.argv[2]] == [n,n*2]
