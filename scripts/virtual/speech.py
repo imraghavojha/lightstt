@@ -19,6 +19,27 @@ children = set()
 blocks = {"yes": 72, "extended": 150, None: 1}[os.getenv("LIGHTTTS_SOAK")]
 limit = 500
 progress = 0
+packet_audit = os.getenv("SOAK_SOURCE") == "1"
+unmatched = []
+verified_packets = 0
+
+
+def verify_packets(offset, index, frames, noisy):
+    global verified_packets
+    with trace.open("rb") as stream:
+        stream.seek(offset)
+        lines = re.findall(rb"^PACKET (\[[-0-9, ]+\])$", stream.read(), re.M)
+    assert len(lines) == 1, "missing or duplicate callback report"
+    row = json.loads(lines[0])
+    assert len(row) == 17 and all(type(n) is int for n in row)
+    if noisy or row[6] or row[10] != 1 or index % 10 == 0:
+        # Separate from release counters. Only synthetic streams are in scope.
+        print("PACKET receipt", json.dumps([index, row]), flush=True)
+    assert row[0] == 1 and row[1] > 0 and row[2] == frames and row[3] > 0 and row[10] == 1, (
+        "raw-to-sealed wave mismatch",
+        index,
+    )
+    verified_packets += row[1]
 
 
 def lifetime(pid):
@@ -156,12 +177,19 @@ def exercise(receiver):
             report("mic.driver", [round, len(samples), clock, driver()])
         if not matches:
             report("mic.offsets", discrepancy(samples, expected_samples, lead))
-        assert (
+        if packet_audit:
+            verify_packets(offset, round, len(samples), not matches or any(clock))
+        complete = (
             matches
             and trailing >= 0
             and not any(samples[:lead])
             and not any(samples[lead + len(expected_samples) :])
-        ), "input data changed"
+        )
+        if not complete:
+            assert packet_audit, "input data changed"
+            # The audit job records all corrupt takes and still fails. Check
+            # later deliveries and compare against the independent decoder too.
+            unmatched.append(round)
         audio = Path(f"accepted-{round}.pcm")
         audio.write_bytes(pcm)
         saved.append((text, audio.resolve()))
@@ -320,4 +348,8 @@ with trace.open("xb") as private:
                 child.kill()
                 child.wait(timeout=10)
 compare(accepted)
+if packet_audit:
+    print("PACKET summary", [len(accepted), verified_packets, len(unmatched)], flush=True)
+    assert verified_packets > len(accepted)
+assert not unmatched, ("input data changed", unmatched)
 report("mic.totals", [10 * blocks, len(accepted), 2 * blocks, len(children), 0])
