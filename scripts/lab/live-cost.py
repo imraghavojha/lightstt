@@ -1,4 +1,5 @@
 """Run the same AppController path against only silent hosted VM inputs."""
+import json
 import os
 from pathlib import Path
 import re
@@ -31,6 +32,14 @@ if len(sys.argv) == 2:
     else:
         replace('AudioCapture.swift', 'try engine.start()',
                 'try engine.start(); InputCost.verify(engine.inputNode.audioUnit)')
+    if os.getenv("LAB_SUSTAINED") == "yes":
+        native = (app / 'Platform/macOS/Capture/HALInput.swift').exists()
+        if native:
+            replace('AudioCapture.swift', 'let result = samples.take()',
+                    'let result = samples.take(); result.withSamples(InputCost.proof)')
+        else:
+            replace('AudioCapture.swift', 'let result = samples; lock.unlock()',
+                    'let result = samples; lock.unlock(); result.withUnsafeBufferPointer(InputCost.proof)')
     sys.exit()
 
 from resources import sample, delta, rounded, report
@@ -40,8 +49,15 @@ def prop(name):
 
 assert prop('hw.model').startswith(b'VirtualMac') or prop('kern.hv_vmm_present') == b'1'
 env = dict(os.environ, VIRTUAL_RUNNER='yes', LIGHTTTS_TEST_MODEL='uninstalled')
+sustained = os.getenv("LAB_SUSTAINED") == "yes"
+if sustained:
+    fixture = Path(os.environ["RUNNER_TEMP"]) / "utterance/signal.pcm"
+    assert 50 * 64000 < fixture.stat().st_size <= 56 * 64000
+    env["SUSTAINED_PCM"] = str(fixture)
+failures = []
 for i, name in enumerate(['main', 'candidate', 'candidate', 'main'] * 2):
-    env['PIN_INPUT'] = 'yes' if i < 4 else 'no'
+    env['PIN_INPUT'] = 'yes' if sustained or i < 4 else 'no'
+    proof = []
     p = subprocess.Popen(['./' + name, '--ui-fixture', '-soundEffects', 'Off', '-recordingSound', 'None',
                           '-increaseMicVolume', 'NO', '-recordingWindow', 'Mini'],
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0, env=env)
@@ -55,6 +71,8 @@ for i, name in enumerate(['main', 'candidate', 'candidate', 'main'] * 2):
                     assert selector.select(max(0, deadline - time.monotonic())), ('timeout', name, n)
                     line = p.stdout.readline()
                     assert line, ('early exit', name, n, p.poll())
+                    if re.fullmatch(rb'LAB sustained \[[-0-9, ]+\]\n', line):
+                        proof.append(json.loads(line.split(b' ',2)[2]))
                     if re.fullmatch(rb'LAB live [1-7] [0-9]+\n', line):
                         break
                 stage, frames = map(int, line.split()[2:4])
@@ -75,13 +93,25 @@ for i, name in enumerate(['main', 'candidate', 'candidate', 'main'] * 2):
         report('live.interval', [i, round(elapsed, 4), received])
         assert 59.95 <= elapsed <= 61, (elapsed, received)
         assert abs(received / 16000 - elapsed) < .35, ('missing frames', name, received)
-        report('live.' + name, dict(run=i, pin=i < 4, aggregate=aggregate, frames=received, seconds=round(elapsed, 3),
+        report('live.' + name, dict(run=i, pin=sustained or i < 4, aggregate=aggregate, frames=received, seconds=round(elapsed, 3),
             initial=rounded(counters[1]), opening=delta(counters[1], counters[3]),
             opening_ms=round(1000*(marks[3]-marks[1]), 3),
             active=delta(counters[3], counters[4], 60 / elapsed),
             stopping=delta(counters[4], counters[6]), stopped=delta(counters[6], counters[7]),
             whole=delta(counters[1], counters[7])))
+        if sustained:
+            report('sustained.' + name, [i, proof])
+            assert len(proof) == 1 and len(proof[0]) == 5
+            assert proof[0][0] == received and proof[0][1] * 4 == fixture.stat().st_size
+            assert proof[0][4] == 1, "captured PCM differed"
+    except (AssertionError, BrokenPipeError, subprocess.TimeoutExpired):
+        if not sustained:
+            raise
+        report("sustained.fault", [i, len(marks), p.poll()])
+        failures.append(i)
     finally:
         if p.poll() is None:
             p.kill()
             p.wait()
+
+assert not failures, failures
