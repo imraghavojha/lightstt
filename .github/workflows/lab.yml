@@ -492,3 +492,12 @@ jobs:
           test "$(uname -m)" = arm64
           Tests/LightTTSTests/run-checks.sh
           swift test --filter History
+  quit-alert:
+    if: contains(github.event.head_commit.message, '[quit-alert]')
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/lab/quit-alert.sh

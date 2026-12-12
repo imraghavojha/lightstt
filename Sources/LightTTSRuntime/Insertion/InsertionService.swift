@@ -96,6 +96,12 @@ public final class InsertionService: InsertionServicing {
                     return true
                 }.value
                 guard started else { return InsertionOutcome(delivery: .skipped) }
+            } catch FocusError.focusLostAfterPost {
+                return InsertionOutcome(
+                    delivery: .posted,
+                    warning:
+                        "Focus changed. Check the destination before pasting again. A copy is in Library."
+                )
             } catch FocusError.destinationMoved {
                 // The temporary clipboard will roll back. A permanent,
                 // verified copy is already committed. Never publish twice.

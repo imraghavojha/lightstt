@@ -292,6 +292,7 @@ import Darwin
         item.inputName = name
         item.recordingDuration = Double(samples.count) / 16000
         item.mode = "Interrupted recording"
+        item.inputGapMinimumMS = take?.timingGap.minimumMilliseconds
         recordings.commit(item, audio: samples)
         fail(reason + " Check Library to recover the recording.")
     }
@@ -350,7 +351,7 @@ import Darwin
                 return
             }
             self.process(current, context: context, request: request, focus: stopFocus, inputName: inputName,
-                processingStart: processingStart, rawSamples: rawSamples)
+                processingStart: processingStart, rawSamples: rawSamples, timingGap: finishedCapture?.timingGap ?? .none)
         }
         endDucking()
         AudioSettings.cue(start: false)
@@ -358,11 +359,11 @@ import Darwin
     }
 
     private func process(_ current: Int, context: RecordingLifecycle.Capture, request: ModelSession.Request?, focus stopFocus: FocusTicket,
-        inputName: String, processingStart: TimeInterval, rawSamples: PCM16k) {
+        inputName: String, processingStart: TimeInterval, rawSamples: PCM16k, timingGap: InputClock.Interval) {
         let take = StoppedTake(
             request: request, focus: stopFocus, autoPaste: context.autoPaste, inputName: inputName,
             started: context.started, processingStart: processingStart, samples: rawSamples,
-            archiveAudio: self.isTestAudio ? nil : rawSamples
+            archiveAudio: self.isTestAudio ? nil : rawSamples, timingGap: timingGap
         ) { [weak self] in self?.recordings.commit($0, audio: $1) }
         let fixture = isTestAudio && ProcessInfo.processInfo.environment["LIGHTTTS_TEST_PASTE"] != "1"
         processor.submit(take, for: current, fixtureOnly: fixture) { [weak self] result in

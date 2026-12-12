@@ -103,6 +103,10 @@ final class PlayerMediaController: MediaControlling {
     var onObservedResume: (() -> Void)?
     var onUnconfirmedResume: (() -> Void)?
     private let waitForUpdate: (() -> Void)?
+    // The outer session can defer an old Stop until after another Start.
+    // Its process list is a work queue. Only an uninterrupted observed pause
+    // can authorize one Play, even when the player sends no notifications.
+    private var resumable = Set<String>()
     private let players: any PlayerControlling
     private let gate: MediaGate
     init(players: any PlayerControlling, gate: MediaGate, waitForUpdate: (() -> Void)? = nil) {
@@ -128,14 +132,20 @@ final class PlayerMediaController: MediaControlling {
     }
     func pausePlaying() throws -> [String] {
         let running = Set(players.runningPlayers()).sorted()
+        resumable.formIntersection(running)
         var paused: [String] = []
         var failed = false
         var commanded = false
         for player in running {
             guard gate.operationIsActive() else { break }
             guard players.authorized(player), let state = readState(player) else {
+                resumable.remove(player)
                 failed = true
                 continue
+            }
+            if resumable.contains(player) &&
+                (state != "paused" || !players.ownershipValid(player)) {
+                resumable.remove(player)
             }
             if state == "playing" {
                 // Reading a player can block. Check the generation again before sending.
@@ -150,6 +160,7 @@ final class PlayerMediaController: MediaControlling {
                 if gate.ifActive({ commanded = true; return players.pause(player) }),
                    observe("paused", for: player) {
                     players.observedPause(player)
+                    resumable.insert(player)
                     onObservedPause?()
                     paused.append(player)
                 } else { failed = true }
@@ -175,9 +186,15 @@ final class PlayerMediaController: MediaControlling {
     func resume(_ paused: [String]) -> [String] {
         var pending: [String] = []
         for player in Set(paused).sorted() {
-            guard players.runningPlayers().contains(player) else { continue }
-            guard gate.operationIsStopped() else {
+            guard resumable.remove(player) != nil, players.runningPlayers().contains(player) else {
+                continue
+            }
+            func postpone() {
+                resumable.insert(player)
                 pending.append(player)
+            }
+            guard gate.operationIsStopped() else {
+                postpone()
                 continue
             }
             guard players.authorized(player), let state = readState(player) else {
@@ -197,12 +214,10 @@ final class PlayerMediaController: MediaControlling {
             guard confirmed == "paused", players.ownershipValid(player) else { continue }
             // The command may complete after another recording starts. Once sent,
             // ownership is discharged even if the generation changes during the reply.
-            var sent = false
-            _ = gate.ifStopped { sent = players.resume(player); return sent }
-            if sent {
-                if observe("playing", for: player) { onObservedResume?() }
-                else { onUnconfirmedResume?() }
-            } else if !gate.operationIsStopped() { pending.append(player) }
+            var reply: Bool?
+            _ = gate.ifStopped { reply = players.resume(player); return reply == true }
+            guard let reply else { postpone(); continue }
+            if reply && observe("playing", for: player) { onObservedResume?() }
             else { onUnconfirmedResume?() }
         }
         return pending
