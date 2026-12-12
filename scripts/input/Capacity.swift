@@ -73,6 +73,13 @@ extension AudioCapture {
         }
         let digest = hash.finalize().map(Int.init)
         event(3, digest)
+        usleep(1_500_000)
+        event(4)
+        let start = DispatchTime.now().uptimeNanoseconds
+        let purged = malloc_zone_pressure_relief(nil, 0)
+        event(5, [Int(purged), Int((DispatchTime.now().uptimeNanoseconds - start)/1000)])
+        usleep(500_000)
+        event(6)
     }
 }
 
