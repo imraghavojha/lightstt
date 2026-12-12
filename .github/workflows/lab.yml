@@ -471,3 +471,13 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: scripts/verify-linux.sh
+  sanitizer:
+    if: contains(github.event.head_commit.message, '[memory-checks]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/verify-memory.sh
+      - run: scripts/runtime-tests.sh --sanitize thread
