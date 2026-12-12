@@ -113,6 +113,7 @@ private func checkManualChanges() throws {
 
 func checkMediaScenarios() throws {
     try checkManualChanges()
+    try checkRestartAfterManualPause()
     for value: Any in ["", "0", NSNumber(value: 0), NSNull(), ["ignored"]] {
         let metadata: NSDictionary = [
             "kMRMediaRemoteNowPlayingInfoUniqueIdentifier": value, "title": "test",
@@ -291,5 +292,35 @@ private func checkRemoteHandoff() throws {
             "another player took the remote pause")
         precondition(resumed == (play ? 1 : 0) && player.playing == play)
         precondition(player.observer == nil)
+    }
+}
+
+/// Stop was queued before the next Start. We saw the old player playing
+/// again, and the user paused it before our second command. Notifications
+/// can be missing. Its old pause claim must not authorize a later Play.
+private func checkRestartAfterManualPause() throws {
+    for transition in ["playing", "stopped"] {
+        let gate = MediaGate()
+        let player = ManualTransport()
+        let session = MediaPauseSession(
+            controller: PlayerMediaController(players: player, gate: gate))
+        gate.setOperation(gate.start())
+        try session.begin()
+        precondition(player.commands == ["pause"] && player.playback == "paused")
+        let stop = gate.stop()
+        let next = gate.start()
+        gate.setOperation(stop)
+        session.end()
+        player.playback = transition
+        player.onItemLookup = { [unowned player] in player.playback = "paused" }
+        gate.setOperation(next)
+        try session.begin()
+        player.playback = "paused"
+        gate.setOperation(gate.stop())
+        session.end()
+        session.end()
+        precondition(
+            player.commands == ["pause"] && player.playback == "paused",
+            "reused a superseded pause after rapid restart")
     }
 }
