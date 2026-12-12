@@ -12,6 +12,7 @@ import subprocess
 import time
 import threading
 import wave
+import uuid
 
 assert os.environ['GITHUB_ACTIONS'] == 'true'
 probe = c.CDLL('./probe.dylib')
@@ -103,15 +104,17 @@ class App:
     def __init__(self, name):
         self.name = name
         self.bundle = ('com.lighttts.measure.' + name).encode()
-        self.log = Path(name+'.trace')
-        marker = Path(name+'.ready').resolve()
-        marker.unlink(missing_ok=True)
+        # Old helper stderr shares the app's open file description. Truncating
+        # that path for a new process can move the observer beyond new writes.
+        instance = name + '-' + uuid.uuid4().hex
+        self.log = Path(instance+'.trace')
+        marker = Path(instance+'.ready').resolve()
         env = dict(os.environ, LIGHTTTS_TEST_AUDIO=str(Path('in.wav').resolve()),
                    LIGHTTTS_CONTROL_PCM=str(Path('control.pcm').resolve()),
                    LIGHTTTS_TEST_PASTE='1', LIGHTTTS_TEST_MODEL='whisper-tiny.en',
                    LIGHTTTS_LAUNCH_MARKER=str(marker), LIGHTTTS_TRACE='1')
         self.launch = clock()
-        with self.log.open('wb') as log:
+        with self.log.open('xb') as log:
             self.p = subprocess.Popen([f'./{name}.app/Contents/MacOS/LightTTS',
                 '-modelIdleTimeoutSeconds','300','-soundEffects','Off'], env=env,
                 stdin=subprocess.PIPE,stdout=subprocess.DEVNULL,stderr=log)
@@ -148,6 +151,8 @@ class App:
         while 'fixture-eof' not in self.stages(pos):
             if self.p.poll() is not None or clock() >= deadline:
                 report(self.name+' missing frame after stages',list(self.stages(pos)))
+                report('all stage names',list(self.stages(0)))
+                report('offset and size',[pos,self.log.stat().st_size])
                 raise RuntimeError('missing final frame')
             time.sleep(.01)
         if not self.helper:
@@ -199,6 +204,15 @@ class App:
     def quit(self):
         self.p.terminate()
         self.p.wait(timeout=10)
+        self.p.stdin.close()
+        deadline = clock()+10
+        while self.helper:
+            try:
+                os.kill(self.helper,0)
+            except ProcessLookupError:
+                break
+            assert clock()<deadline, 'previous helper still present after app exit'
+            time.sleep(.02)
 
 
 cold = {'main':[], 'candidate':[]}
