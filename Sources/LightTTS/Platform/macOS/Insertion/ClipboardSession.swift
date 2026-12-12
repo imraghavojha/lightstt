@@ -26,7 +26,16 @@ final class ClipboardSession: TranscriptClipboard {
         self.delay = delay
     }
 
+    func postedWithoutRange(revision: Int) {
+        restoration.protectUnobserved(count: revision)
+    }
+
     func prepareForDelivery() async {
+        if let grace = restoration.remaining(for: board.changeCount) {
+            handingOff = true
+            try? await Task.sleep(nanoseconds: grace)
+            return
+        }
         guard let previous, previous.awaitingPaste else { return }
         handingOff = true
         await previous.waitBeforeNextWrite()
@@ -76,7 +85,9 @@ final class ClipboardSession: TranscriptClipboard {
     ) throws -> Int {
         let item = transcriptPasteboardItem(text, allowClipboardHistory: allowClipboardHistory)
         guard board.changeCount == capture.count, receipt?.mayPublish() != false,
-            !handingOff || previous?.awaitingPaste != true
+            !handingOff
+                || (previous?.awaitingPaste != true
+                    && restoration.remaining(for: capture.count) == nil)
         else {
             throw FocusError.superseded
         }
@@ -117,7 +128,11 @@ final class ClipboardSession: TranscriptClipboard {
             // A queued Command-V may still be blocked inside the editor. Let its
             // bounded readback settle before replacing the pasteboard contents.
             if self.board.changeCount == count {
-                await receipt?.waitBeforeRestore()
+                if let grace = self.restoration.remaining(for: count) {
+                    do { try await Task.sleep(nanoseconds: grace) } catch { return }
+                } else {
+                    await receipt?.waitBeforeRestore()
+                }
                 // Let an already waiting delivery inherit the original. Keep
                 // rollback bounded even if the next delivery fails or cancels.
                 if self.handingOff, !Task.isCancelled {
