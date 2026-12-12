@@ -11,12 +11,25 @@ enum Blocks {
         }
     }
     static func check(_ hz: Int, _ channels: Int, _ step: Int, _ silence: Bool) -> [Int] {
-        let format = AVAudioFormat(
-            standardFormatWithSampleRate: Double(hz), channels: UInt32(channels))!
+        let count = UInt32(channels)
+        let simple = AVAudioFormat(standardFormatWithSampleRate: Double(hz), channels: count)
+        let layout = AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | count)
+        guard
+            let format = simple
+                ?? layout.map({
+                    AVAudioFormat(standardFormatWithSampleRate: Double(hz), channelLayout: $0)
+                })
+        else { return [hz, channels, step, silence ? 1 : 0, -5, -5, -5] }
+        if step == 0 && silence {
+            print("LAB block.simple", [hz, channels, simple != nil ? 1 : 0])
+            fflush(stdout)
+        }
         guard let baseline = MicrophoneStream(format), let blocks = MicrophoneStream(format)
         else { return [hz, channels, step, silence ? 1 : 0, -1, -1, -1] }
         let single = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4096)!
-        let ordered = InputBlock(format: format, capacity: UInt32(hz / 10 + 4096))!
+        guard let ordered = InputBlock(format: format, capacity: UInt32(hz / 10 + 4096)) else {
+            return [hz, channels, step, silence ? 1 : 0, -6, -6, -6]
+        }
         let frames = hz * 2
         let stride = hz * 6 / 100
         var expected: [Float] = []
@@ -77,6 +90,10 @@ enum Blocks {
                 for step in [0, 64, 128, 256, 441, 480, 512, 1024, 2048, 4096] {
                     for silence in [true, false] {
                         autoreleasepool {
+                            if hz == 8000 && channels == 4 {
+                                print("LAB block.part", [step, silence ? 1 : 0])
+                                fflush(stdout)
+                            }
                             let row = check(hz, channels, step, silence)
                             total += 1
                             if row[4] != 32000 || row[5] != 32000 || row[6] != 0 {
