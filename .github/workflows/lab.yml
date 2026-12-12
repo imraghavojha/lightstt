@@ -1,7 +1,7 @@
 name: Apple Silicon experiments
 on:
   push:
-    branches: [cloud/lightstt-lab-dec12, cloud/lightstt-encoder-dec12, cloud/lightstt-native-dec12, cloud/lightstt-dictation-dec12]
+    branches: [cloud/lightstt-history-dec12, cloud/lightstt-lab-dec12, cloud/lightstt-encoder-dec12, cloud/lightstt-native-dec12, cloud/lightstt-dictation-dec12]
 permissions:
   contents: read
 jobs:
@@ -135,3 +135,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: scripts/lab/live-cost.sh
+  library-index:
+    if: contains(github.event.head_commit.message, '[index]')
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/history/encode.sh
