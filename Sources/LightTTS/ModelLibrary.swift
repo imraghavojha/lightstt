@@ -301,8 +301,8 @@ import SwiftUI
     }
     func cancelDownload() { downloadTask?.cancel() }
 
-    typealias Transfer = @MainActor (Model, @escaping @Sendable (Double) -> Void) async throws ->
-        Void
+    typealias Progress = @Sendable (Double) -> Void
+    typealias Transfer = @MainActor (Model, @escaping Progress) async throws -> Void
 
     func download(_ model: Model, using transfer: @escaping Transfer = ModelStore.download) {
         guard busyModel == nil else { return }
@@ -314,10 +314,11 @@ import SwiftUI
             do {
                 try await transfer(model) { [weak self] value in
                     Task { @MainActor in
-                        guard let self, revision == token, downloadTask?.isCancelled == false,
-                            value.isFinite, value > modelProgress.value
+                        guard let self, self.revision == token,
+                            self.downloadTask?.isCancelled == false,
+                            value.isFinite, value > self.modelProgress.value
                         else { return }
-                        modelProgress.value = min(value, 1)
+                        self.modelProgress.value = min(value, 1)
                     }
                 }
             } catch is CancellationError { message = "Download canceled. You can resume it." } catch
