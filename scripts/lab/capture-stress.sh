@@ -5,7 +5,7 @@ tmp=$(mktemp -d)
 src="$tmp/source"
 base=$(git rev-parse 35117a4)
 mkdir -p "$src"
-git archive "$base" Package.swift Package.resolved | tar -x -C "$src"
+git archive "$base" Package.swift Package.resolved Tests | tar -x -C "$src"
 for name in old candidate; do
     revision="$base"
     if [[ "$name" = candidate ]]; then revision=HEAD; fi
