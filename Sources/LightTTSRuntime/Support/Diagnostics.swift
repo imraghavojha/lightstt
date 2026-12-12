@@ -8,6 +8,7 @@ public final class Diagnostics: @unchecked Sendable {
         case waiting, silent, receiving, inputStalled, disconnected, stop, cancel, failure
         case warming, ready, inference, reply, engineFailure, timeout, unloaded
         case pauseRequested, pauseObserved, pauseUnconfirmed, resumeRequested, resumeObserved
+        case resumeUnconfirmed
         case volumeChanged, volumeAdjusted, volumeRestored, volumeUnconfirmed
         case clipboardVerified, clipboardConflict, pastePosted, historySaved, historyFailed
         case popupShown, popupHidden, fileInput

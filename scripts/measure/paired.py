@@ -114,7 +114,7 @@ class App:
         with self.log.open('wb') as log:
             self.p = subprocess.Popen([f'./{name}.app/Contents/MacOS/LightTTS',
                 '-modelIdleTimeoutSeconds','300','-soundEffects','Off'], env=env,
-                stdout=subprocess.DEVNULL,stderr=log)
+                stdin=subprocess.PIPE,stdout=subprocess.DEVNULL,stderr=log)
         while not marker.exists():
             assert self.p.poll() is None and clock()-self.launch<30, 'launch failed'
             time.sleep(.005)
@@ -132,22 +132,28 @@ class App:
     def sample(self):
         return [usage(self.p.pid), usage(self.helper)]
 
-    def take(self):
+    def command(self):
+        self.p.stdin.write(b'T')
+        self.p.stdin.flush()
+
+    def take(self, distributed=False):
         text = c.create_string_buffer(4096)
         probe.render(-1,text,len(text))
         count = probe.boardCount()
         pos = self.log.stat().st_size
-        probe.toggle(self.bundle)
+        probe.toggle(self.bundle) if distributed else self.command()
         time.sleep(duration)
         deadline = clock()+30
         while 'fixture-eof' not in self.stages(pos):
-            assert self.p.poll() is None and clock()<deadline, 'missing final frame'
+            if self.p.poll() is not None or clock() >= deadline:
+                report(self.name+' missing frame after stages',list(self.stages(pos)))
+                raise RuntimeError('missing final frame')
             time.sleep(.01)
         if not self.helper:
             pids = children(self.p.pid)
             assert len(pids)==1, 'unexpected helper count'
             self.helper, = pids
-        probe.toggle(self.bundle)
+        probe.toggle(self.bundle) if distributed else self.command()
         deadline = clock()+60
         while True:
             rendered = probe.render(count,text,len(text))
@@ -177,7 +183,10 @@ class App:
         row = [self.ready,inference,request-inference,total-request,total,total-inference]
         assert min(row) >= 0
         self.rows.append(row)
-        assert self.log.read_bytes()[pos:].count(b'LightTTS trace: text-inserted ') == 1
+        section = self.log.read_bytes()[pos:]
+        assert section.count(b'LightTTS trace: fixture-command ') == (0 if distributed else 2)
+        for stage in [b'recording-start-request', b'fixture-eof', b'stop-enter', b'text-inserted']:
+            assert section.count(b'LightTTS trace: ' + stage + b' ') == 1
         return text.value
 
     def stages(self,pos):
@@ -245,6 +254,11 @@ control.wait()
 for name,app in pair.items():
     assert children(app.p.pid)==[app.helper]
     report(name+' idle CPUms,irq,pkg,mJ,endMiB,maxMiB app/helper/sum',measurements(starts[name],ends[name]))
+# Exercise the original distributed control on both established processes too.
+for name,app in pair.items():
+    app.take(distributed=True)
+    report(name+' distributed control PCM/text/word cumulative errors',
+           [pcm_failures[name], changed[name], failures[name]])
     app.quit()
 
 assert not any(pcm_failures.values()), 'not all model inputs match'

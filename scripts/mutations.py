@@ -10,7 +10,7 @@ for file, before, after, invariant in [
     ('RecordingSession.swift', ', !claimed else', ' else', 'duplicate claim'),
     ('RecordingTriggerRouter.swift', 'recording.snapshot.sessionID == session', 'true', 'release stopped another take'),
     ('MediaPauseSession.swift', 'state == "paused", players.ownershipValid(player)', 'state == "paused"', 'unintended or missing resume'),
-    ('MediaPauseSession.swift', 'players.state(player) == "paused"', 'true', 'unobserved pause'),
+    ('MediaPauseSession.swift', 'observe("paused", for: player)', 'true', 'unobserved pause'),
 ]:
     source = next(f for f in files if f.name == file)
     code = source.read_text()

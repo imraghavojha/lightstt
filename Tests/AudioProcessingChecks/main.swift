@@ -234,3 +234,32 @@ playerIntent.playbackChanged(bundle: "com.apple.Music", state: "playing")
 playerIntent.playbackChanged(bundle: "com.apple.Music", state: "paused")
 precondition(!playerIntent.valid(musicIdentity))
 print("Player notifications distinguish queued updates from user changes")
+
+playerIntent.begin(musicIdentity)
+playerIntent.observedPause(musicIdentity)
+playerIntent.begin("com.apple.Music|234|2")
+precondition(!playerIntent.valid(musicIdentity))
+
+// The player acknowledges a command immediately but reports the transition later.
+for changesPlayer in [false, true] {
+    let player = FakePlayers(), gate = MediaGate()
+    player.states["first"] = "playing"
+    player.onPause = { player.states["first"] = "playing" }
+    var waits = 0
+    let controller = PlayerMediaController(players: player, gate: gate) {
+        waits += 1
+        player.states = [changesPlayer ? "second" : "first": "paused"]
+    }
+    gate.setOperation(gate.start())
+    do {
+        let paused = try controller.pausePlaying()
+        precondition(!changesPlayer && paused == ["first"])
+        gate.stop()
+        precondition(controller.resume(paused).isEmpty && player.resumes == ["first"])
+    } catch is PlayerPauseError {
+        precondition(changesPlayer && player.resumes.isEmpty)
+    }
+    precondition(player.pauses == ["first"] && waits == 1)
+    player.onPause = nil
+}
+print("Delayed pause readback and player replacement checks passed")

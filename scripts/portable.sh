@@ -11,9 +11,11 @@ files=()
 while IFS= read -r file; do files+=("$file"); done < <(find Sources/LightTTSRuntime -name '*.swift' ! -name TranscriptPasteboardItem.swift | sort)
 files+=(Sources/LightTTS/MediaPauseSession.swift Tests/Portable/*.swift)
 swiftc -parse-as-library "${files[@]}" -o "$tmp/sequence"
-python3 - "$tmp/sequence" <<'PY'
+args=("$tmp/sequence")
+if [[ ${1:-} == --seed ]]; then args+=("${2:?Provide a seed in 1...12000}"); fi
+python3 - "${args[@]}" <<'PY'
 import subprocess, sys
-subprocess.run([sys.argv[1]],check=True,timeout=90)
+subprocess.run(sys.argv[1:],check=True,timeout=90)
 PY
 if [[ ${1:-} == --mutate ]]; then
     python3 scripts/mutations.py "$tmp" "${files[@]}"

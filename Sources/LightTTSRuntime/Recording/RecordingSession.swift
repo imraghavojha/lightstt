@@ -3,7 +3,7 @@ import Foundation
 /// One owner of session identity. Only the recording that requested an asynchronous
 /// operation may consume its result, and only one delivery can be claimed per stop.
 public struct RecordingSession {
-    public enum Stage: String, Codable, Sendable {
+    public enum Stage: String, Codable, Sendable, CaseIterable {
         case idle, starting, recording, processing, loading, done, error
     }
     public private(set) var stage = Stage.idle
@@ -44,7 +44,7 @@ public struct RecordingSession {
         guard generation == token else { return false }
         switch (stage, next) {
         case (.starting, .recording), (.recording, .processing),
-            (.processing, .loading), (.loading, .processing), (.processing, .done), (.idle, .done):
+            (.processing, .loading), (.loading, .processing), (.processing, .done):
             stage = next
             return true
         default: return false

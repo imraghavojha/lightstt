@@ -148,9 +148,10 @@ private struct SystemOutputVolume: OutputVolumeControlling {
 private final class SystemMediaController: MediaControlling {
     let gate: MediaGate
     private let intent = MediaIntentTracker()
-    private let players = SystemPlayerController()
+    private lazy var players = SystemPlayerController()
     private lazy var playerFallback: PlayerMediaController = {
-        let controller = PlayerMediaController(players: players, gate: gate)
+        let controller = PlayerMediaController(players: players, gate: gate) { Thread.sleep(forTimeInterval: 0.05) }
+        controller.onUnconfirmedResume = { Diagnostics.shared.record(.resumeUnconfirmed) }
         controller.onObservedResume = { Diagnostics.shared.record(.resumeObserved) }
         return controller
     }()
@@ -161,8 +162,9 @@ private final class SystemMediaController: MediaControlling {
     private typealias GetBundle = @convention(c) (UnsafeRawPointer) -> Unmanaged<CFString>?
     private typealias SendCommand = @convention(c) (UInt32, CFDictionary?) -> Bool
     private typealias RegisterNotifications = @convention(c) (DispatchQueue) -> Void
-    init(gate: MediaGate) {
-        self.gate = gate
+    init(gate: MediaGate) { self.gate = gate }
+    private func observeNowPlaying() {
+        guard observers.isEmpty else { return }
         guard let handle = Self.framework, let symbol = dlsym(handle, "MRMediaRemoteRegisterForNowPlayingNotifications") else { return }
         let center = NotificationCenter.default
         observers.append(center.addObserver(forName: Notification.Name("kMRMediaRemoteNowPlayingApplicationIsPlayingDidChangeNotification"), object: nil, queue: nil) { [intent] notification in
@@ -246,6 +248,7 @@ private final class SystemMediaController: MediaControlling {
                 return paused
             }
         }
+        observeNowPlaying()
         guard let bundle = target(), let playing = isPlaying() else {
             switch scriptedNowPlaying() {
             case .idle, .player(_, _, false): return []
@@ -284,7 +287,10 @@ private final class SystemMediaController: MediaControlling {
             Diagnostics.shared.record(.resumeRequested)
             return send(0)
         }
-        if sent, target() == identity, isPlaying() == true { Diagnostics.shared.record(.resumeObserved) }
+        if sent {
+            let observed = target() == identity && processIdentity(identity) == players && isPlaying() == true
+            Diagnostics.shared.record(observed ? .resumeObserved : .resumeUnconfirmed)
+        }
         if !sent && !gate.operationIsStopped() && intent.isValid() { return players }
         intent.cancel()
         return []

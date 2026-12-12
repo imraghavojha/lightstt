@@ -129,10 +129,15 @@ private func checkMedia(_ scenario: Int) throws {
 @main
 struct Sequences {
     @MainActor static func main() async throws {
+        checkTransitions()
         let traces = 12000
+        let requested = CommandLine.arguments.dropFirst().first
+        let single = requested.flatMap(Int.init)
+        precondition(requested == nil || (1...traces).contains(single ?? 0))
+        let range = (single ?? 1)...(single ?? traces)
         var unique = Set<[Int]>()
         var totals = [0, 0, 0, 0]
-        for seed in 1...traces {
+        for seed in range {
             var rng = RandomStream(seed: UInt64(seed))
             let sim = Simulation()
             let push = seed.isMultiple(of: 2)
@@ -223,7 +228,7 @@ struct Sequences {
         precondition(events.count == 128 && events.last?["event"] as? String == "cancel")
         precondition(events.allSatisfy { Set($0.keys) == ["ms", "event"] })
         print(
-            "PASS simulated seeds 1...\(traces), unique=\(unique.count) starts/stops/faults/writes=\(totals)"
+            "PASS simulated seeds \(range), unique=\(unique.count) starts/stops/faults/writes=\(totals)"
         )
     }
 }

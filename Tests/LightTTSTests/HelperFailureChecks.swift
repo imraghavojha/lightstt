@@ -143,6 +143,7 @@ enum LaunchTrace { static func mark(_ text: String) {} }
         precondition(controller.history.contains(where: { $0.id == first.id }), "new session cancellation must not discard delivered history")
         let second = HistoryEntry(text: "later", date: first.date.addingTimeInterval(1))
         UserDefaults.standard.set(false, forKey: "closeAfterTranscription")
+        controller.showPreviewState("processing")
         controller.commitDelivered(second, samples: nil, warning: nil, copied: true)
         precondition(controller.history.first?.id == second.id)
         precondition(controller.state == "done" && controller.copiedToClipboard && controller.recordingPanelVisible, "copy-only completion must show feedback when close-after is disabled")
@@ -153,6 +154,7 @@ enum LaunchTrace { static func mark(_ text: String) {} }
         controller.historyPreparationHook = nil
         let third = HistoryEntry(text: "kept", date: first.date.addingTimeInterval(2))
         UserDefaults.standard.set(true, forKey: "closeAfterTranscription")
+        controller.showPreviewState("processing")
         controller.commitDelivered(third, samples: [Float](repeating: 0.3, count: 32000), warning: nil, copied: false)
         precondition(controller.state == "idle" && !controller.recordingPanelVisible, "close-after must dismiss completion")
         var terminationReplies: [Bool] = []

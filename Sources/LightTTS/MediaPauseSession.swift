@@ -28,7 +28,15 @@ final class MediaIntentTracker: @unchecked Sendable {
 final class PlayerIntentTracker: @unchecked Sendable {
     private let lock = NSLock()
     private var ownership: [String: (awaitingPause: Bool, valid: Bool)] = [:]
-    func begin(_ player: String) { lock.lock(); ownership[player] = (true, true); lock.unlock() }
+    func begin(_ player: String) {
+        lock.lock(); defer { lock.unlock() }
+        // A relaunched application cannot inherit the old process's pause claim.
+        if let bundle = player.split(separator: "|").first {
+            let prefix = String(bundle) + "|"
+            ownership = ownership.filter { !$0.key.hasPrefix(prefix) }
+        }
+        ownership[player] = (true, true)
+    }
     func cancel(_ player: String) { lock.lock(); ownership.removeValue(forKey: player); lock.unlock() }
     func observedPause(_ player: String) {
         lock.lock(); defer { lock.unlock() }
@@ -95,9 +103,30 @@ struct PlayerPauseError: Error { let paused: [String] }
 
 final class PlayerMediaController: MediaControlling {
     var onObservedResume: (() -> Void)?
+    var onUnconfirmedResume: (() -> Void)?
+    private let waitForUpdate: (() -> Void)?
     private let players: any PlayerControlling
     private let gate: MediaGate
-    init(players: any PlayerControlling, gate: MediaGate) { self.players = players; self.gate = gate }
+    init(players: any PlayerControlling, gate: MediaGate, waitForUpdate: (() -> Void)? = nil) {
+        self.players = players
+        self.gate = gate
+        self.waitForUpdate = waitForUpdate
+    }
+
+    // A command can return before a supported player's state changes.
+    // Recheck the same process without ever repeating a playback command.
+    private func observe(_ desired: String, for player: String) -> Bool {
+        for attempt in 0..<3 {
+            if attempt > 0 {
+                guard let waitForUpdate else { return false }
+                waitForUpdate()
+            }
+            guard players.runningPlayers().contains(player), let state = players.state(player) else { return false }
+            if state == desired { return true }
+            if state == "stopped" { return false }
+        }
+        return false
+    }
     func pausePlaying() throws -> [String] {
         let running = players.runningPlayers()
         var paused: [String] = []
@@ -106,7 +135,7 @@ final class PlayerMediaController: MediaControlling {
             guard players.authorized(player), let state = players.state(player) else { failed = true; continue }
             if state == "playing" {
                 if gate.ifActive({ players.pause(player) }),
-                   players.runningPlayers().contains(player), players.state(player) == "paused" {
+                   observe("paused", for: player) {
                     players.observedPause(player)
                     paused.append(player)
                 } else { failed = true }
@@ -128,7 +157,8 @@ final class PlayerMediaController: MediaControlling {
             var sent = false
             _ = gate.ifStopped { sent = players.resume(player); return sent }
             if sent {
-                if players.state(player) == "playing" { onObservedResume?() }
+                if observe("playing", for: player) { onObservedResume?() }
+                else { onUnconfirmedResume?() }
             } else if !gate.operationIsStopped() { pending.append(player) }
         }
         return pending

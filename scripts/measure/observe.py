@@ -21,3 +21,22 @@ helper.write_text(code.replace(anchor, anchor + '''
             let received = try Data(contentsOf: audio)
             LaunchTrace.mark(received == expected ? "pcm-verified" : "pcm-mismatch")
         }'''))
+
+# Distributed notifications can vanish during rapid process replacement.
+# Measure the app from the same toggle handler using a process-scoped input.
+controller = app / 'AppController.swift'
+code = controller.read_text()
+anchor = '        if isTestAudio { DistributedNotificationCenter.default().addObserver'
+assert code.count(anchor) == 1
+controller.write_text(code.replace(anchor, '''        if isTestAudio {
+            FileHandle.standardInput.readabilityHandler = { [weak self] handle in
+                let data = handle.availableData
+                guard !data.isEmpty else { handle.readabilityHandler = nil; return }
+                precondition(data == Data([84]))
+                DispatchQueue.main.async {
+                    LaunchTrace.mark("fixture-command")
+                    self?.testAudioToggle(Notification(name: Notification.Name("fixture")))
+                }
+            }
+        }
+''' + anchor))
