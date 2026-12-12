@@ -91,6 +91,12 @@ final class ClipboardSession: TranscriptClipboard {
         task = Task { [weak self, delay] in
             do { try await Task.sleep(nanoseconds: delay) } catch { return }
             guard let self else { return }
+            // A queued Command-V may still be blocked inside the editor. Let its
+            // bounded readback settle before replacing the pasteboard contents.
+            if self.board.changeCount == count {
+                await receipt?.waitBeforeRestore()
+            }
+            guard !Task.isCancelled else { return }
             self.task = nil
             guard
                 let original = self.restoration.takeForRestore(

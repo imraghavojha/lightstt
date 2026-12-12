@@ -25,7 +25,7 @@ for kind in field plain rich; do
 PLIST
     modes=(action keys)
     if [[ "$kind" = plain ]]; then modes+=(drop corrupt late); fi
-    if [[ "$kind" = plain ]]; then modes+=(sendnormal sendlate senddrop sendcorrupt sendcancel); fi
+    if [[ "$kind" = plain ]]; then modes+=(sendnormal sendlate senddrop sendcorrupt sendcancel sendslow); fi
     for mode in "${modes[@]}"; do
     LAB_PASTE="$mode" python3 - "$app/MacOS/Receiver" "$kind" "$tmp/Publisher" <<'PY'
 import json, re, subprocess, sys, os

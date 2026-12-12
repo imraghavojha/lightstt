@@ -42,6 +42,14 @@ public struct FocusResult: Sendable {
         return await observation.confirmation()
     }
 
+    public func waitBeforeRestore() async {
+        await observation?.waitBeforeRestore()
+    }
+
+    public func confirmedReturnDeadline() async -> DispatchTime? {
+        await observation?.confirmedReturnDeadline()
+    }
+
     public func submit(observing observation: PasteObservation? = nil) {
         guard !submitted else { return }
         self.observation = observation

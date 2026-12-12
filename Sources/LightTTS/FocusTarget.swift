@@ -152,7 +152,9 @@ final class FocusTarget: @unchecked Sendable {
     }
     func sendReturn(isCurrent: () -> Bool = { true }) async throws {
         guard isCurrent() else { throw FocusError.cancelled }
-        guard await receipt?.observedPaste() == true else { throw FocusError.unconfirmed }
+        guard let deadline = await receipt?.confirmedReturnDeadline() else {
+            throw FocusError.unconfirmed
+        }
         guard isCurrent() else { throw FocusError.cancelled }
         try requireSafeFocus()
         guard isCurrent() else { throw FocusError.cancelled }
@@ -165,6 +167,7 @@ final class FocusTarget: @unchecked Sendable {
             guard let down = CGEvent(keyboardEventSource: source, virtualKey: 36, keyDown: true),
                 let up = CGEvent(keyboardEventSource: source, virtualKey: 36, keyDown: false)
             else { throw FocusError.eventCreationFailed }
+            guard DispatchTime.now() < deadline else { throw FocusError.unconfirmed }
             for event in [down, up] {
                 event.flags = []
                 event.post(tap: .cghidEventTap)
@@ -226,7 +229,7 @@ final class FocusTarget: @unchecked Sendable {
             keyUp.post(tap: .cgAnnotatedSessionEventTap)
             Diagnostics.shared.record(.pastePosted, attempt: attempt)
             let observation = before.map { _ in
-                PasteObservation { matched in
+                PasteObservation(duration: .milliseconds(2400)) { matched in
                     Diagnostics.shared.record(
                         matched ? .pasteObserved : .pasteUnconfirmed, attempt: attempt)
                 }
@@ -240,7 +243,7 @@ final class FocusTarget: @unchecked Sendable {
         }
         observation.observe { [self] ticket in
             guard let element, ticket.current, frontmostPID() == pid else { return .rejected }
-            do { try requireSafeFocus(timeout: 0.08) } catch FocusError.secure {
+            do { try requireSafeFocus(timeout: 0.55) } catch FocusError.secure {
                 return .rejected
             } catch { return .pending }
             guard ticket.current, frontmostPID() == pid else { return .rejected }

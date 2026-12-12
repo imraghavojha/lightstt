@@ -17,6 +17,9 @@ private final class FaultReceiver: NSTextView {
         posts += 1
         switch PasteExercise.mode {
         case "drop": return
+        case "slow":
+            Thread.sleep(forTimeInterval: 1.1)
+            super.paste(sender)
         case "late":
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.105) { [weak self] in
                 self?.acceptPaste()
@@ -56,7 +59,9 @@ enum PasteExercise {
     static var send: Bool { caseName.hasPrefix("send") }
     static var mode: String { send ? String(caseName.dropFirst(4)) : caseName }
     static var native: Bool { mode != "action" }
-    static var fault: Bool { ["drop", "late", "corrupt", "normal", "cancel"].contains(mode) }
+    static var fault: Bool {
+        ["drop", "late", "corrupt", "normal", "cancel", "slow"].contains(mode)
+    }
 
     static func sendKeys() async {
         let index = Int(CommandLine.arguments[2])!
@@ -110,13 +115,15 @@ enum PasteExercise {
         require(count("pasteObserved") + count("pasteUnconfirmed") == 1)
         if fault {
             require(
-                count("pasteObserved") == (["late", "normal", "cancel"].contains(mode) ? 1 : 0))
+                count("pasteObserved")
+                    == (["late", "normal", "cancel", "slow"].contains(mode) ? 1 : 0))
         }
         if send {
             let sent = ["normal", "late"].contains(mode)
             require(count("returnPosted") == (sent ? 1 : 0))
-            require(count("returnWithheld") == (["drop", "corrupt"].contains(mode) ? 1 : 0))
-            if mode == "drop" || mode == "corrupt" { require(outcome.warning != nil) }
+            require(
+                count("returnWithheld") == (["drop", "corrupt", "slow"].contains(mode) ? 1 : 0))
+            if ["drop", "corrupt", "slow"].contains(mode) { require(outcome.warning != nil) }
         }
         exit(0)
     }
