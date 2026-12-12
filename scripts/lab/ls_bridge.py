@@ -58,3 +58,26 @@ class Launched:
 
     def kill(self):
         self.job.kill()
+
+if __name__ == '__main__':
+    assert os.environ["RUNNER_ENVIRONMENT"] == "github-hosted"
+    for name in ("twin", "candidate"):
+        for ls in (True, False):
+            env = dict(os.environ)
+            assert "MallocSpaceEfficient" not in env
+            path = Path.cwd() / f"{name}.app"
+            output = Path.cwd() / f"{name}-{ls}.readback"
+            if ls:
+                cmd = ["/usr/bin/open", "-n", "-g", "-W", str(path), "--args"]
+            else:
+                cmd = [str(path / "Contents/MacOS/LightTTS")]
+                if name == "candidate":
+                    env["MallocSpaceEfficient"] = "1"
+            subprocess.run(
+                cmd + ["--trust-probe", str(output)], check=True,
+                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20
+            )
+            readback = json.loads(output.read_bytes())
+            assert all(type(x) is bool for x in readback)
+            print("LAB startup.trust", json.dumps([name, int(ls), *map(int,readback)]), flush=True)
+            assert readback[2] == (name == "candidate") and readback[3]

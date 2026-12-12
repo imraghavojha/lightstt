@@ -1,11 +1,31 @@
 import Foundation
 import AppKit
+import ApplicationServices
 
 /// Only inside two scratch signed bundles. Launch Services controls the
 /// allocator at process start. Fixture inputs arrive after that point.
 enum LaunchBridge {
     static func install() {
         let command = CommandLine.arguments
+        if let i = command.firstIndex(of: "--trust-probe") {
+            // Queries only. Never request or modify privacy permissions.
+            let result = [
+                AXIsProcessTrusted(), CGPreflightPostEventAccess(),
+                ProcessInfo.processInfo.environment["MallocSpaceEfficient"] == "1",
+                UserDefaults.standard.bool(forKey: "autoPaste"),
+            ]
+            try! JSONEncoder().encode(result).write(
+                to: URL(fileURLWithPath: command[i + 1]), options: .atomic)
+            exit(0)
+        }
+        guard command.contains("--launch-probe") else {
+            let env = ProcessInfo.processInfo.environment
+            precondition(env["LAB_LAUNCH_MODE"] == "direct")
+            precondition(
+                (env["MallocSpaceEfficient"] == "1")
+                    == (Bundle.main.bundleIdentifier == "com.lighttts.measure.candidate"))
+            return
+        }
         let location = command[command.firstIndex(of: "--launch-probe")! + 1]
         let folder = URL(fileURLWithPath: location, isDirectory: true)
         let fields = try! JSONDecoder().decode(

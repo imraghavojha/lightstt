@@ -8,6 +8,7 @@ verification=886c66ec04aaa6634c20a275f1dae2ed187683f4
 previous=b2012aa8b7b4486831ee4e6dcfe49cc6db526b74
 export LAB_CLOSE=true
 case "$1" in
+    direct) names=(twin candidate); revisions=(HEAD HEAD); export LAB_VISIBLE=1 LAB_CLOSE=false LAB_LAUNCH_MODE=direct ;;
     launches) names=(twin candidate); revisions=(HEAD HEAD); export LAB_VISIBLE=1 LAB_CLOSE=false ;;
     confirmation) names=(main candidate); revisions=("$base" HEAD); export LAB_VISIBLE=1 LAB_CLOSE=false ;;
     series) names=(main candidate); revisions=("$base" HEAD); export LAB_VISIBLE=1 LAB_SERIES=2 ;;
@@ -99,6 +100,7 @@ rows = [line.split() for line in Path("sources.txt").read_text().splitlines()]
 Path("source-revisions.json").write_text(json.dumps(dict(rows)))
 PY
 python3 "$root/scripts/lab/fixtures.py"
+python3 -u "$root/scripts/lab/ls_bridge.py"
 python3 -u "$root/scripts/lab/releases.py" "${names[@]}" | tee "$tmp/aggregate.log"
 files=("$tmp/aggregate.log")
 if [[ $1 == series ]]; then
