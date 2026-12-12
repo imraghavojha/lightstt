@@ -98,7 +98,7 @@ std::shared_ptr<aspl::Driver> makeFixture() {
     add(4, 0, 32000, 1);
 #if LIGHTTTS_PROFILE
     control->RegisterCustomProperty(0x6c747370,
-        []() { return CFStringCreateCopy(kCFAllocatorDefault, CFSTR("profile")); },
+        [profile]() { return CFStringCreateCopy(kCFAllocatorDefault, profile->GetIsAlive() ? CFSTR("alive") : CFSTR("gone")); },
         [profile](CFStringRef value) { profile->switchTo(value); });
 #endif
 #if __has_include("TestUtterance.inc")

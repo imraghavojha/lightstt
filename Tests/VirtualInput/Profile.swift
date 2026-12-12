@@ -47,7 +47,9 @@ import LightTTSRuntime
                     for (i, name) in uids.enumerated() {
                         let found =
                             variant == 0
-                            ? AudioSettings.device(for: name, scope: scope) : direct(name)
+                            ? AudioSettings.enumerateDevices()?.first {
+                                InputDevice.uid(of: $0) == name
+                            } : AudioSettings.device(for: name, scope: scope)
                         if found == expected[i] { ok += 1 }
                     }
                 }
@@ -71,6 +73,23 @@ import LightTTSRuntime
         }
         if result != noErr { record("request", [Int(result)]) }
         check(result == noErr)
+    }
+
+    private static func readback(_ id: AudioDeviceID) -> [Int] {
+        var address = AudioObjectPropertyAddress(
+            mSelector: 0x6c74_7370, mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        var value = "" as CFString
+        var size = UInt32(MemoryLayout<CFString>.size)
+        let status = withUnsafeMutablePointer(to: &value) {
+            AudioObjectGetPropertyData(direct(control)!, &address, 0, nil, &size, $0)
+        }
+        check(status == noErr)
+        var flag: UInt32 = 2
+        size = 4
+        address.mSelector = kAudioDevicePropertyDeviceIsAlive
+        let result = AudioObjectGetPropertyData(id, &address, 0, nil, &size, &flag)
+        return [value as String == "alive" ? 1 : 0, Int(result), Int(flag)]
     }
 
     static func run(_ app: AppController, menu: MenuBarController) async {
@@ -132,7 +151,7 @@ import LightTTSRuntime
                 [
                     index, delay, ms(), observed ? 1 : 0, menuOK ? 1 : 0, settingsOK ? 1 : 0,
                     direct(key) == id ? 1 : 0,
-                ])
+                ] + readback(id!))
             check(InputDevice.systemDefault?.id == original && InputSelection.current == key)
             if !(observed && settingsOK && menuOK) { failures += 1 }
         }
