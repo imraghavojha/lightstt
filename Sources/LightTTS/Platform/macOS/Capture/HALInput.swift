@@ -60,7 +60,9 @@ final class HALInput {
         running = true
     }
 
-    func drain(_ consume: (AVAudioPCMBuffer) -> Void) { render.packets.drain(consume) }
+    func drain(_ consume: (AVAudioPCMBuffer) -> Void) {
+        render.packets.drain { $0.consume(consume) }
+    }
     func seal() -> Bool { render.packets.seal() }
 
     var device: AudioDeviceID? {
@@ -142,16 +144,68 @@ final class HALInput {
     }
 }
 
+/// The render thread writes directly to the unused tail of a preallocated
+/// planar buffer. The consumer sets frameLength once, after acquiring the slot.
+final class InputBlock {
+    private let pcm: AVAudioPCMBuffer
+    private let planes: UnsafePointer<UnsafeMutablePointer<Float>>
+    private let list: UnsafeMutableAudioBufferListPointer
+    private let capacity: UInt32
+    private let channels: Int
+    private(set) var length: UInt32 = 0
+
+    init?(format: AVAudioFormat, capacity: UInt32) {
+        guard let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity),
+            let planes = pcm.floatChannelData, !format.isInterleaved
+        else { return nil }
+        self.pcm = pcm
+        self.planes = planes
+        self.capacity = capacity
+        channels = Int(format.channelCount)
+        list = AudioBufferList.allocate(maximumBuffers: channels)
+        list.unsafeMutablePointer.pointee.mNumberBuffers = format.channelCount
+    }
+
+    deinit { list.unsafeMutablePointer.deallocate() }
+
+    func append(_ frames: UInt32, render: (UnsafeMutablePointer<AudioBufferList>) -> OSStatus)
+        -> Bool
+    {
+        guard frames > 0, frames <= capacity - length else { return false }
+        let size = frames * 4
+        for channel in list.indices {
+            list[channel] = AudioBuffer(
+                mNumberChannels: 1, mDataByteSize: size,
+                mData: planes[channel].advanced(by: Int(length)))
+        }
+        guard render(list.unsafeMutablePointer) == noErr, list.count == channels
+        else { return false }
+        for channel in list.indices {
+            let buffer = list[channel]
+            guard
+                buffer.mData == UnsafeMutableRawPointer(planes[channel].advanced(by: Int(length))),
+                buffer.mNumberChannels == 1, buffer.mDataByteSize == size
+            else { return false }
+        }
+        length += frames
+        return true
+    }
+
+    func consume(_ use: (AVAudioPCMBuffer) -> Void) {
+        pcm.frameLength = length
+        use(pcm)
+        length = 0
+    }
+}
+
 /// Only the HAL thread writes packets and cadence counters. Never grow the
 /// recording, run a resampler, log, or call UI code in the render callback.
 private final class InputRender {
     private let unit: AudioUnit
-    let packets: CapturePackets<AVAudioPCMBuffer>
+    let packets: CapturePackets<InputBlock>
     private let signal: DispatchSourceUserDataOr
-    private let stride: Int
-    private let batch: Int
-    private var remaining = 0
-    private var callbacks = 0
+    private let stride: UInt32
+    private var first = true
 
     init(
         unit: AudioUnit, format: AVAudioFormat, queue: DispatchQueue,
@@ -163,20 +217,23 @@ private final class InputRender {
         let status = AudioUnitGetProperty(
             unit, kAudioUnitProperty_MaximumFramesPerSlice,
             kAudioUnitScope_Global, 0, &maximum, &size)
-        let capacity = status == noErr ? max(maximum, 1024) : 4096
+        let slice = status == noErr ? max(maximum, 1024) : 4096
+        stride = UInt32(min(1_000_000, format.sampleRate * 0.06))
+        guard slice <= 262_144, stride > 0 else {
+            throw SpeechError.audio("Unsupported callback length.")
+        }
+        let capacity = slice + stride
         let bytes = UInt64(capacity) * UInt64(format.channelCount) * 4
         guard bytes <= 1_048_576 else { throw SpeechError.audio("Unsupported microphone format.") }
-        let slots = min(24, 4_194_304 / Int(bytes))
-        var storage = [AVAudioPCMBuffer]()
+        let slots = min(16, 4_194_304 / Int(bytes))
+        var storage = [InputBlock]()
         for _ in 0..<slots {
-            guard let packet = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else {
+            guard let packet = InputBlock(format: format, capacity: capacity) else {
                 throw SpeechError.audio("Could not allocate microphone buffers.")
             }
             storage.append(packet)
         }
         packets = CapturePackets(slots: storage)
-        stride = Int(min(1_000_000, format.sampleRate * 0.06))
-        batch = max(1, slots / 3)
         signal = DispatchSource.makeUserDataOrSource(queue: queue)
         signal.setEventHandler { [weak self] in
             guard let self else { return }
@@ -193,27 +250,22 @@ private final class InputRender {
         _ frames: UInt32
     ) -> OSStatus {
         guard frames > 0 else { return noErr }
-        let status = packets.write { pcm in
-            guard frames <= pcm.frameCapacity else { return false }
-            pcm.frameLength = frames
-            let buffers = pcm.mutableAudioBufferList
-            guard AudioUnitRender(unit, flags, time, bus, frames, buffers) == noErr else {
-                return false
-            }
-            for buffer in UnsafeMutableAudioBufferListPointer(buffers) {
-                guard buffer.mData != nil, buffer.mDataByteSize == frames * 4 else { return false }
-            }
-            return true
+        var publish = false
+        let status = packets.append { block in
+            guard
+                block.append(
+                    frames,
+                    render: { buffers in
+                        AudioUnitRender(unit, flags, time, bus, frames, buffers)
+                    })
+            else { return .failed }
+            publish = first || block.length >= stride
+            first = false
+            return publish ? .publish : .buffered
         }
         switch status {
         case .accepted:
-            callbacks += 1
-            remaining -= Int(frames)
-            if remaining <= 0 || callbacks >= batch {
-                remaining = stride
-                callbacks = 0
-                signal.or(data: 1)
-            }
+            if publish { signal.or(data: 1) }
         case .failed:
             signal.or(data: 2)
         case .closed:
