@@ -4,7 +4,7 @@ set -euo pipefail
 root="$PWD"
 tmp=$(mktemp -d)
 src="$tmp/source"
-base=6f90a64895e77548064a03d84c7a24265f9afe4a
+base=17a68f4da5fc3e875589f33dffa2ae29d4dc5b9f
 git worktree add --detach "$src" "$base"
 clang -O2 -fobjc-arc -dynamiclib -framework Foundation scripts/lab/resources.m -o "$tmp/resources.dylib"
 for name in main candidate; do
