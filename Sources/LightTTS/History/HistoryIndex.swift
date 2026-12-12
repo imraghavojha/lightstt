@@ -8,16 +8,23 @@ import LightTTSCore
 
 /// Owned by HistoryArchive's serial queue. The existing JSON array remains
 /// readable by older releases. Reuse unchanged rows only when both the value
-/// and a digest of the containing block in the old file match. No second copy of
+/// and a digest of the actual bytes in the old file match. No second copy of
 /// the encoded library is kept in memory.
 final class HistoryIndex {
+    #if canImport(CryptoKit)
+        private typealias Digest = SHA256.Digest
+    #else
+        private typealias Digest = Data
+    #endif
+
     private struct Row {
-        let entry: HistoryEntry
+        let index: Int
         let offset: Int
         let count: Int
-        let block: Int
+        let digest: Digest
 
-        func matches(_ value: HistoryEntry) -> Bool {
+        func matches(_ value: HistoryEntry, in snapshot: [HistoryEntry]) -> Bool {
+            let entry = snapshot[index]
             // Swift String equality allows canonical equivalence. A second
             // transcription may differ in the exact UTF-8 the user received.
             func exact(_ lhs: String?, _ rhs: String?) -> Bool {
@@ -38,18 +45,15 @@ final class HistoryIndex {
         }
     }
 
-    private struct Block {
-        let offset: Int
-        let count: Int
-        let digest: Data
-    }
-    private var blocks: [Block] = []
+    // Keep the immutable array alive via Swift copy-on-write. A dictionary
+    // slot holds only the previous index, byte range and fixed-size digest.
+    private var snapshot: [HistoryEntry] = []
     private var rows: [UUID: Row] = [:]
     private static let block = 64 * 1024
 
-    private static func digest(_ bytes: Data) -> Data {
+    private static func digest(_ bytes: Data) -> Digest {
         #if canImport(CryptoKit)
-            return Data(SHA256.hash(data: bytes))
+            return SHA256.hash(data: bytes)
         #elseif os(Linux)
             var hash = [UInt8](repeating: 0, count: Int(SHA256_DIGEST_LENGTH))
             _ = bytes.withUnsafeBytes {
@@ -59,41 +63,31 @@ final class HistoryIndex {
         #endif
     }
 
-    /// The writer never splits a reusable row between blocks. Authenticate
-    /// each previous block on first access, then copy contiguous row bytes
-    /// from that same bounded buffer. Do not map a file that can be truncated.
+    /// One bounded read-ahead buffer for adjacent rows. Short reads, a
+    /// truncated file or external changes simply cost a fresh JSON encoding.
     private struct Reader {
         let fd: Int32
-        private let blocks: [Block]
-        private var cached: Int?
+        private var start = 0
         private var bytes = Data()
-
-        init(url: URL, blocks: [Block]) {
-            self.blocks = blocks
-            fd =
-                blocks.isEmpty ? -1 : open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+        init(url: URL, enabled: Bool) {
+            fd = enabled ? open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK) : -1
         }
 
-        mutating func append(_ row: Row, to output: inout Data) -> Bool {
-            guard fd >= 0 else { return false }
-            if cached != row.block {
-                let block = blocks[row.block]
-                bytes.count = block.count
+        mutating func read(_ row: Row) -> Data? {
+            guard fd >= 0, row.count <= block else { return nil }
+            if row.offset < start || row.offset + row.count > start + bytes.count {
+                start = row.offset
+                bytes.count = block
                 let count = bytes.withUnsafeMutableBytes {
-                    pread(fd, $0.baseAddress!, block.count, off_t(block.offset))
+                    pread(fd, $0.baseAddress!, block, off_t(start))
                 }
-                cached = row.block
-                if count != block.count || digest(bytes) != block.digest {
-                    bytes.removeAll(keepingCapacity: true)
-                }
+                bytes.count = max(0, count)
+                guard count >= row.count else { return nil }
             }
-            guard row.offset + row.count <= bytes.count else { return false }
-            bytes.withUnsafeBytes { input in
-                output.append(
-                    input.baseAddress!.advanced(by: row.offset).assumingMemoryBound(to: UInt8.self),
-                    count: row.count)
-            }
-            return true
+            let index = row.offset - start
+            let value = bytes[index..<(index + row.count)]
+            guard digest(value) == row.digest else { return nil }
+            return value
         }
     }
 
@@ -116,8 +110,7 @@ final class HistoryIndex {
     func save(_ entries: [HistoryEntry], to file: URL) throws {
         try protectUnreadableFile(at: file)
         let encoder = JSONEncoder()
-        var reader = Reader(url: file, blocks: blocks)
-        var pieces = [Block]()
+        var reader = Reader(url: file, enabled: !rows.isEmpty)
         defer { if reader.fd >= 0 { close(reader.fd) } }
         var next = [UUID: Row](minimumCapacity: entries.count)
         // On any write failure, release old snapshots including deleted rows.
@@ -125,7 +118,7 @@ final class HistoryIndex {
         defer {
             if !replaced {
                 rows.removeAll()
-                blocks.removeAll()
+                snapshot.removeAll()
             }
         }
         try HistoryPersistence.writeAtomically(to: file) { output in
@@ -133,45 +126,43 @@ final class HistoryIndex {
             staging.reserveCapacity(Self.block)
             var offset = 0
             func flush() throws {
-                guard !staging.isEmpty else { return }
                 try output.write(contentsOf: staging)
-                pieces.append(
-                    Block(offset: offset, count: staging.count, digest: Self.digest(staging)))
                 offset += staging.count
                 staging.removeAll(keepingCapacity: true)
             }
 
             staging.append(0x5b)
             for (i, entry) in entries.enumerated() {
-                if staging.count == Self.block { try flush() }
                 if i > 0 { staging.append(0x2c) }
-                if let previous = rows[entry.id], previous.matches(entry) {
-                    if staging.count + previous.count > Self.block { try flush() }
-                    let start = staging.count
-                    if reader.append(previous, to: &staging) {
-                        next[entry.id] = Row(
-                            entry: entry, offset: start, count: previous.count, block: pieces.count)
-                        continue
-                    }
+                let start = offset + staging.count
+                let encoded: Data
+                let hash: Digest?
+                if let previous = rows[entry.id], previous.matches(entry, in: snapshot),
+                    let bytes = reader.read(previous)
+                {
+                    encoded = bytes
+                    hash = previous.digest
+                } else {
+                    encoded = try encoder.encode(entry)
+                    hash = encoded.count <= Self.block ? Self.digest(encoded) : nil
                 }
-                let encoded = try encoder.encode(entry)
+                if let hash {
+                    next[entry.id] = Row(
+                        index: i, offset: start, count: encoded.count, digest: hash)
+                }
                 if staging.count + encoded.count > Self.block { try flush() }
                 if encoded.count >= Self.block {
                     try output.write(contentsOf: encoded)
                     offset += encoded.count
                 } else {
-                    next[entry.id] = Row(
-                        entry: entry, offset: staging.count, count: encoded.count,
-                        block: pieces.count)
                     staging.append(encoded)
                 }
             }
-            if staging.count == Self.block { try flush() }
             staging.append(0x5d)
             try flush()
         }
         replaced = true
-        blocks = pieces
+        snapshot = entries
         rows = next
     }
 }
