@@ -36,12 +36,31 @@ jobs:
           test "$(uname -m)" = arm64
           xcodebuild -version
           swift --version
-          system_profiler SPAudioDataType | awk '/Input Channels:/ {n++} END {print "Input devices:",n+0}'
+          system_profiler SPAudioDataType | awk '/Input Channels:/ {n++} END {print "::notice::Input devices:",n+0}'
       - name: Build and test with locked dependencies
         run: |
-          swift build --disable-automatic-resolution
-          swift test --disable-automatic-resolution
-          bash scripts/test-audio-processing.sh
+          set -o pipefail
+          swift build --disable-automatic-resolution 2>&1 | tee "$RUNNER_TEMP/build.log"
+      - name: Run unit tests
+        run: |
+          set -o pipefail
+          swift test --disable-automatic-resolution 2>&1 | tee "$RUNNER_TEMP/tests.log"
+      - name: Run simulated audio
+        run: bash scripts/test-audio-processing.sh
+      - name: Annotate build and test errors
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, re
+          for name in ("build", "tests"):
+              path = pathlib.Path(os.environ["RUNNER_TEMP"]) / (name + ".log")
+              if not path.exists():
+                  continue
+              lines = path.read_text(errors="replace").splitlines()
+              errors = [line for line in lines if re.search(r"error:|Test Case .* failed|Fatal error", line)]
+              for line in list(dict.fromkeys(errors or lines[-4:]))[:8]:
+                  print("::error::" + re.sub(r"https?://\S+", "[URL]", line[:350]).replace("%", "%25"))
+          PY
       - name: Write speech to a file and test mocked providers
         run: |
           say -v Samantha -o "$RUNNER_TEMP/fox.aiff" 'The quick brown fox jumps over the lazy dog.'
