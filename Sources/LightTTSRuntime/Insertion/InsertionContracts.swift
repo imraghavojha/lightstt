@@ -99,4 +99,15 @@ public protocol FocusCapturing {
 @MainActor
 public protocol TranscriptClipboard {
     func write(_ text: String, allowClipboardHistory: Bool) throws
+
+    /// A system clipboard can call another process while preparing a write.
+    /// Its adapter must revalidate this ticket at the last ownership check.
+    func write(_ text: String, allowClipboardHistory: Bool, for receipt: SubmissionReceipt) throws
+}
+
+public extension TranscriptClipboard {
+    /// The service has already checked this ticket for synchronous sinks.
+    func write(_ text: String, allowClipboardHistory: Bool, for receipt: SubmissionReceipt) throws {
+        try write(text, allowClipboardHistory: allowClipboardHistory)
+    }
 }

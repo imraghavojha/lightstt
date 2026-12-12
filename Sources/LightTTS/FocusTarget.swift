@@ -211,11 +211,15 @@ final class FocusTarget: @unchecked Sendable {
                 throw FocusError.changed
             }
             guard !held() else { throw FocusError.modifiersHeld }
-            try ClipboardSession.shared.publish(
+            let published = try ClipboardSession.shared.publish(
                 text, allowClipboardHistory: allowClipboardHistory,
                 capture: snapshot, receipt: receipt)
             // Clipboard publication can call out to another process.
-            guard frontmostPID() == pid, !IsSecureEventInputEnabled(), !held() else {
+            // Recheck the take and published revision before posting a key.
+            guard isCurrent() else { throw FocusError.cancelled }
+            guard frontmostPID() == pid, !IsSecureEventInputEnabled(), !held(),
+                board.changeCount == published
+            else {
                 throw FocusError.superseded
             }
             keyDown.post(tap: .cgAnnotatedSessionEventTap)

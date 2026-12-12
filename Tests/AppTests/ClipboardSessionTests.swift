@@ -89,4 +89,19 @@ final class ClipboardSessionTests: XCTestCase {
         await owner.finish()
         XCTAssertTrue(board.pasteboardItems?.isEmpty ?? true)
     }
+    func testCopyOnlyUsesTheStopTicketAtTheLastWrite() throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let owner = ClipboardSession(board: board)
+        let sink: any TranscriptClipboard = owner
+        let stop = owner.receipt()
+        XCTAssertTrue(stop.mayPublish())
+        board.clearContents()
+        XCTAssertTrue(board.setString("manual", forType: .string))
+        let revision = board.changeCount
+        XCTAssertThrowsError(try sink.write("racing", allowClipboardHistory: true, for: stop))
+        XCTAssertEqual(board.changeCount, revision)
+        XCTAssertEqual(board.string(forType: .string), "manual")
+        XCTAssertFalse(stop.submitted)
+    }
 }

@@ -52,14 +52,20 @@ final class ClipboardSession: TranscriptClipboard {
     }
 
     func write(_ text: String, allowClipboardHistory: Bool) throws {
-        let current = try Self.capture(board, restore: false)
-        try publish(text, allowClipboardHistory: allowClipboardHistory, capture: current)
+        try write(text, allowClipboardHistory: allowClipboardHistory, for: receipt())
     }
 
+    func write(_ text: String, allowClipboardHistory: Bool, for receipt: SubmissionReceipt) throws {
+        let current = try Self.capture(board, restore: false)
+        try publish(
+            text, allowClipboardHistory: allowClipboardHistory, capture: current, receipt: receipt)
+    }
+
+    @discardableResult
     func publish(
         _ text: String, allowClipboardHistory: Bool, capture: Capture,
         receipt: SubmissionReceipt? = nil
-    ) throws {
+    ) throws -> Int {
         let item = transcriptPasteboardItem(text, allowClipboardHistory: allowClipboardHistory)
         guard board.changeCount == capture.count, receipt?.mayPublish() != false else {
             throw FocusError.superseded
@@ -81,7 +87,7 @@ final class ClipboardSession: TranscriptClipboard {
         else { throw FocusError.superseded }
         Diagnostics.shared.record(.clipboardVerified)
         restoration.published(count: count, original: saved, restore: capture.original != nil)
-        guard capture.original != nil else { return }
+        guard capture.original != nil else { return count }
         task = Task { [weak self, delay] in
             do { try await Task.sleep(nanoseconds: delay) } catch { return }
             guard let self else { return }
@@ -95,6 +101,7 @@ final class ClipboardSession: TranscriptClipboard {
             }
             self.restore(original, expected: count)
         }
+        return count
     }
 
     private func restore(_ snapshot: Snapshot, expected: Int) {

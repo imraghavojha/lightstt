@@ -43,7 +43,9 @@ public final class InsertionService: InsertionServicing {
                     warning: "Clipboard changed. Find the transcript in Library.")
             }
             do {
-                try clipboard.write(text, allowClipboardHistory: options().allowClipboardHistory)
+                try clipboard.write(
+                    text, allowClipboardHistory: options().allowClipboardHistory, for: focus.receipt
+                )
                 focus.receipt.submit()
                 return InsertionOutcome(delivery: .copied, warning: warning)
             } catch {
