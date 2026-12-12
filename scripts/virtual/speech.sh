@@ -11,7 +11,7 @@ swiftc Tests/VirtualInput/ReadFixture.swift -o "$tmp/driver-report"
 "$tmp/driver-report"
 scripts/lab/receiver.sh "$tmp" --live
 VIRTUAL_RUNNER=yes "$tmp/Receipt.app/Contents/MacOS/Receipt" --preflight
-clang -O2 -fobjc-arc -dynamiclib -framework Foundation scripts/lab/resources.m -o "$tmp/resources.dylib"
+clang -O2 -fobjc-arc -dynamiclib -framework Foundation scripts/lab/resources.m scripts/virtual/lifetime.c -o "$tmp/resources.dylib"
 app="$tmp/LightTTS.app"
 LIGHTTTS_APP_OUTPUT="$app" LIGHTTTS_TEST_ADHOC=1 scripts/build-app.sh
 codesign --verify --deep --strict "$app"

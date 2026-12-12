@@ -1,9 +1,9 @@
 """Hosted-only production process exercising a generated input stream, never an output device."""
 
 from pathlib import Path
-import array, json, os, re, select, subprocess, time
+import array, ctypes, json, os, re, select, subprocess, time
 
-from resources import delta, report, rounded, sample, timebase
+from resources import probe, delta, report, rounded, sample, timebase
 from receiver import Receiver
 
 assert os.environ["RUNNER_ENVIRONMENT"] == "github-hosted"
@@ -16,9 +16,15 @@ history = Path("history/history.json")
 control = Path("signal.pcm").read_bytes()
 assert len(control) % 4 == 0
 children = set()
-blocks = 72 if os.getenv("LIGHTTTS_SOAK") == "yes" else 1
+blocks = {"yes": 72, "extended": 150, None: 1}[os.getenv("LIGHTTTS_SOAK")]
 limit = 500
 progress = 0
+
+
+def lifetime(pid):
+    counts = (ctypes.c_uint64 * 5)()
+    assert probe.lifetime(pid, counts) == 0 and min(counts[:2]) > 0
+    return list(counts)
 
 
 def stages(offset):
@@ -191,6 +197,7 @@ def exercise(receiver):
             # and clipboard restoration. Do not charge the comparison worker.
             assert owned() == {worker}
             assert entries() == listed
+            report("mic.lifetime", [round, lifetime(client.pid), lifetime(worker)])
             index = len(history.read_bytes())
             recordings = {x.name for x in (history.parent / "Recordings").glob("*.wav")}
             assert recordings == {x["audioFile"] for x in listed}, "unpaired archived audio"
