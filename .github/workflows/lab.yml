@@ -101,3 +101,13 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: scripts/native/meter.sh
+  boot:
+    if: contains(github.event.head_commit.message, '[boot-cost]')
+    runs-on: macos-26
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: scripts/native/boot.sh
