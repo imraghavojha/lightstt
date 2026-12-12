@@ -103,7 +103,14 @@ with (
                 break
             assert phase == ok % 3 + 1
             driver.stdin.write(bytes([48 + phase, 48 + index, 48 + previous]))
-            evidence = read(driver, b"result")
+            try:
+                evidence = read(driver, b"result")
+            except BaseException:
+                app.kill()
+                for row in app.stdout:
+                    if re.fullmatch(rb"LAB picker\.[a-z]+ \[[0-9, -]+\]\n", row):
+                        print(row.decode().strip())
+                raise
             assert evidence == [phase, index]
             app.stdin.write(b"A")
             ok += 1

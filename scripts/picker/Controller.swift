@@ -59,8 +59,28 @@ enum PickerExercise {
             check(InputSelection.current == choices[index].id)
         }
         emit(0, 2)
+        let center = NotificationCenter.default
+        let marks: [Notification.Name] = [
+            NSMenu.didBeginTrackingNotification, NSMenu.didEndTrackingNotification,
+            NSWindow.didResignKeyNotification, NSWindow.didBecomeKeyNotification,
+            NSApplication.didResignActiveNotification, NSApplication.didBecomeActiveNotification,
+        ]
+        var watches = [NSObjectProtocol]()
+        for (i, name) in marks.enumerated() {
+            watches.append(
+                center.addObserver(forName: name, object: nil, queue: .main) { _ in
+                    MainActor.assumeIsolated {
+                        print(
+                            "LAB picker.mark",
+                            [i, NSApp.isActive ? 1 : 0, NSApp.keyWindow != nil ? 1 : 0])
+                        fflush(stdout)
+                    }
+                })
+        }
+        defer { for watch in watches { center.removeObserver(watch) } }
         var previous = 0
         for selection in [1, 2, 0, 2, 1, 0, 1, 0, 2, 0, 2, 1] {
+            await wait { NSApp.isActive && NSApp.keyWindow?.isVisible == true }
             assertCheck(previous)
             emit(1, selection, previous)
             await ready()

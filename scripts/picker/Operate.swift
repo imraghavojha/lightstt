@@ -95,6 +95,8 @@ final class PickerDriver {
             }
         }
         require(!prior.isEmpty)
+        require(read(menuButton, kAXEnabledAttribute) as? Bool == true)
+        require(read(app, kAXFrontmostAttribute) as? Bool == true)
         press(menuButton)
         let menu = wait {
             find(menuButton) { string($0, kAXRoleAttribute) == kAXMenuRole }
@@ -136,6 +138,12 @@ final class PickerDriver {
         if choices.isEmpty { choices = labels }
         require(labels == choices)
         press(items[index])
+        _ = wait {
+            guard find(app, { string($0, kAXRoleAttribute) == kAXMenuRole }) == nil else {
+                return nil
+            }
+            return find(app) { string($0, kAXIdentifierAttribute) == "lighttts.microphone" }
+        }
         verify(index)
     }
     func verify(_ index: Int) {
