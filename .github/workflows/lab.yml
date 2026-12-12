@@ -60,3 +60,19 @@ jobs:
         with:
           persist-credentials: false
       - run: scripts/native/screen.sh
+  audio:
+    if: contains(github.event.head_commit.message, '[activity-cost]')
+    runs-on: macos-26
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          test "$(uname -m)" = arm64
+          swiftc -O -target arm64-apple-macos14.2 -parse-as-library scripts/native/{OutputActivity,Activity}.swift -o "$RUNNER_TEMP/activity"
+          cp Sources/LightTTS/AudioSettings.swift "$RUNNER_TEMP/"
+          clang -O2 -dynamiclib -framework Foundation scripts/lab/resources.m -o "$RUNNER_TEMP/resources.dylib"
+          root=$PWD
+          cd "$RUNNER_TEMP"
+          PYTHONPATH="$root/scripts/lab" python3 "$root/scripts/native/compare_activity.py"
