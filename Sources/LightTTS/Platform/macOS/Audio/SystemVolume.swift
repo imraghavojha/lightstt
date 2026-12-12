@@ -1,6 +1,7 @@
 import CoreAudio
 import Foundation
 import LightTTSRuntime
+import LightTTSHAL
 
 /// A device number can be recycled after unplug. Re-read the UID on both
 /// readback and restoration, including the optional microphone boost.
@@ -91,7 +92,7 @@ final class SystemVolume {
     private let queue: DispatchQueue
     private let device: DeviceVolume
     private let session: OutputVolumeSession
-    private var observers: [(AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
+    private var observers: [LTHALObservation] = []
 
     convenience init?(input: RouteIdentity, queue: DispatchQueue) {
         guard let volume = DeviceVolume(input.device, scope: kAudioDevicePropertyScopeInput),
@@ -115,15 +116,15 @@ final class SystemVolume {
     func start(factor: Float?) -> Bool {
         let confirmed = factor.map { session.begin(factor: $0) } ?? session.boost()
         for channel in session.channels {
-            var property = device.address(channel)
+            let property = device.address(channel)
             let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
                 guard let self else { return }
                 self.session.observe(channel, value: self.device.read(channel))
             }
-            if AudioObjectAddPropertyListenerBlock(device.object, &property, queue, listener)
-                == noErr
+            if let observation = LTHALObservation(
+                object: device.object, property: property, queue: queue, handler: listener)
             {
-                observers.append((property, listener))
+                observers.append(observation)
             } else {
                 Diagnostics.shared.record(.volumeWatchUnavailable)
             }
@@ -132,16 +133,8 @@ final class SystemVolume {
         return confirmed
     }
 
-    private func detach() {
-        for (address, listener) in observers {
-            var property = address
-            AudioObjectRemovePropertyListenerBlock(device.object, &property, queue, listener)
-        }
-        observers.removeAll()
-    }
-
     func restore() {
-        detach()
+        observers.removeAll()
         switch session.end() {
         case .restored: Diagnostics.shared.record(.volumeRestored)
         case .userAdjusted: Diagnostics.shared.record(.volumeAdjusted)
@@ -149,6 +142,4 @@ final class SystemVolume {
         case .unchanged: break
         }
     }
-
-    deinit { detach() }
 }

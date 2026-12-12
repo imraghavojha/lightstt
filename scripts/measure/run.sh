@@ -15,6 +15,8 @@ for name in main candidate; do
     src="$tmp/main"
     if [[ $name == candidate ]]; then
         # Reuse only matching SwiftPM dependencies. Replace every source in the disposable checkout.
+        git archive HEAD Package.swift | tar -x -C "$src"
+        python3 scripts/lab/check_manifest.py HEAD "$src"
         cmp Package.swift "$src/Package.swift"
         cmp Package.resolved "$src/Package.resolved"
         mv "$src/Sources" "$tmp/baseline-sources"

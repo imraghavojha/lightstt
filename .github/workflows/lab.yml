@@ -552,3 +552,25 @@ jobs:
         with:
           persist-credentials: false
       - run: LAB_NO_RANGE=1 scripts/lab/delivery.sh
+  listener-probe:
+    if: contains(github.event.head_commit.message, '[listeners]')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/listener/run.sh
+  hal-growth:
+    if: contains(github.event.head_commit.message, '[hal-growth]')
+    runs-on: macos-26
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/lab/hal-growth.sh
