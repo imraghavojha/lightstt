@@ -87,7 +87,7 @@ final class AudioCapture: @unchecked Sendable {
             throw SpeechError.audio("The active microphone does not match the selection.")
         }
         let label = expected.description(in: inventory, fallback: InputDevice.name(of: expected.device))
-        return InputRoute(device: expected.device, name: label)
+        return InputRoute(identity: expected, name: label)
     }
 
     /// Live samples and the converter belong exclusively to the capture queue.

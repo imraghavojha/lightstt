@@ -79,6 +79,7 @@ if levels:
     assert result.returncode == 0 and rows[-1] == b"LAB signals.levels [36, 0]", result.returncode
     assert len([line for line in rows if line.startswith(b"LAB signals.adjusted ")]) == 36
     assert len([line for line in rows if line.startswith(b"LAB signals.actual ")]) == 12
+    assert rows.count(b"LAB signals.stale [2]") == 1
     assert rows.count(b"LAB signals.silent [18]") == 1
     sys.exit(0)
 if os.getenv("RAW_AUDIT") == "1":
