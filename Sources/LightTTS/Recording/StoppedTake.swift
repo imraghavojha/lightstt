@@ -142,13 +142,7 @@ final class StoppedTake {
         let samples: PCM16k
         if remove || normalize {
             samples = await Task.detached(priority: .userInitiated) { [original] in
-                original.withSamples { frames in
-                    guard
-                        let changes = AudioProcessing.transform(
-                            frames, removeSilence: remove, normalize: normalize)
-                    else { return original }
-                    return PCM16k(samples: changes)
-                }
+                AudioProcessing.prepare(original, removeSilence: remove, normalize: normalize)
             }.value
         } else {
             samples = original
