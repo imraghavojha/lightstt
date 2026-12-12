@@ -20,6 +20,14 @@ swiftc -O -parse-as-library -I "$tmp" "$tmp/HistoryArchive.swift" "$tmp/HistoryI
     Sources/LightTTS/History/{RecordingCleanup,HistoryFolderCopy}.swift Sources/LightTTSRuntime/Capture/PCM16k.swift Sources/LightTTSRuntime/Audio/{AudioProcessing,RecordingWAV}.swift Sources/LightTTSCore/HistoryPersistence.swift \
     Tests/Hosted/IndexComparison.swift Tests/Hosted/FolderCopy.swift Tests/Hosted/ReconnectedFolder.swift -o "$tmp/study"
 if [[ ${1:-} == --cost ]]; then
+    git show ea6409e:Sources/LightTTS/History/HistoryIndex.swift |sed '/^import LightTTSCore$/d' >"$tmp/HistoryIndex.swift"
+    swiftc -O -parse-as-library -I "$tmp" "$tmp/HistoryArchive.swift" "$tmp/HistoryIndex.swift" \
+    Sources/LightTTS/History/{RecordingCleanup,HistoryFolderCopy}.swift Sources/LightTTSRuntime/Capture/PCM16k.swift Sources/LightTTSRuntime/Audio/{AudioProcessing,RecordingWAV}.swift Sources/LightTTSCore/HistoryPersistence.swift \
+    Tests/Hosted/IndexComparison.swift Tests/Hosted/FolderCopy.swift Tests/Hosted/ReconnectedFolder.swift -o "$tmp/previous"
+    "$tmp/previous"
+    "$tmp/study"
+fi
+if [[ ${1:-} == --cost ]]; then
     [[ "$RUNNER_ENVIRONMENT" == github-hosted && $(uname -m) == arm64 ]]
     root=$PWD
     clang -O2 -dynamiclib -framework Foundation scripts/lab/resources.m -o "$tmp/resources.dylib"
