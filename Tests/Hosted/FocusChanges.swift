@@ -26,6 +26,8 @@ import LightTTSRuntime
     enum Mode: Int {
         case normal, field, window, password, initiallySecure, manualCopy, cancelled, afterPaste
         case takeover, revoke, lateCopy, blocked
+        case lateField, lateWindow, lateSecure
+        var lateMove: Bool { [.lateField, .lateWindow, .lateSecure].contains(self) }
         var shouldCopy: Bool { [.field, .window, .password, .initiallySecure].contains(self) }
         var shouldPaste: Bool { self == .normal || self == .afterPaste || self == .blocked }
     }
@@ -37,6 +39,16 @@ import LightTTSRuntime
     // interleave a competing action at the last external callout.
     static func interrupt(pasting: Bool) {
         if pasting {
+            if let pending, pending.lateMove {
+                signal("pivot", pending.rawValue)
+                // Only stall the disposable publisher at its last callout.
+                // The external host verifies that its new field has focus.
+                let until = ProcessInfo.processInfo.systemUptime + 5
+                while !FileManager.default.fileExists(atPath: "moved") {
+                    require(ProcessInfo.processInfo.systemUptime < until)
+                    Thread.sleep(forTimeInterval: 0.005)
+                }
+            }
             if pending == .takeover { copy(manual) }
             if pending == .revoke { cancelled = true }
         } else if pending == .lateCopy {
@@ -133,6 +145,13 @@ import LightTTSRuntime
                     lastCount = board.changeCount
                 default: break
                 }
+            case 6:
+                switch mode {
+                case .lateField: await focus(alternate)
+                case .lateWindow: await focus(other)
+                case .lateSecure: await focus(secure)
+                default: exit(5)
+                }
             case 5:
                 try! await Task.sleep(nanoseconds: 185_000_000)
                 panel.display()
@@ -191,7 +210,8 @@ import LightTTSRuntime
                 require(confirmed)
             } else {
                 let expected: InsertionOutcome.Delivery =
-                    [Mode.manualCopy, .takeover, .lateCopy].contains(mode) ? .historyOnly : .skipped
+                    mode.lateMove || [Mode.manualCopy, .takeover, .lateCopy].contains(mode)
+                    ? .historyOnly : .skipped
                 require(outcome.delivery == expected)
                 require(!ticket.receipt.submitted)
             }
@@ -217,9 +237,9 @@ import LightTTSRuntime
                 guard bytes.count == 1 else { exit(7) }
                 Task { @MainActor in
                     let value = Int(bytes[0])
-                    if value == 81 { exit(0) }
-                    let step = value / 12
-                    let mode = Mode(rawValue: value % 12)!
+                    if value == 255 { exit(0) }
+                    let step = value / 15
+                    let mode = Mode(rawValue: value % 15)!
                     if let host { await host.execute(step, mode) }
                     if let publisher { await publisher.execute(step, mode) }
                     signal("ack", value)
