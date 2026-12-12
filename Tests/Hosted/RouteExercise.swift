@@ -9,6 +9,20 @@ final class FrameCount: @unchecked Sendable {
     static let shared = FrameCount()
     private let lock = NSLock()
     private var serial = 0
+    private var subscriptionsOff = false
+    private var wrongDevice = false
+    private var reads = 0
+
+    func rejectSubscriptions(_ reject: Bool) { lock.withLock { subscriptionsOff = reject } }
+    func replaceDevice(_ replace: Bool) { lock.withLock { wrongDevice = replace } }
+    var reject: Bool { lock.withLock { subscriptionsOff } }
+    var changed: Bool {
+        lock.withLock {
+            if subscriptionsOff { reads += 1 }
+            return wrongDevice
+        }
+    }
+    var checks: Int { lock.withLock { reads } }
     private var frames = 0
     private var streams = 0
     private var readback: AudioDeviceID?
@@ -254,6 +268,39 @@ enum RouteExercise {
             evidence("recovered", [iteration, elapsed])
         }
         evidence("unplug", [6])
+
+        // A simulated readback fault while the actual VM input continues
+        // to deliver packets. Only this capture's listener registration and
+        // route query result are faulted. Do not touch any system preferences.
+        for step in 0..<4 {
+            let probe = FrameCount.shared
+            probe.rejectSubscriptions(true)
+            choose(keys[step % 3])
+            app.start()
+            await wait { app.state == "recording" && app.observedSignal == .silent }
+            await pause(150)
+            let start = ProcessInfo.processInfo.systemUptime
+            let before = probe.checks
+            probe.replaceDevice(true)
+            if step % 2 == 1 { app.stop() }
+            await wait { app.state == "error" }
+            let elapsed = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
+            let extra = probe.checks - before
+            check(extra > 0 && app.observedDevice == nil && elapsed < 2000)
+            check(app.message.contains("interrupted") || app.message.contains("disconnected"))
+            check(
+                probe.value > 0 && app.history.count == initialHistory
+                    && NSPasteboard.general.changeCount == firstCount)
+            probe.replaceDevice(false)
+            probe.rejectSubscriptions(false)
+            app.cancel()
+            choose(keys[(step + 1) % 3])
+            app.start()
+            await wait { app.state == "recording" && app.observedSignal == .silent }
+            app.cancel()
+            check(app.state == "idle" && !app.recordingPanelVisible)
+            evidence("watch", [step, elapsed, extra])
+        }
         RunLoop.main.perform { MainActor.assumeIsolated { NSApp.terminate(nil) } }
     }
 }

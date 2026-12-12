@@ -15,9 +15,9 @@ enum InputSelection {
     }
 }
 
-struct InputDevice: Identifiable, Equatable, Sendable {
-    let id: String
-    let name: String
+typealias InputDevice = InputDeviceDescriptor
+
+extension InputDeviceDescriptor {
     /// Physical and user-facing virtual inputs, without the private aggregate devices
     /// Core Audio creates for voice processing or default-device routing.
     static var available: [InputDevice] {
@@ -71,26 +71,7 @@ struct InputDevice: Identifiable, Equatable, Sendable {
         return [followDefault] + available.filter { $0.id != systemDefault?.id }
     }
     static func options(available: [InputDevice], systemDefault: InputDevice?, selected: String) -> [InputDevice] {
-        var seen = Set<String>()
-        var available = available.filter { !$0.id.isEmpty && seen.insert($0.id).inserted }
-        if let systemDefault, !seen.contains(systemDefault.id) { available.append(systemDefault) }
-        // Number homonyms by stable local UID order, independent of discovery and default order.
-        let names = Dictionary(grouping: available, by: \.name)
-        func label(_ device: InputDevice) -> InputDevice {
-            guard let group = names[device.name], group.count > 1,
-                let index = group.map(\.id).sorted().firstIndex(of: device.id) else { return device }
-            return InputDevice(id: device.id, name: device.name + " (" + String(index + 1) + ")")
-        }
-        let systemDefault = systemDefault.map(label)
-        var result = choices(available: available.map(label), systemDefault: systemDefault)
-        if let systemDefault {
-            result[0] = InputDevice(id: "", name: "System Default · " + systemDefault.name)
-            result.insert(InputDevice(id: systemDefault.id, name: "Pin " + systemDefault.name), at: 1)
-        }
-        if !selected.isEmpty && !result.contains(where: { $0.id == selected }) {
-            result.append(InputDevice(id: selected, name: "Unavailable microphone"))
-        }
-        return result
+        InputInventory(available: available, systemDefault: systemDefault).choices(for: selected)
     }
 
     static func resolve(_ deviceUID: String) throws -> RouteIdentity {
@@ -128,23 +109,31 @@ struct InputDevice: Identifiable, Equatable, Sendable {
 
 @MainActor final class InputCatalogue: ObservableObject {
     static let shared = InputCatalogue()
-    @Published private var available: [InputDevice] = []
-    @Published private var systemDefault: InputDevice?
+    @Published private(set) var inventory = InputInventory(available: [], systemDefault: nil)
+    private var unobserved = false
     private var refreshing = false
     private var pending = false
 
     private init() {
         for selector in [kAudioHardwarePropertyDefaultInputDevice, kAudioHardwarePropertyDevices] {
             var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-            AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main) { [weak self] _, _ in
+            let status = AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main) { [weak self] _, _ in
                 Task { @MainActor in self?.refresh() }
+            }
+            if status != noErr {
+                unobserved = true
+                Diagnostics.shared.record(.routeWatchUnavailable)
             }
         }
         refresh()
     }
 
     func choices(for selected: String) -> [InputDevice] {
-        InputDevice.options(available: available, systemDefault: systemDefault, selected: selected)
+        inventory.choices(for: selected)
+    }
+
+    func presented() {
+        if unobserved { refresh() }
     }
 
     func refresh() {
@@ -154,11 +143,10 @@ struct InputDevice: Identifiable, Equatable, Sendable {
             repeat {
                 pending = false
                 let result = await Task.detached(priority: .utility) {
-                    (InputDevice.available, InputDevice.systemDefault)
+                    InputInventory(available: InputDevice.available, systemDefault: InputDevice.systemDefault)
                 }.value
                 guard !pending else { continue }
-                if available != result.0 { available = result.0 }
-                if systemDefault != result.1 { systemDefault = result.1 }
+                if inventory != result { inventory = result }
             } while pending
             refreshing = false
         }

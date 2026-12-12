@@ -18,7 +18,11 @@ final class AudioCapture: @unchecked Sendable {
     private var active = false
     private var usesTestFile = false
     private let onLevel: (Float) -> Void
-    init(onLevel: @escaping (Float) -> Void) { self.onLevel = onLevel }
+    private let inventory: InputInventory?
+    init(inventory: InputInventory? = nil, onLevel: @escaping (Float) -> Void) {
+        self.inventory = inventory
+        self.onLevel = onLevel
+    }
     func start(deviceUID: String? = nil) throws {
         if let path = ProcessInfo.processInfo.environment["LIGHTTTS_TEST_AUDIO"], !path.isEmpty {
             let file = try AVAudioFile(forReading: URL(fileURLWithPath: path))
@@ -78,7 +82,8 @@ final class AudioCapture: @unchecked Sendable {
         guard isActive, unit.healthy, InputDevice.matches(unit.device, expected: expected) else {
             throw SpeechError.audio("The active microphone does not match the selection.")
         }
-        return InputRoute(device: expected.device, name: InputDevice.name(of: expected.device))
+        let label = expected.description(in: inventory, fallback: InputDevice.name(of: expected.device))
+        return InputRoute(device: expected.device, name: label)
     }
 
     /// Live samples and the converter belong exclusively to the capture queue.
@@ -95,7 +100,11 @@ final class AudioCapture: @unchecked Sendable {
     }
 
     private func receive(fault: Bool, disconnected: @Sendable () -> Void) {
-        guard isActive else { return }
+        guard isActive, let source else { return }
+        if monitor?.valid(source) == false {
+            if interrupt() { disconnected() }
+            return
+        }
         let level = drainBuffers()
         if fault || stream?.failed == true {
             if interrupt() { disconnected() }
@@ -167,7 +176,13 @@ final class AudioCapture: @unchecked Sendable {
     }
 
     private func finalSamples() -> PCM16k {
-        if source != nil { _ = drainBuffers() }
+        if let source {
+            if monitor?.valid(source, atStop: true) == false {
+                Diagnostics.shared.record(.routeFailed)
+                lock.withLock { broken = true }
+            }
+            _ = drainBuffers()
+        }
         stream?.finish(into: &samples)
         if stream?.failed == true {
             Diagnostics.shared.record(.conversionFailure)

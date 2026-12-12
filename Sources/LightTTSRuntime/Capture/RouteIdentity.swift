@@ -14,6 +14,12 @@ public struct RouteIdentity: Sendable {
         followsDefault = selection.isEmpty
     }
 
+    /// Use the same disambiguated name as the picker without exposing
+    /// the device UID to display code, history or diagnostic logs.
+    public func description(in inventory: InputInventory?, fallback: String) -> String {
+        inventory?.label(for: uid, fallback: fallback) ?? fallback
+    }
+
     public func matches(
         active: UInt32?, uid: String?, alive: Bool, hasInput: Bool, systemDefault: UInt32?
     ) -> Bool {

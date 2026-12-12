@@ -40,8 +40,7 @@ extend('Views/MenuBar/MenuBarController.swift', '''extension MenuBarController {
 }''')
 extend('InputDevices.swift', '''extension InputCatalogue {
     func exerciseSet(_ devices: [InputDevice], default selected: InputDevice) {
-        available = devices
-        systemDefault = selected
+        inventory = InputInventory(available: devices, systemDefault: selected)
     }
 }''')
 replace('AudioCapture.swift', 'Thread.sleep(forTimeInterval: Double(buffer.frameLength) / 16000)',

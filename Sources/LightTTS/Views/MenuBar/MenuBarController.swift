@@ -53,6 +53,7 @@ enum SettingsWindowSizing {
     // MARK: Menu
 
     func menuNeedsUpdate(_ menu: NSMenu) {
+        inputs.presented()
         menu.removeAllItems()
         switch app.state {
         case "recording":
@@ -176,6 +177,7 @@ enum SettingsWindowSizing {
     // MARK: Settings window
 
     func openSettingsWindow() {
+        inputs.presented()
         UITrace.begin("settings-window")
         NSApp.activate(ignoringOtherApps: true)
         if let window {

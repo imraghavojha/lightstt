@@ -21,7 +21,7 @@ private final class NativeCaptureDriver: RoutedCaptureDriver {
         deviceUID: String, onLevel: @escaping @Sendable (Float) -> Void,
         disconnected: @escaping @Sendable () -> Void
     ) async throws -> InputRoute {
-        let capture = AudioCapture(onLevel: onLevel)
+        let capture = AudioCapture(inventory: InputCatalogue.shared.inventory, onLevel: onLevel)
         self.capture = capture
         return try await capture.open(deviceUID: deviceUID, disconnected: disconnected)
     }
@@ -40,12 +40,5 @@ private final class NativeCaptureDriver: RoutedCaptureDriver {
 
     func stop() -> PCM16k {
         capture?.stop() ?? PCM16k(samples: [])
-    }
-}
-
-@MainActor
-final class NativeInputDevicesProvider: InputDevicesProviding {
-    func devices() async -> [InputDeviceDescriptor] {
-        InputDevice.available.map { InputDeviceDescriptor(id: $0.id, name: $0.name) }
     }
 }
