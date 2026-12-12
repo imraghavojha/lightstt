@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""Prepare every audio observer in a scratch tree. Do not run native code here."""
+
+from pathlib import Path
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from unittest.mock import patch
+
+from lab import live_instrument
+from virtual import instrument
+
+BASE = "6090f82c45e584e778ac696627fb43e2e1238eeb"
+FLAGS = (
+    "LEVELS",
+    "RATE",
+    "PROFILE",
+    "DUAL",
+    "RAW_AUDIT",
+    "SOURCE_AUDIT",
+    "LAB_SUSTAINED",
+    "LAB_VISIBLE",
+)
+
+
+def parse(root):
+    sources = list((root / "Sources/LightTTS").rglob("*.swift"))
+    assert len(sources) > 25
+    subprocess.run(["swiftc", "-frontend", "-parse", *sources], check=True, timeout=30)
+
+
+def prepare(root, kind, options):
+    flags = {name: "0" for name in FLAGS}
+    flags.update({name: "yes" if name == "LAB_SUSTAINED" else "1" for name in options})
+    with patch.dict(os.environ, flags):
+        kind.install(root)
+    app = root / "Sources/LightTTS"
+    controller = (app / "AppController.swift").read_text()
+    assert "await AVCaptureDevice.requestAccess" not in controller
+    assert "AVCaptureDevice.authorizationStatus(for: .audio) == .authorized" in controller
+    if "LEVELS" in options:
+        guarded = (app / "Platform/macOS/Audio/SystemVolume.swift").read_text()
+        assert (
+            guarded.count('uid == "org.lighttts.ci.signal.4" && InputDevice.systemDefault?.id != uid')
+            == 1
+        )
+    parse(root)
+
+
+def check():
+    assert __debug__
+    with tempfile.TemporaryDirectory() as tmp:
+        data = Path(tmp)
+        prior = data / "prior" / "Sources"
+        prior.mkdir(parents=True)
+        subprocess.run(
+            ["git", "archive", "--format=tar", "-o", data / "base.tar", BASE, "Sources"], check=True
+        )
+        subprocess.run(["tar", "-xf", data / "base.tar", "-C", prior.parent], check=True)
+        version = 0
+
+        def copy(sources):
+            nonlocal version
+            version += 1
+            root = data / str(version)
+            shutil.copytree(sources, root / "Sources")
+            return root
+
+        latest = Path("Sources")
+        for options in [[], ["PROFILE"], ["PROFILE", "RATE"], ["LEVELS"], ["DUAL"], ["RAW_AUDIT"]]:
+            prepare(copy(latest), instrument, options)
+        for sources in [latest, prior]:
+            for options in [[], ["LAB_SUSTAINED"]]:
+                prepare(copy(sources), live_instrument, options)
+        prepare(copy(latest), live_instrument, ["LAB_SUSTAINED", "SOURCE_AUDIT"])
+        for script in ["install_exercise.py", "observe.py"]:
+            root = copy(latest)
+            subprocess.run(
+                [sys.executable, Path("scripts/lab") / script, root],
+                env=dict(os.environ, LAB_VISIBLE="0"),
+                check=True,
+                timeout=30,
+            )
+            parse(root)
+        print(f"PASS prepared and syntax-checked {version} disposable builds without running them")
+
+        # Nonzero exits for another reason, such as a missing compiler,
+        # must never count as finding this regression.
+        broken = copy(latest)
+        volume = broken / "Sources/LightTTS/Platform/macOS/Audio/SystemVolume.swift"
+        original = volume.read_text()
+        tag = "guard attached else { return false }"
+        assert original.count(tag) == 1
+        volume.write_text(original.replace(tag, "guard attached else { return }"))
+        with patch.dict(os.environ, {k: "1" if k == "LEVELS" else "0" for k in FLAGS}):
+            try:
+                instrument.install(broken)
+            except AssertionError as fault:
+                assert str(fault) == "stale fixture for SystemVolume.swift"
+            else:
+                raise AssertionError("obsolete virtual volume guard escaped detection")
+        print("PASS rejected a stale virtual input write guard")
+
+
+if __name__ == "__main__":
+    check()
