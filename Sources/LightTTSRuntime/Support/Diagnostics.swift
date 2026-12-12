@@ -5,11 +5,11 @@ public final class Diagnostics: @unchecked Sendable {
     public static let shared = Diagnostics()
     public enum Event: String, Codable, Sendable {
         case start, permissionDenied, pinned, followingDefault, routeVerified, routeFailed
-        case routeRetry, routeWatchUnavailable
+        case routeRetry, routeWatchUnavailable, volumeWatchUnavailable
         case waiting, silent, receiving, inputStalled, disconnected, stop, cancel, failure
         case warming, ready, inference, reply, engineFailure, timeout, unloaded
         case pauseRequested, pauseObserved, pauseUnconfirmed, resumeRequested, resumeObserved
-        case resumeUnconfirmed
+        case resumeUnconfirmed, playbackIdle, playbackChanged
         case volumeChanged, volumeAdjusted, volumeRestored, volumeUnconfirmed
         case clipboardVerified, clipboardConflict, pastePosted, historySaved, historyFailed
         case popupShown, popupHidden, fileInput

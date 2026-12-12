@@ -131,6 +131,7 @@ struct Sequences {
     @MainActor static func main() async throws {
         checkTransitions()
         await checkInputScenarios()
+        try checkMediaScenarios()
         let traces = 12000
         let requested = CommandLine.arguments.dropFirst().first
         let single = requested.flatMap(Int.init)

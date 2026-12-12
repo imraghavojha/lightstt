@@ -6,6 +6,8 @@ import sys
 tmp = pathlib.Path(sys.argv[1])
 files = list(map(pathlib.Path, sys.argv[2:]))
 for file, before, after, invariant in [
+    ('VolumeOwnership.swift', '!changed.contains(channel) && ', '', 'overwrote user volume'),
+    ('RemotePlayback.swift', 'sent && observed(players, playing: true)', 'sent', 'resume reported without readback'),
     ('RouteIdentity.swift', ' && self.uid == uid', '', 'wrong microphone accepted'),
     ('InsertionService.swift', 'guard focus.receipt.mayPublish()', 'guard true', 'overwrote newer clipboard'),
     ('RecordingSession.swift', ', !claimed else', ' else', 'duplicate claim'),

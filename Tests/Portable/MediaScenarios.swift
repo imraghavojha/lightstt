@@ -1,0 +1,147 @@
+import Foundation
+
+private final class PlaybackFixture: NowPlayingClient {
+    var identity = ["one", "1", "launch"]
+    var playing = true
+    var available = true
+    var observer: MediaIntentTracker?
+    var acceptsObserver = true
+    var actualPause = true
+    var actualPlay = true
+    var synchronous = false
+    var commands = [Bool]()
+    var onProbe: (() -> Void)?
+
+    func snapshot() -> PlayerSnapshot {
+        onProbe?()
+        guard available else { return .unavailable }
+        return .player(identity: identity, playing: playing)
+    }
+
+    func subscribe(_ ownership: MediaIntentTracker) -> Bool {
+        observer = acceptsObserver ? ownership : nil
+        return acceptsObserver
+    }
+
+    func send(play: Bool) -> Bool {
+        commands.append(play)
+        if play ? actualPlay : actualPause {
+            playing = play
+            if synchronous { observer?.playbackChanged(play) }
+        }
+        return true
+    }
+
+    func detach() { observer = nil }
+}
+
+private final class MixerFixture: OutputVolumeControlling {
+    var levels: [(UInt32, Float)] = [(1, 0.5), (2, 0.25)]
+    var writes = 0
+    var delayed = false
+    var pending = [UInt32: Float]()
+
+    func volumes() -> [(UInt32, Float)] { levels }
+
+    func setVolume(_ value: Float, channel: UInt32) {
+        writes += 1
+        pending[channel] = value
+        if !delayed { apply() }
+    }
+
+    func apply() {
+        for (i, pair) in levels.enumerated() {
+            levels[i].1 = pending[pair.0] ?? pair.1
+        }
+        pending.removeAll()
+    }
+}
+
+func checkMediaScenarios() throws {
+    for scenario in 0...12 {
+        let gate = MediaGate()
+        let player = PlaybackFixture()
+        var outcomes: [RemotePlayback.Outcome] = []
+        var updates = 0
+        let bridge = RemotePlayback(
+            client: player, gate: gate,
+            update: {
+                updates += 1
+                if scenario == 9 && updates == 2 { player.playing = false }
+                if scenario == 11 { player.available = true }
+            }, report: { outcomes.append($0) })
+        let session = MediaPauseSession(controller: bridge)
+        gate.setOperation(gate.start())
+        switch scenario {
+        case 1: player.synchronous = true
+        case 2, 9: player.actualPause = false
+        case 3: player.playing = false
+        case 4: player.available = false
+        case 5: player.actualPlay = false
+        case 6: player.acceptsObserver = false
+        case 11:
+            player.onProbe = {
+                if !player.commands.isEmpty {
+                    player.onProbe = nil
+                    player.available = false
+                }
+            }
+        default: break
+        }
+        do {
+            try session.begin()
+            precondition(![2, 4, 6].contains(scenario), "unconfirmed media action accepted")
+        } catch is PlayerPauseError {
+            precondition([2, 4, 6].contains(scenario), "unexpected playback failure")
+        }
+        switch scenario {
+        case 7: player.identity[2] = "relaunched"
+        case 8:
+            player.observer?.playbackChanged(true)
+            player.observer?.playbackChanged(false)
+        case 10: player.observer?.playerChanged()
+        case 12: player.observer?.playbackChanged(false)
+        default: break
+        }
+        gate.stop()
+        session.end()
+        session.end()
+        let shouldResume = [0, 1, 5, 9, 11, 12].contains(scenario)
+        let observed = shouldResume && scenario != 5
+        precondition(
+            player.commands.filter { $0 }.count == (shouldResume ? 1 : 0),
+            "unexpected remote resume count")
+        precondition(outcomes.contains(.resumed) == observed, "resume reported without readback")
+        precondition(!shouldResume || outcomes.contains(.paused), "resume without pause")
+        precondition(player.observer == nil, "media observer retained after release")
+    }
+
+    let tracker = PlayerIntentTracker()
+    let player = "player|1|launch"
+    tracker.begin(player)
+    tracker.playbackChanged(bundle: "player", state: "paused", item: 1)
+    tracker.playbackChanged(bundle: "player", state: "paused", item: 2)
+    precondition(!tracker.valid(player), "track change ignored")
+
+    for boost in [false, true] {
+        let mixer = MixerFixture()
+        mixer.delayed = true
+        let volume = OutputVolumeSession(controller: mixer, waitForUpdate: { mixer.apply() })
+        precondition(boost ? volume.boost() : volume.begin(factor: 0))
+        let applied = mixer.levels[0].1
+        mixer.levels[0].1 = 0.75
+        volume.observe(1, value: mixer.levels[0].1)
+        mixer.levels[0].1 = applied
+        volume.observe(1, value: applied)
+        precondition(volume.end() == .userAdjusted, "overwrote user volume")
+        precondition(mixer.levels[0].1 == applied && mixer.levels[1].1 == 0.25)
+        precondition(mixer.writes == 3 && volume.end() == .unchanged)
+    }
+    let badMixer = MixerFixture()
+    let invalid = OutputVolumeSession(controller: badMixer)
+    for bad: [(UInt32, Float)] in [[(1, 0.1), (1, 0.5)], [(1, .nan)], [(1, .infinity)]] {
+        badMixer.levels = bad
+        precondition(!invalid.begin(factor: 0) && badMixer.writes == 0)
+    }
+    print("PASS simulated system players, callbacks, track replacement and volume ownership")
+}

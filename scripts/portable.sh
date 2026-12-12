@@ -9,7 +9,7 @@ python3 scripts/architecture.py
 scripts/test-audio-processing.sh
 files=()
 while IFS= read -r file; do files+=("$file"); done < <(find Sources/LightTTSRuntime -name '*.swift' ! -name TranscriptPasteboardItem.swift | sort)
-files+=(Sources/LightTTS/MediaPauseSession.swift Tests/Portable/*.swift)
+files+=(Sources/LightTTS/MediaPauseSession.swift Sources/LightTTS/Playback/*.swift Tests/Portable/*.swift)
 swiftc -parse-as-library "${files[@]}" -o "$tmp/sequence"
 args=("$tmp/sequence")
 if [[ ${1:-} == --seed ]]; then args+=("${2:?Provide a seed in 1...12000}"); fi

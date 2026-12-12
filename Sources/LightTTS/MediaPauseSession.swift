@@ -1,52 +1,34 @@
 import Foundation
 
-/// A resume is safe only after observing our pause and no subsequent player change.
-final class MediaIntentTracker: @unchecked Sendable {
-    private let lock = NSLock()
-    private var awaitingPause = false
-    private var valid = false
-    func begin() { lock.lock(); awaitingPause = true; valid = true; lock.unlock() }
-    func playbackChanged(_ playing: Bool?) {
-        lock.lock(); defer { lock.unlock() }
-        guard valid else { return }
-        if awaitingPause && playing == false { awaitingPause = false }
-        else { valid = false }
-    }
-    func playerChanged() { lock.lock(); valid = false; lock.unlock() }
-    func finish(_ action: () -> Bool) -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        guard valid && !awaitingPause else { valid = false; awaitingPause = false; return false }
-        guard action() else { return false }
-        valid = false; awaitingPause = false
-        return true
-    }
-    func cancel() { lock.lock(); valid = false; awaitingPause = false; lock.unlock() }
-    func isValid() -> Bool { lock.lock(); defer { lock.unlock() }; return valid }
-}
-
 /// Player notifications can include a queued playing update before our pause.
 final class PlayerIntentTracker: @unchecked Sendable {
     private let lock = NSLock()
     private var ownership: [String: (awaitingPause: Bool, valid: Bool)] = [:]
+    private var items: [String: Int] = [:]
     func begin(_ player: String) {
         lock.lock(); defer { lock.unlock() }
         // A relaunched application cannot inherit the old process's pause claim.
         if let bundle = player.split(separator: "|").first {
             let prefix = String(bundle) + "|"
             ownership = ownership.filter { !$0.key.hasPrefix(prefix) }
+            items = items.filter { !$0.key.hasPrefix(prefix) }
         }
         ownership[player] = (true, true)
     }
-    func cancel(_ player: String) { lock.lock(); ownership.removeValue(forKey: player); lock.unlock() }
+    func cancel(_ player: String) { lock.lock(); ownership.removeValue(forKey: player); items.removeValue(forKey: player); lock.unlock() }
     func observedPause(_ player: String) {
         lock.lock(); defer { lock.unlock() }
         ownership[player]?.awaitingPause = false
     }
     func valid(_ player: String) -> Bool { lock.lock(); defer { lock.unlock() }; return ownership[player]?.valid == true && ownership[player]?.awaitingPause == false }
-    func playbackChanged(bundle: String, state: String) {
+    func playbackChanged(bundle: String, state: String, item: Int? = nil) {
         lock.lock(); defer { lock.unlock() }
         for player in ownership.keys where player.hasPrefix(bundle + "|") {
             guard var entry = ownership[player], entry.valid else { continue }
+            if let item {
+                if let prior = items[player], prior != item { entry.valid = false }
+                items[player] = item
+            }
             if entry.awaitingPause {
                 if state == "paused" { entry.awaitingPause = false }
                 else if state != "playing" { entry.valid = false }
@@ -59,6 +41,11 @@ final class PlayerIntentTracker: @unchecked Sendable {
 protocol MediaControlling {
     func pausePlaying() throws -> [String]
     func resume(_ players: [String]) -> [String]
+    func releaseObservers()
+}
+
+extension MediaControlling {
+    func releaseObservers() {}
 }
 
 final class MediaPauseSession {
@@ -76,6 +63,7 @@ final class MediaPauseSession {
         guard active || !paused.isEmpty else { return }
         active = false
         paused = paused.map { controller.resume($0) }.filter { !$0.isEmpty }
+        if paused.isEmpty { controller.releaseObservers() }
     }
 }
 
@@ -102,6 +90,7 @@ extension PlayerControlling {
 struct PlayerPauseError: Error { let paused: [String] }
 
 final class PlayerMediaController: MediaControlling {
+    var onObservedPause: (() -> Void)?
     var onObservedResume: (() -> Void)?
     var onUnconfirmedResume: (() -> Void)?
     private let waitForUpdate: (() -> Void)?
@@ -116,27 +105,33 @@ final class PlayerMediaController: MediaControlling {
     // A command can return before a supported player's state changes.
     // Recheck the same process without ever repeating a playback command.
     private func observe(_ desired: String, for player: String) -> Bool {
-        for attempt in 0..<3 {
+        for attempt in 0..<4 {
             if attempt > 0 {
                 guard let waitForUpdate else { return false }
                 waitForUpdate()
             }
-            guard players.runningPlayers().contains(player), let state = players.state(player) else { return false }
+            guard players.runningPlayers().contains(player) else { return false }
+            guard let state = players.state(player) else { continue }
             if state == desired { return true }
             if state == "stopped" { return false }
         }
         return false
     }
     func pausePlaying() throws -> [String] {
-        let running = players.runningPlayers()
+        let running = Set(players.runningPlayers()).sorted()
         var paused: [String] = []
         var failed = false
         for player in running {
-            guard players.authorized(player), let state = players.state(player) else { failed = true; continue }
+            guard gate.operationIsActive() else { break }
+            guard players.authorized(player), let state = readState(player) else {
+                failed = true
+                continue
+            }
             if state == "playing" {
                 if gate.ifActive({ players.pause(player) }),
                    observe("paused", for: player) {
                     players.observedPause(player)
+                    onObservedPause?()
                     paused.append(player)
                 } else { failed = true }
                 // Retain ownership even if the recording ended while pause was in flight.
@@ -146,11 +141,30 @@ final class PlayerMediaController: MediaControlling {
         if failed { throw PlayerPauseError(paused: paused) }
         return paused
     }
+    private func readState(_ player: String) -> String? {
+        for attempt in 0..<2 {
+            if attempt != 0 {
+                guard let waitForUpdate else { break }
+                waitForUpdate()
+            }
+            guard players.runningPlayers().contains(player) else { break }
+            if let value = players.state(player) { return value }
+        }
+        return nil
+    }
+
     func resume(_ paused: [String]) -> [String] {
         var pending: [String] = []
-        for player in paused {
+        for player in Set(paused).sorted() {
             guard players.runningPlayers().contains(player) else { continue }
-            guard players.authorized(player), let state = players.state(player) else { continue }
+            guard gate.operationIsStopped() else {
+                pending.append(player)
+                continue
+            }
+            guard players.authorized(player), let state = readState(player) else {
+                onUnconfirmedResume?()
+                continue
+            }
             guard state == "paused", players.ownershipValid(player) else { continue }
             // The command may complete after another recording starts. Once sent,
             // ownership is discharged even if the generation changes during the reply.
@@ -160,42 +174,9 @@ final class PlayerMediaController: MediaControlling {
                 if observe("playing", for: player) { onObservedResume?() }
                 else { onUnconfirmedResume?() }
             } else if !gate.operationIsStopped() { pending.append(player) }
+            else { onUnconfirmedResume?() }
         }
         return pending
-    }
-}
-
-protocol OutputVolumeControlling {
-    func volumes() -> [(UInt32, Float)]
-    func setVolume(_ value: Float, channel: UInt32)
-}
-final class OutputVolumeSession {
-    private let controller: any OutputVolumeControlling
-    private var previous: [(channel: UInt32, original: Float, applied: Float)] = []
-    init(controller: any OutputVolumeControlling) { self.controller = controller }
-    @discardableResult func begin(factor: Float) -> Bool {
-        guard previous.isEmpty else { return true }
-        let originals = controller.volumes()
-        for (channel, value) in originals { controller.setVolume(value * factor, channel: channel) }
-        let readback = Dictionary(uniqueKeysWithValues: controller.volumes())
-        previous = originals.compactMap { channel, original in
-            guard let applied = readback[channel], factor == 0 ? applied == 0 : abs(applied - original * factor) <= 0.05 && (original == 0 || applied < original) else { return nil }
-            return (channel, original, applied)
-        }
-        return !originals.isEmpty && previous.count == originals.count
-    }
-    enum Restoration { case unchanged, restored, userAdjusted, unconfirmed }
-
-    @discardableResult func end() -> Restoration {
-        guard !previous.isEmpty else { return .unchanged }
-        defer { previous = [] }
-        let current = Dictionary(uniqueKeysWithValues: controller.volumes())
-        let owned = previous.filter { current[$0.channel] == $0.applied }
-        for entry in owned { controller.setVolume(entry.original, channel: entry.channel) }
-        let observed = Dictionary(uniqueKeysWithValues: controller.volumes())
-        guard previous.allSatisfy({ current[$0.channel] != nil }),
-              owned.allSatisfy({ observed[$0.channel] == $0.original }) else { return .unconfirmed }
-        return owned.count == previous.count ? .restored : .userAdjusted
     }
 }
 
