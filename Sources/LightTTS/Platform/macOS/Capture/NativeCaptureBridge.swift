@@ -1,9 +1,33 @@
 import LightTTSRuntime
+import Combine
 
 @MainActor
 final class NativeCaptureDriverFactory: CaptureDriverFactory {
     func makeDriver() -> any CaptureDriver {
         NativeCaptureDriver()
+    }
+
+    func onInputReady(_ uid: String, _ ready: @escaping @MainActor () -> Void) -> (
+        any ScheduledCancellation
+    )? {
+        ProfileSubscription(uid: uid, ready: ready)
+    }
+
+    private final class ProfileSubscription: ScheduledCancellation {
+        private var updates: AnyCancellable?
+        init(uid: String, ready: @escaping @MainActor () -> Void) {
+            // Inventory can still contain the previous profile. Only a
+            // subsequent publication may bring an attempt forward.
+            updates = InputCatalogue.shared.$inventory.dropFirst().filter {
+                $0.choices(for: "").contains { $0.id == uid }
+            }.first().sink { _ in
+                Task { @MainActor in ready() }
+            }
+        }
+        func cancel() {
+            updates?.cancel()
+            updates = nil
+        }
     }
 }
 

@@ -11,6 +11,7 @@ private final class Attachment: RoutedCaptureDriver {
     var stops = 0
     var opens = 0
     var interrupted = false
+    var publishingProfile = false
 
     init(_ object: UInt32, _ uid: String) {
         self.object = object
@@ -27,6 +28,7 @@ private final class Attachment: RoutedCaptureDriver {
         disconnected: @escaping @Sendable () -> Void
     ) async throws -> InputRoute {
         opens += 1
+        if publishingProfile { throw CaptureServiceError.awaitingInputStream }
         self.disconnected = disconnected
         level = onLevel
         guard let lease = RouteIdentity(selection: deviceUID, device: object, uid: uid),
@@ -55,7 +57,17 @@ private final class InputRig: CaptureDriverFactory {
     var signals: [InputHealth.Signal] = []
     var levels = 0
 
+    var changes: [(@MainActor () -> Void, TestClock.Ticket)] = []
     func makeDriver() -> any CaptureDriver { devices.removeFirst() }
+
+    func onInputReady(_ uid: String, _ ready: @escaping @MainActor () -> Void) -> (
+        any ScheduledCancellation
+    )? {
+        precondition(uid == "attached")
+        let ticket = TestClock.Ticket()
+        changes.append((ready, ticket))
+        return ticket
+    }
 
     func receive(_ event: InputSession.Event) {
         switch event {
@@ -69,6 +81,7 @@ private final class InputRig: CaptureDriverFactory {
 
 @MainActor
 func checkInputScenarios() async {
+    await changingProfile()
     let pinned = RouteIdentity(selection: "A", device: 3, uid: "A")!
     let follow = RouteIdentity(selection: "", device: 3, uid: "A")!
     precondition(RouteIdentity(selection: "B", device: 3, uid: "A") == nil)
@@ -153,4 +166,54 @@ func checkInputScenarios() async {
     print(
         "PASS simulated route readback, permissions, Bluetooth transitions, silence, stalls and recovery"
     )
+}
+
+@MainActor
+private func changingProfile() async {
+    for outcome in 0...3 {
+        let rig = InputRig()
+        let clock = TestClock()
+        let session = InputSession(factory: rig, scheduler: clock, diagnostics: Diagnostics())
+        let hidden = (0..<3).map { _ in Attachment(1, "attached") }
+        for driver in hidden { driver.publishingProfile = true }
+        let live = Attachment(2, "attached")
+        live.publishingProfile = outcome == 3
+        rig.devices = hidden + [live]
+        session.start(deviceUID: "attached", permission: { true }, observe: rig.receive)
+        for index in 0..<3 {
+            await settle({ hidden[index].stops == 1 }, "profile attempt not released")
+            precondition(
+                rig.changes.count == index + 1 && rig.routes.isEmpty && rig.failures.isEmpty,
+                "headset profile rejected too early")
+            if index < 2 {
+                clock.advance(index == 0 ? 0.13 : 0.36)
+                precondition(rig.changes[index].1.cancelled)
+            }
+        }
+        clock.advance(0.5)
+        let (appeared, observer) = rig.changes.last!
+        if outcome == 1 { session.cancel() }
+        if outcome < 2 {
+            appeared()
+            appeared()
+            rig.changes[0].0()
+        }
+        if outcome == 0 {
+            await settle({ rig.routes == [2] }, "late headset stream ignored")
+        }
+        clock.advance(1.1, includeCancelled: true)
+        if outcome == 1 {
+            precondition(live.opens == 0 && rig.failures.isEmpty, "resurrected cancelled profile")
+        } else if outcome == 3 {
+            await settle({ rig.failures == [.unavailable] }, "profile retry never expired")
+        } else {
+            await settle({ rig.routes == [2] }, "profile did not open")
+            precondition(live.opens == 1 && session.signal == .waiting)
+        }
+        precondition(observer.cancelled)
+        appeared()
+        session.cancel()
+        clock.advance(3, includeCancelled: true)
+        precondition(session.route == nil && rig.failures.count == (outcome == 3 ? 1 : 0))
+    }
 }

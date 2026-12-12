@@ -3,6 +3,7 @@ import Foundation
 public enum CaptureServiceError: Error, Equatable {
     case alreadyRecording
     case routeUnavailable
+    case awaitingInputStream
 }
 
 @MainActor
@@ -42,6 +43,12 @@ public final class CaptureService: CaptureServicing {
             _ = newDriver.stop()
             throw error
         }
+    }
+
+    func onInputReady(_ uid: String, _ ready: @escaping @MainActor () -> Void) -> (
+        any ScheduledCancellation
+    )? {
+        factory.onInputReady(uid, ready)
     }
 
     func seal() { driver?.seal() }
