@@ -5,6 +5,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 
@@ -28,9 +29,73 @@ def install(root):
     shutil.copy("Tests/Hosted/SettingsLifetime.swift", sources)
 
 
-def observe(binary):
+def run(cmd):
+    observed = []
+    result = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        env=dict(os.environ, LIGHTTTS_TEST_MODEL="uninstalled"),
+    )
+    try:
+        stdout, _ = result.communicate(timeout=90)
+    except subprocess.TimeoutExpired as exc:
+        try:
+            with tempfile.TemporaryDirectory() as work:
+                report = Path(work) / "sample"
+                stack = subprocess.run(
+                    ["sample", str(result.pid), "1", "-file", str(report)],
+                    capture_output=True,
+                    timeout=10,
+                )
+                if stack.returncode == 0:
+                    symbols = [
+                        "mach_msg",
+                        "AppKit",
+                        "NSWindow",
+                        "runModal",
+                        "NSEvent",
+                        "performClose",
+                        "NSAlert",
+                        "NSApplication run",
+                        "windowDid",
+                        "SettingsWindowPresenter",
+                        "SettingsLifetime",
+                        "SettingsView",
+                        "dispatch_sync",
+                        "AppController",
+                        "SwiftUI",
+                        "NSPanel",
+                        "miniaturize",
+                        "NSPasteboard",
+                        "__ulock_wait",
+                        "NSOpenPanel",
+                        "terminate:",
+                        "NSWorkspace",
+                        "_NSRunLoop",
+                        "AppDelegate",
+                    ]
+                    content = report.read_text(errors="replace")
+                    print("LAB settings.stacks", [content.count(s) for s in symbols], flush=True)
+        finally:
+            result.kill()
+            result.wait()
+        stdout = exc.stdout or b""
+    for line in stdout.splitlines():
+        if re.fullmatch(rb"LAB settings\.(state|fault|result|vanilla) \[[0-9, ]+\]", line):
+            observed.append(line)
+    for line in observed:
+        if result.returncode or b".state " not in line:
+            print(line.decode(), flush=True)
+    return result.returncode, observed
+
+
+def observe(binary, control):
     assert os.getenv("RUNNER_ENVIRONMENT") == "github-hosted" and os.getenv("GITHUB_ACTIONS") == "true"
     assert subprocess.check_output(["sysctl", "-n", "hw.model"]).startswith(b"VirtualMac")
+    code, vanilla = run([control])
+    assert code == 0 and len(vanilla) == 4
+    failures = []
     for appearance in ("--light-appearance", "--dark-appearance"):
         cmd = [
             binary,
@@ -43,23 +108,16 @@ def observe(binary):
             "-increaseMicVolume",
             "NO",
         ]
-        result = subprocess.run(
-            cmd, capture_output=True, timeout=90, env=dict(os.environ, LIGHTTTS_TEST_MODEL="uninstalled")
-        )
-        receipts = []
-        for line in result.stdout.splitlines():
-            if re.fullmatch(rb"LAB settings\.state \[[0-9, ]+\]", line):
-                print(line.decode(), flush=True)
-            if re.fullmatch(rb"LAB settings\.(fault|result) \[[0-9, ]+\]", line):
-                print(line.decode(), flush=True)
-                receipts.append(line)
-        assert result.returncode == 0, result.returncode
-        assert receipts == [b"LAB settings.result [20, 80, 10, 2, 6, 20, 20]"]
+        code, rows = run(cmd + sys.argv[4:])
+        receipts = [x for x in rows if b".state " not in x]
+        if code or receipts != [b"LAB settings.result [20, 80, 10, 2, 6, 20, 20]"]:
+            failures.append(code)
+    assert not failures, failures
 
 
 if __name__ == "__main__":
     assert __debug__
     if sys.argv[1] == "--observe":
-        observe(sys.argv[2])
+        observe(sys.argv[2], sys.argv[3])
     else:
         install(Path(sys.argv[1]))

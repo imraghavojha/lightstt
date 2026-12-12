@@ -73,6 +73,7 @@ import AppKit
         _ app: AppController, _ menu: MenuBarController,
         _ previous: NSRect?
     ) async -> (Retired, NSRect) {
+        mark(60)
         menu.openSettingsWindow()
         await wait(1) { active }
         let w = NSApp.keyWindow!
@@ -101,8 +102,21 @@ import AppKit
             await wait(7) { NSApp.isHidden }
             if round % 10 == 6 { await pause(400) }
             mark(71)
-            if round % 10 == 8 { menu.openSettingsWindow() } else { NSApp.unhide(nil) }
+            let passive = CommandLine.arguments.contains("--passive") && round % 10 != 8
+            if round % 10 == 8 {
+                menu.openSettingsWindow()
+            } else if passive {
+                NSApp.unhideWithoutActivation()
+            } else {
+                NSApp.unhide(nil)
+            }
             mark(72)
+            if passive {
+                await wait(75) { !NSApp.isHidden && w.isVisible }
+                await pause(400)
+                require(!NSApp.isActive && !w.isKeyWindow && w.frame == adjusted, 76)
+                menu.openSettingsWindow()
+            }
             for _ in 0..<300 {
                 if active && NSApp.keyWindow === w { break }
                 await pause()
@@ -120,6 +134,7 @@ import AppKit
         }
         let labels = ["Library", "Configuration", "Sound", "Models"]
         for row in [3, 1, 2, 0] {
+            mark(40 + row)
             require(app.settingsSelection != labels[row], 9)
             click(w, row)
             await wait(10 + row) { app.settingsSelection == labels[row] }
@@ -130,6 +145,7 @@ import AppKit
         }
         let frame = w.frame
         let retired = Retired(w)
+        mark(50)
         w.performClose(nil)
         require(!w.isVisible, 30)
         if round % 2 == 1 {
@@ -137,6 +153,7 @@ import AppKit
             await wait(31) { active && NSApp.keyWindow !== w }
             require(app.settingsSelection == labels[0], 32)
         }
+        mark(51)
         return (retired, frame)
     }
 
