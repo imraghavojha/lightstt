@@ -24,15 +24,18 @@ public final class InputSession {
     private var watch: (any ScheduledCancellation)?
     private var work: Task<Void, Never>?
     private var epoch: UInt64 = 0
-    private var health: InputHealth?
+    public var progressRequired: Bool {
+        get { service.progressRequired }
+        set { service.progressRequired = newValue }
+    }
     public private(set) var route: InputRoute?
-    public var signal: InputHealth.Signal? { route == nil ? nil : health?.signal }
+    public private(set) var signal: InputHealth.Signal?
 
     public init(
-        factory: any CaptureDriverFactory, scheduler: any RuntimeScheduling,
+        factory: any CaptureDriverFactory, scheduler: any InputScheduling,
         diagnostics: Diagnostics = .shared
     ) {
-        service = CaptureService(factory: factory)
+        service = CaptureService(factory: factory, sampleTime: scheduler.sampleTime)
         self.scheduler = scheduler
         self.diagnostics = diagnostics
     }
@@ -60,7 +63,6 @@ public final class InputSession {
 
     private func open(_ uid: String, token: UInt64, attempt: Int) async {
         guard epoch == token else { return }
-        health = InputHealth(now: scheduler.monotonicTime)
         do {
             let active = try await service.open(
                 deviceUID: uid, retrying: attempt > 0,
@@ -72,14 +74,14 @@ public final class InputSession {
             diagnostics.record(.routeVerified)
             // Input can arrive before open returns. Keep any real sample
             // observations, but do not present them until route readback succeeded.
-            if health?.signal == .waiting { health = InputHealth(now: scheduler.monotonicTime) }
+            signal = service.health?.signal
             observe?(.opened(active))
             guard epoch == token else { return }
             publishSignal()
             armWatch(token)
         } catch {
             guard epoch == token else { return }
-            health = nil
+            signal = nil
             // A connected headset may publish the input side of a new
             // profile later than the device itself. Only a verified, live
             // pin with no stream qualifies for the additional wait.
@@ -113,16 +115,16 @@ public final class InputSession {
     }
 
     private func receive(_ level: Float) {
-        guard level.isFinite else { return }
-        let previous = health?.signal
-        health?.receive(level: level, now: scheduler.monotonicTime)
-        guard route != nil else { return }
-        if health?.signal != previous { publishSignal() }
+        guard route != nil, let current = service.health?.signal else { return }
+        if signal != current {
+            signal = current
+            publishSignal()
+        }
         observe?(.level(level))
     }
 
     private func publishSignal() {
-        guard let signal = health?.signal else { return }
+        guard let signal else { return }
         switch signal {
         case .waiting: diagnostics.record(.waiting)
         case .receiving: diagnostics.record(.receiving)
@@ -133,7 +135,7 @@ public final class InputSession {
 
     // One deadline, no work on idle and no timer reset per audio buffer.
     private func armWatch(_ token: UInt64) {
-        guard epoch == token, let health else { return }
+        guard epoch == token, let health = service.health else { return }
         let remaining = health.timeUntilStall(now: scheduler.monotonicTime)
         guard remaining > 0 else {
             fail(.stalled)
@@ -173,7 +175,7 @@ public final class InputSession {
         work = nil
         observe = nil
         route = nil
-        health = nil
+        signal = nil
     }
 
     public func finish(_ completion: @escaping @MainActor (CapturedAudio?) -> Void) {
