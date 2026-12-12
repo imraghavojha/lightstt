@@ -27,10 +27,10 @@ if len(sys.argv) == 2:
     if levels:
         patch(
             "Platform/macOS/Audio/SystemVolume.swift",
-            "guard attached else { return }",
+            "guard attached else { return false }",
             """precondition(scope == kAudioDevicePropertyScopeInput
             && uid == "org.lighttts.ci.signal.4" && InputDevice.systemDefault?.id != uid)
-        guard attached else { return }""",
+        guard attached else { return false }""",
         )
         with (app / "AppController.swift").open("a") as f:
             f.write("""\nextension AppController {
