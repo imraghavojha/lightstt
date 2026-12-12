@@ -38,6 +38,9 @@ code = code.replace(old, '''if data == Data([85]) {
                     return
                 }
                 ''' + old)
+if "func unloadEngine(" not in code:
+    assert code.count("self?.unloadEngine()")==1
+    code=code.replace("self?.unloadEngine()", "self?.modelSession.engine.invalidate(modelID: nil)")
 controller.write_text(code)
 
 # App Nap coalesces successive relative sleeps in a background app. Pace the same

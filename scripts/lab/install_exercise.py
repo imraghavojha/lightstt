@@ -75,3 +75,13 @@ replace('Platform/macOS/Insertion/NativeInsertionBridge.swift',
         'let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier',
         '''if DeliveryStall.armed { return DeliveryStall.ticket() }
         let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier''')
+replace('Platform/macOS/Capture/CaptureStorage.swift', 'let size = length',
+        '''let size = length
+        FixtureOwnership.shared.mapped()''')
+replace('Platform/macOS/Capture/CaptureStorage.swift', 'ptr, _ in munmap(ptr, size)',
+        '''ptr, _ in
+            precondition(munmap(ptr, size) == 0)
+            FixtureOwnership.shared.unmapped()''')
+replace('Platform/macOS/Capture/NativeCaptureBridge.swift', 'private var capture: AudioCapture?',
+        '''private var capture: AudioCapture?
+    deinit { FixtureOwnership.shared.dropped() }''')
