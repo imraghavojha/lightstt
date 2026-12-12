@@ -14,7 +14,7 @@ final class QuitAlert: NSObject {
     private lazy var delegate = AppDelegate(controller: controller)
     private var phase = 0
     private let discard = CommandLine.arguments.contains("--discard")
-    private let take = HistoryEntry(text: "fixture", date: Date())
+    private lazy var take = HistoryEntry(text: "fixture", date: Date())
     private let signal: [Float] = [0, 0.5, -0.25, 0.125, 0]
     private let fm = FileManager.default
     private var folder: URL { controller.historyURL.deletingLastPathComponent() }
@@ -50,6 +50,9 @@ final class QuitAlert: NSObject {
     }
     @objc func advance() {
         if phase == 0 {
+            // Fixtures are dated as they load on another queue. Start this
+            // recording after all three, just as a fourth Library item.
+            guard controller.history.count == 3 else { return }
             note(0)
             precondition(
                 folder.lastPathComponent == "LightTTS-Fixture"
@@ -57,6 +60,7 @@ final class QuitAlert: NSObject {
             try! fm.createDirectory(at: folder, withIntermediateDirectories: true)
             try! Data([1]).write(to: obstruction)
             controller.recordings.commit(take, samples: signal)
+            precondition(controller.history.count == 4 && controller.history.first?.id == take.id)
             phase = 1
             note(1)
             // The firing timer may be excluded from nested loops until it returns.

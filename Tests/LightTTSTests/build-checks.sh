@@ -3,6 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 TMP=$1
 check=$2
+controller=${3:-Sources/LightTTS/AppController.swift}
 swift build --target LightTTS
 BIN="$(swift build --show-bin-path)"
 cat > "$TMP/resource_bundle_accessor.swift" <<'SWIFT'
@@ -20,5 +21,5 @@ for target in LightTTSCore LightTTSRuntime; do
         objects+=("$BIN/$target.build/"*.swift.o)
     fi
 done
-swiftc -parse-as-library -I "$BIN" -I "$BIN/Modules" "${objects[@]}" $(find Sources/LightTTS -name '*.swift' ! -name LightTTSApp.swift) "$TMP/AppDelegate.swift" "$TMP/resource_bundle_accessor.swift" "$check" -o "$TMP/checks"
+swiftc -parse-as-library -I "$BIN" -I "$BIN/Modules" "${objects[@]}" $(find Sources/LightTTS -name '*.swift' ! -name LightTTSApp.swift ! -name AppController.swift) "$controller" "$TMP/AppDelegate.swift" "$TMP/resource_bundle_accessor.swift" "$check" -o "$TMP/checks"
 cp -R "$BIN/LightTTS_LightTTSCore.bundle" "$BIN/LightTTS_LightTTS.bundle" "$TMP/"
