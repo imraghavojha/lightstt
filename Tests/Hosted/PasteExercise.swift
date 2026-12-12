@@ -4,7 +4,8 @@ import LightTTSRuntime
 import QuartzCore
 
 /// Real pasteboard and native text controls on a disposable, unsigned guest.
-/// No global keyboard events, permission prompts, network or real user input.
+/// The keyboard pass requires existing privileges AND the exact synthetic
+/// receiver in front. Never ask for permissions or paste into an arbitrary app.
 @main @MainActor
 enum PasteExercise {
     static func require(_ value: Bool, line: Int = #line) {
@@ -23,10 +24,59 @@ enum PasteExercise {
         "A first line.\nAnother line.\n\n終わり",
     ]
 
+    static var native: Bool { ProcessInfo.processInfo.environment["LAB_PASTE"] == "keys" }
+
+    static func sendKeys() async {
+        let index = Int(CommandLine.arguments[2])!
+        let pid = Int32(CommandLine.arguments[3])!
+        let receiver = NSRunningApplication(processIdentifier: pid)
+        require(
+            ["test.lighttts.plain", "test.lighttts.rich", "test.lighttts.field"].contains(
+                receiver?.bundleIdentifier ?? ""))
+        require(AXIsProcessTrusted() && CGPreflightPostEventAccess())
+        require(NSWorkspace.shared.frontmostApplication?.processIdentifier == pid)
+        let board = NSPasteboard.general
+        let initial = board.changeCount
+        let service = makeNativeInsertionService()
+        let focus = service.captureAtStop()
+        var commits = 0
+        focus.receipt.onSubmit = { commits += 1 }
+        let outcome = await service.deliver(samples[index], to: focus, autoPaste: true) {
+            NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+        }
+        require(outcome.delivery == .posted && commits == 1 && focus.receipt.submitted)
+        let duplicate = await service.deliver(samples[index], to: focus, autoPaste: true) { true }
+        require(duplicate.delivery == .skipped && commits == 1)
+        await ClipboardSession.shared.finish()
+        require(board.changeCount != initial)
+        let data = try! Diagnostics.shared.export()
+        let events =
+            (try! JSONSerialization.jsonObject(with: data) as! [String: Any])["events"]
+            as! [[String: Any]]
+        func count(_ key: String) -> Int { events.filter { $0["event"] as? String == key }.count }
+        print(
+            "LAB paste.evidence",
+            "[\(index),\(count("pastePosted")),\(count("pasteObserved")),\(count("pasteUnconfirmed")),\(count("clipboardRestored"))]"
+        )
+        fflush(stdout)
+        require(count("pastePosted") == 1 && count("clipboardRestored") == 1)
+        require(count("pasteObserved") + count("pasteUnconfirmed") == 1)
+        exit(0)
+    }
+
     static func main() {
         let env = ProcessInfo.processInfo.environment
         require(env["GITHUB_ACTIONS"] == "true" && env["RUNNER_ENVIRONMENT"] == "github-hosted")
         let kind = CommandLine.arguments[1]
+        if kind == "keys" {
+            let app = NSApplication.shared
+            app.setActivationPolicy(.accessory)
+            DispatchQueue.main.async {
+                Task { @MainActor in await sendKeys() }
+            }
+            app.run()
+            return
+        }
         if kind == "publish" {
             let index = Int(CommandLine.arguments[2])!
             do {
@@ -56,6 +106,16 @@ enum PasteExercise {
         let view = NSTextView(frame: root.bounds)
         view.isRichText = kind == "rich"
         if kind == "field" { root.addSubview(field) } else { root.addSubview(view) }
+        let menu = NSMenu()
+        let appItem = NSMenuItem()
+        appItem.submenu = NSMenu(title: "Application")
+        menu.addItem(appItem)
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        let owner = NSMenuItem()
+        owner.submenu = edit
+        menu.addItem(owner)
+        NSApp.mainMenu = menu
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
         try! await Task.sleep(nanoseconds: 200_000_000)
@@ -82,21 +142,27 @@ enum PasteExercise {
             editor.setSelectedRange(selected)
             let start = PasteReadback(
                 selection: editor.selectedRange(), count: editor.string.utf16.count)!
+            let original = "sentinel-" + String(index)
+            board.clearContents()
+            require(board.setString(original, forType: .string))
             let initialCount = board.changeCount
             // Run the shipping writer in another process. Its exit forces
             // the receiver to rely on actual pasteboard representations.
             let publisher = CommandLine.arguments[2]
+            let mode = native ? "keys" : "publish"
+            let receiver = String(ProcessInfo.processInfo.processIdentifier)
             let status = await Task.detached {
                 let process = Process()
                 process.executableURL = URL(fileURLWithPath: publisher)
-                process.arguments = ["publish", String(index)]
+                process.arguments = [mode, String(index), receiver]
                 do { try process.run() } catch { return Int32(-1) }
                 process.waitUntilExit()
                 return process.terminationStatus
             }.value
             require(status == 0 && board.changeCount != initialCount)
             let sent = board.changeCount
-            require(board.string(forType: .string)?.utf8.elementsEqual(expected.utf8) == true)
+            let boardText = native ? original : expected
+            require(board.string(forType: .string)?.utf8.elementsEqual(boardText.utf8) == true)
             func observes(_ candidate: String) -> Bool {
                 let after = PasteReadback(
                     selection: editor.selectedRange(), count: editor.string.utf16.count)
@@ -106,9 +172,11 @@ enum PasteExercise {
             }
             // Refused action, stale target and same-length corrupt text must
             // never count as a successful paste.
-            require(!observes(expected))
-            rejected += 1
-            require(NSApp.sendAction(#selector(NSText.paste(_:)), to: editor, from: nil))
+            if !native {
+                require(!observes(expected))
+                rejected += 1
+                require(NSApp.sendAction(#selector(NSText.paste(_:)), to: editor, from: nil))
+            }
             window.display()
             CATransaction.flush()
             require(window.isVisible && editor.window === window && board.changeCount == sent)
@@ -120,7 +188,7 @@ enum PasteExercise {
             rejected += 2
             completed += 1
         }
-        print("LAB paste." + kind, "[\(completed),\(rejected)]")
+        print("LAB paste." + (native ? "keys" : "") + kind, "[\(completed),\(rejected)]")
         print("LAB paste.trusted", AXIsProcessTrusted() ? 1 : 0)
         fflush(stdout)
     }

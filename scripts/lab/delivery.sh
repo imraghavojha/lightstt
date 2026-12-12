@@ -1,6 +1,6 @@
 #!/bin/bash
 # Two kinds of evidence: publication in a different process, then actual AppKit
-# paste actions in three different receiver bundles. No synthesized input.
+# paste actions and the native event-posting path in three receiver bundles.
 set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && $RUNNER_ENVIRONMENT == github-hosted && $(uname -m) == arm64 ]]
 tmp=$(mktemp -d)
@@ -23,16 +23,27 @@ for kind in field plain rich; do
 <key>CFBundlePackageType</key><string>APPL</string>
 </dict></plist>
 PLIST
-    python3 - "$app/MacOS/Receiver" "$kind" "$tmp/Publisher" <<'PY'
-import json, re, subprocess, sys
+    for mode in action keys; do
+    LAB_PASTE="$mode" python3 - "$app/MacOS/Receiver" "$kind" "$tmp/Publisher" <<'PY'
+import json, re, subprocess, sys, os
 out = subprocess.run(sys.argv[1:], timeout=75, capture_output=True)
 facts = {}
+evidence = []
 for line in out.stdout.splitlines():
     if re.fullmatch(rb'LAB paste\.[a-z]+ [\[\]0-9,]+', line):
         print(line.decode(), flush=True)
         _, key, value = line.decode().split()
         facts[key] = json.loads(value)
+        if key == 'paste.evidence':
+            evidence.append(json.loads(value))
 assert out.returncode == 0, f'paste experiment status {out.returncode}'
-assert facts['paste.'+sys.argv[2]] == ([4,12] if sys.argv[2]=='field' else [5,15])
+n = 4 if sys.argv[2]=='field' else 5
+if os.environ['LAB_PASTE']=='action':
+    assert facts['paste.'+sys.argv[2]] == [n,n*3]
+else:
+    assert facts['paste.keys'+sys.argv[2]] == [n,n*2]
+    assert len(evidence)==n
+    assert all(post==1 and seen+unconfirmed==1 and restored==1 for _,post,seen,unconfirmed,restored in evidence)
 PY
+    done
 done

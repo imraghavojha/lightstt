@@ -106,3 +106,12 @@ jobs:
         with:
           persist-credentials: false
       - run: scripts/lab/delivery.sh
+  fullscreen:
+    if: contains(github.event.head_commit.message, '[spaces]')
+    runs-on: macos-26
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/lab/spaces.sh
