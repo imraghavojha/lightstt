@@ -261,6 +261,9 @@ final class FocusTarget: @unchecked Sendable {
                         matched ? .pasteObserved : .pasteUnconfirmed, attempt: attempt)
                 }
             }
+            if observation == nil {
+                ClipboardSession.shared.postedWithoutRange(revision: published)
+            }
             receipt?.submit(observing: observation)
             return observation
         }

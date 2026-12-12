@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare every audio observer in a scratch tree. Do not run native code here."""
+"""Prepare audio and delivery observers in a scratch tree. Do not run native code here."""
 
 from pathlib import Path
 import os
@@ -9,7 +9,7 @@ import sys
 import tempfile
 from unittest.mock import patch
 
-from lab import live_instrument
+from lab import calibration, live_instrument
 from lab.measurements import require_completion
 from virtual import instrument, packet_trace
 
@@ -44,7 +44,9 @@ def prepare(root, kind, options):
     if "LEVELS" in options:
         guarded = (app / "Platform/macOS/Audio/SystemVolume.swift").read_text()
         assert (
-            guarded.count('uid == "org.lighttts.ci.signal.4" && InputDevice.systemDefault?.id != uid')
+            guarded.count(
+                'uid == "org.lighttts.ci.signal.4" && InputDevice.systemDefault?.id != uid'
+            )
             == 1
         )
     parse(root)
@@ -68,7 +70,31 @@ def check_delivery_paths():
     print("PASS rejected 50 mismatched, absent, ambiguous or duplicate delivery markers")
 
 
+def check_calibration():
+    rows = [[n, n, (n + 1000) // 40, 0, 0, 0, 0] for n in calibration.TARGETS]
+    calibration.check(rows, 40)
+    assert "no evidence" in calibration.describe(rows, 40)
+    alterations = [
+        (rows[:8], 40),
+        (rows[::-1], 40),
+        (rows[:-1] + [[100_000_000, 100_000_000, 0, 0, 0, 0, 0]], 40),
+        ([([*r[:2], 25, *r[3:]] if r[0] == 10_000 else r) for r in rows], 40),
+        ([[*r[:4], -1, *r[5:]] for r in rows], 40),
+        (rows, 1),
+        (rows, float("nan")),
+        (rows, True),
+    ]
+    for records, unit in alterations:
+        try:
+            calibration.check(records, unit)
+        except ValueError:
+            continue
+        raise AssertionError("invalid calibration accepted")
+    print(f"PASS rejected {len(alterations)} invalid CPU controls")
+
+
 def check():
+    check_calibration()
     assert __debug__
     check_delivery_paths()
     with tempfile.TemporaryDirectory() as tmp:
@@ -87,6 +113,28 @@ def check():
             root = data / str(version)
             shutil.copytree(sources, root / "Sources")
             return root
+
+        board = data / "board"
+        board.mkdir()
+        subprocess.run(
+            [sys.executable, "scripts/lab/prepare_clipboard.py", board], check=True, timeout=30
+        )
+        prepared = (board / "ClipboardSession.swift").read_text()
+        assert (
+            "board.pasteboardItems" not in prepared and prepared.count("ClipboardRace.items") == 2
+        )
+        subprocess.run(
+            [
+                "swiftc",
+                "-frontend",
+                "-parse",
+                *board.rglob("*.swift"),
+                "Tests/Hosted/ClipboardRace.swift",
+            ],
+            check=True,
+            timeout=30,
+        )
+        print("PASS prepared the clipboard marker, read and replacement faults")
 
         latest = Path("Sources")
         for options in [[], ["PROFILE"], ["PROFILE", "RATE"], ["LEVELS"], ["DUAL"], ["RAW_AUDIT"]]:

@@ -70,10 +70,7 @@ final class AudioSettings: @unchecked Sendable {
         var device: AudioDeviceID = 0; var size = UInt32(MemoryLayout<AudioDeviceID>.size)
         return AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &device) == noErr ? device : nil
     }
-    func begin(completion: @escaping @Sendable (String?) -> Void) {
-        begin(options: nil, completion: completion)
-    }
-    func begin(options: DuckingOptions?, completion: @escaping @Sendable (String?) -> Void) {
+    func begin(options: DuckingOptions, completion: @escaping @Sendable (String?) -> Void) {
         let token = gate.start()
         sessionQueue.async { [self] in
             guard gate.isCurrent(token) else { return }
@@ -82,41 +79,39 @@ final class AudioSettings: @unchecked Sendable {
             if !gate.isCurrent(token) { endSession() } else { completion(warning) }
         }
     }
-    private func beginSession(options: DuckingOptions?) -> String? {
-        let defaults = UserDefaults.standard
-        if systemAudio, options?.increaseMicrophoneVolume ?? defaults.bool(forKey: "increaseMicVolume"),
-            let input = options?.inputDevice ?? Self.device(for: defaults.string(forKey: InputSelection.key) ?? "", scope: kAudioDevicePropertyScopeInput),
-            let session = SystemVolume(object: input, scope: kAudioDevicePropertyScopeInput, queue: sessionQueue),
+    private func beginSession(options: DuckingOptions) -> String? {
+        if systemAudio, options.increaseMicrophoneVolume, let input = options.input,
             gate.operationIsActive()
         {
-            boosted = session
-            _ = session.start(factor: nil)
+            // The session queue can be held up by a previous player reply.
+            // Never resolve an old device number or the next take's preference here.
+            if let session = SystemVolume(input: input, queue: sessionQueue), gate.operationIsActive() {
+                boosted = session
+                _ = session.start(factor: nil)
+            } else {
+                Diagnostics.shared.record(.volumeUnconfirmed)
+            }
         }
-        let mode: String
-        switch options?.mode {
-        case .pause: mode = "Pause"
-        case .mute: mode = "Mute"
-        case .lower: mode = "Lower"
-        case .none?: mode = "None"
-        case nil: mode = defaults.string(forKey: "recordingSound") ?? "Pause"
-        }
-        if mode == "Pause" {
+        switch options.mode {
+        case .pause:
             Diagnostics.shared.record(.pauseRequested)
             do { try pauseSession.begin() }
             catch {
                 Diagnostics.shared.record(.pauseUnconfirmed)
                 let muted = systemAudio && applyOutputVolume(factor: 0)
-                return muted ? "Pause unconfirmed. Output muted for this recording." : "Could not verify pause or mute. Check Automation permission."
+                return muted ? "Pause unconfirmed. Default output muted for this recording." : "Could not verify pause or mute. Check Automation permission."
             }
-        }
-        if ["Mute", "Lower"].contains(mode), systemAudio, !applyOutputVolume(factor: mode == "Mute" ? 0 : 0.3) {
-            return "Could not verify output volume."
+        case .mute, .lower:
+            if systemAudio, !applyOutputVolume(factor: options.mode == .mute ? 0 : 0.3) {
+                return "Could not verify output volume."
+            }
+        case .none: break
         }
         return nil
     }
     private func applyOutputVolume(factor: Float) -> Bool {
         guard gate.operationIsActive(), let device = Self.defaultDevice(scope: kAudioDevicePropertyScopeOutput) else { return false }
-        guard let session = SystemVolume(object: device, scope: kAudioDevicePropertyScopeOutput, queue: sessionQueue) else { return false }
+        guard let session = SystemVolume(output: device, queue: sessionQueue) else { return false }
         volumeSession = session
         return session.start(factor: factor)
     }
