@@ -157,6 +157,37 @@ if len(sys.argv) == 2:
             """let device = source.device
         precondition(source.isDirectTest == (ProcessInfo.processInfo.environment["RATE_MODE"] == "direct"))""",
         )
+    if os.getenv("RAW_AUDIT") == "1":
+        shutil.copy("Tests/VirtualInput/RawAudit.swift", app)
+        patch(hal, "private let planes: UnsafePointer", "fileprivate let planes: UnsafePointer")
+        patch(hal, "private let channels: Int", "fileprivate let channels: Int")
+        patch(
+            hal,
+            "private(set) var testFrames = 0",
+            "let audit = RawAudit()\n    private(set) var testFrames = 0",
+        )
+        patch(
+            hal,
+            "            testFrames += Int(frames)",
+            """            audit.append(
+                block.planes, offset: block.length - frames, channels: block.channels,
+                frames: frames, stamp: stamp)
+            testFrames += Int(frames)""",
+        )
+        patch(
+            hal,
+            "    var testGap:Bool",
+            """    func verifySignal(_ index:Int, _ audio:PCM16k) {
+        render.audit.check(index:index,format:format,clock:render.clock,audio:audio)
+    }
+    var testGap:Bool""",
+        )
+        patch(
+            "Exercise.swift",
+            "        let row = audio.withSamples",
+            """        source.verifySignal(index, audio)
+        let row = audio.withSamples""",
+        )
     if os.getenv("DUAL") == "1":
         patch(
             hal,
@@ -258,6 +289,18 @@ if levels:
     assert len([line for line in rows if line.startswith(b"LAB signals.actual ")]) == 12
     assert rows.count(b"LAB signals.silent [18]") == 1
     sys.exit(0)
+if os.getenv("RAW_AUDIT") == "1":
+    import json
+
+    audit = [
+        json.loads(line.split(maxsplit=2)[2]) for line in rows if line.startswith(b"LAB signals.raw ")
+    ]
+    assert len(audit) == 40 and all(len(row) == 11 and row[-2:] == [1, 1] for row in audit)
+    rows = [line for line in rows if not line.startswith(b"LAB signals.raw ")]
+    takes = [
+        json.loads(line.split(maxsplit=2)[2]) for line in rows if line.startswith(b"LAB signals.take ")
+    ]
+    assert len(takes) == 40 and all(a[0] == t[5] and a[2] == t[6] for a, t in zip(audit, takes))
 if os.getenv("DUAL") == "1":
     refused = [line for line in rows if line == b"LAB signals.refused [1]"]
     assert len(refused) == (40 if os.environ["INJECT"] == "failure" else 0)
