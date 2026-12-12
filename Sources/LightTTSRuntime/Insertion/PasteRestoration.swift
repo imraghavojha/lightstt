@@ -7,9 +7,15 @@ public final class PasteRestoration<Snapshot> {
     public init() {}
 
     public func original(currentCount: Int, capture: () -> Snapshot) -> Snapshot {
-        if let pending, pending.count == currentCount { return pending.snapshot }
-        pending = nil
-        return capture()
+        claim(currentCount: currentCount) ?? capture()
+    }
+
+    /// Transfer ownership before cancelling the prior rollback. A failed
+    /// replacement must never leave a retained snapshot without a task.
+    public func claim(currentCount: Int) -> Snapshot? {
+        defer { pending = nil }
+        guard let pending, pending.count == currentCount else { return nil }
+        return pending.snapshot
     }
 
     public func published(count: Int, original: Snapshot, restore: Bool) {

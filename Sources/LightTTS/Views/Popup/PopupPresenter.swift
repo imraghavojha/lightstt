@@ -89,7 +89,8 @@ import LightTTSRuntime
         }
     }
     func refresh(state: String, message: String, copiedToClipboard: Bool) {
-        guard visible, let hud else { return }
+        // hide() owns the Island collapse. A Mini about to be ordered out needs no new layout.
+        guard state != "idle", visible, let hud else { return }
         hud.apply(state: state, message: message, copied: copiedToClipboard, appearing: false)
     }
     func show(state: String, message: String, copiedToClipboard: Bool) {

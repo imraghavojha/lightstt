@@ -1,6 +1,6 @@
 /// A Core Audio object number is only meaningful for the current attachment. A newly
 /// connected device may inherit it. Never expose the UID in diagnostics or history.
-public struct RouteIdentity: Sendable {
+public struct RouteIdentity: Sendable, Equatable {
     public let device: UInt32
     public let followsDefault: Bool
     private let uid: String

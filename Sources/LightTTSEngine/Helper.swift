@@ -19,10 +19,19 @@ import LightTTSInference
                 exit(1)
             }
         }
-        if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "download-model" {
+        if (3...4).contains(CommandLine.arguments.count)
+            && CommandLine.arguments[1] == "download-model"
+        {
             do {
                 let model = try JSONDecoder().decode(
                     Model.self, from: Data(CommandLine.arguments[2].utf8))
+                let destination: URL
+                if CommandLine.arguments.count == 4 {
+                    guard let id = UUID(uuidString: CommandLine.arguments[3]) else { exit(1) }
+                    destination = ModelStore.path(model, staging: id)
+                } else {
+                    destination = ModelStore.path(model)
+                }
                 if model.engine == "apple" {
                     guard #available(macOS 26, *),
                         let locale = await SpeechTranscriber.supportedLocale(
@@ -41,7 +50,7 @@ import LightTTSInference
                         options: .atomic)
                 } else if model.engine == "canary" {
                     let downloaded = try await CanaryModels.download()
-                    try FileManager.default.copyItem(at: downloaded, to: ModelStore.path(model))
+                    try FileManager.default.copyItem(at: downloaded, to: destination)
                 } else if ["redux", "ultra", "tdt-ctc-110m", "ja"].contains(model.version ?? "") {
                     let repo: Repo =
                         model.version == "redux"
@@ -50,10 +59,10 @@ import LightTTSInference
                             ? .parakeetUltra
                             : model.version == "ja" ? .parakeetJa : .parakeetTdtCtc110m
                     try await ModelHub.download(
-                        repo, to: ModelStore.path(model).deletingLastPathComponent())
+                        repo, to: destination.deletingLastPathComponent())
                 } else {
                     _ = try await AsrModels.download(
-                        to: ModelStore.path(model),
+                        to: destination,
                         version: try InferenceParakeetVariant.resolve(model.version))
                 }
                 return

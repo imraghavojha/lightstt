@@ -8,11 +8,15 @@ files = [Path(name) for name in sys.argv[2:]]
 changes = [
     ('StoppedTake.swift', 'guard !retired, !saved else', 'guard !retired else',
      'lost or duplicate history'),
-    ('CaptureService.swift', 'self.draining = nil\n            completion(CapturedAudio',
-     'completion(CapturedAudio', 'second or late drain'),
+    ('TakeProcessor.swift', 'let saved = take.retire(recover: recover)',
+     'let saved = take.retire(recover: false)', 'unexpected processing failure'),
+    ('CaptureService.swift', 'self.draining = nil\n            finished.completion(',
+     'finished.completion(', 'second or late drain'),
     ('TranscriptionService.swift', 'deferredSelection = Selection(configuration: configuration)',
      'deferredSelection = nil', 'deferred model was lost'),
-    ('MediaPauseSession.swift', 'if observe("playing", for: player)', 'if true',
+    ('CaptureContracts.swift', 'timingGap = driver.timingGap', 'timingGap = .none',
+     'lost capture timing evidence'),
+    ('MediaPauseSession.swift', 'if reply && observe("playing", for: player)', 'if reply',
      'resume unobserved'),
 ]
 for name, old, new, reason in changes:
@@ -24,7 +28,7 @@ for name, old, new, reason in changes:
     assert code.count(old) == 1
     modified.write_text(code.replace(old, new))
     test = directory / 'test'
-    subprocess.run(['swiftc', '-parse-as-library',
+    subprocess.run(['swiftc', '-whole-module-optimization', '-Onone', '-parse-as-library',
                     *[modified if path == source else path for path in files], '-o', test],
                    timeout=120, check=True)
     result = subprocess.run([test, '--count', '500'], timeout=30, capture_output=True)

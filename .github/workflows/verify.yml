@@ -14,12 +14,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - run: swift --version && scripts/portable.sh --mutate
-      - run: scripts/runtime-tests.sh
-      - run: scripts/journeys.sh --mutate
-      - run: scripts/compare-archive.sh
-      - run: scripts/compare-index.sh
-      - run: scripts/storage/run.sh
+      - run: scripts/verify-linux.sh
   native:
     runs-on: macos-26
     timeout-minutes: 35
@@ -31,11 +26,18 @@ jobs:
           test "$(uname -m)" = arm64
           xcodebuild -version
           swift --version
+      - run: |
+          clang -O2 -fobjc-arc -dynamiclib -framework Foundation scripts/lab/resources.m -o "$RUNNER_TEMP/resources.dylib"
+          cd "$RUNNER_TEMP"
+          python3 "$GITHUB_WORKSPACE/scripts/lab/calibration.py"
       - run: scripts/ci-model.sh
       - run: scripts/portable.sh
       - run: scripts/journeys.sh
       - run: scripts/compare-index.sh
       - run: scripts/storage/run.sh
+      - run: scripts/worker.sh
+      - run: scripts/model-files.sh --mutate
+      - run: scripts/virtual/oracle.sh
       - run: Tests/LightTTSTests/run-checks.sh
       - id: build
         run: swift build
@@ -108,3 +110,12 @@ jobs:
           status=$!
           wait "$plain"
           wait "$status"
+  memory:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/verify-memory.sh
+      - run: scripts/runtime-tests.sh --sanitize thread
