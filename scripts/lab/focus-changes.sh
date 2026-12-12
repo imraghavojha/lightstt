@@ -9,8 +9,21 @@ mkdir -p "$app/MacOS"
 swiftc -O -parse-as-library -module-name LightTTSRuntime -emit-module -emit-library \
   $(find Sources/LightTTSRuntime -name '*.swift') \
   -emit-module-path "$tmp/LightTTSRuntime.swiftmodule" -o "$tmp/libLightTTSRuntime.dylib"
+python3 - "$tmp" <<'PATCH'
+import pathlib,sys,shutil
+app=pathlib.Path("Sources/LightTTS")
+out=pathlib.Path(sys.argv[1])
+shutil.copytree(app/"Platform/macOS/Insertion",out/"Insertion")
+shutil.copy(app/"FocusTarget.swift",out)
+def inject(path, anchor, is_paste):
+    data=path.read_text()
+    assert data.count(anchor)==1
+    path.write_text(data.replace(anchor,'FocusChanges.interrupt(pasting:'+is_paste+')\n        '+anchor))
+inject(out/"FocusTarget.swift",'// Clipboard publication can call out','true')
+inject(out/"Insertion/ClipboardSession.swift",'let current = try Self.capture(board, restore: false)','false')
+PATCH
 swiftc -O -parse-as-library -L "$tmp" -I "$tmp" -lLightTTSRuntime -Xlinker -rpath -Xlinker "$tmp" \
-    Sources/LightTTS/Platform/macOS/Insertion/*.swift Sources/LightTTS/FocusTarget.swift \
+    "$tmp"/Insertion/*.swift "$tmp/FocusTarget.swift" \
     Tests/Hosted/FocusChanges.swift -o "$tmp/Publisher"
 cp "$tmp/Publisher" "$app/MacOS/Receiver"
 cat > "$app/Info.plist" <<PLIST
@@ -36,12 +49,12 @@ def start(*args):
 a=start("./Target.app/Contents/MacOS/Receiver")
 b=start("./Publisher",str(a.pid))
 try:
-    count=[0]*8
+    count=[0]*11
     for trial in range(6):
-        for m in range(8):
-            mode=(trial*3+m)%8
+        for m in range(11):
+            mode=(trial*3+m)%11
             for step,destination in enumerate([a,b,a,b,a],1):
-                value=10*step+mode
+                value=12*step+mode
                 try: assert destination.expect("ack",bytes([value]))==value
                 except Exception:
                     print("LAB focus.fault",[trial,mode,step],flush=True)
@@ -49,7 +62,7 @@ try:
             count[mode]+=1
     a.close()
     b.close()
-    assert count==[6]*8
+    assert count==[6]*11
     print("LAB focus.verified",count)
 finally:
     for p in (a,b):

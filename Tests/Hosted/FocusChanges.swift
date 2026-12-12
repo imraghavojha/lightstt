@@ -25,8 +25,23 @@ import LightTTSRuntime
 
     enum Mode: Int {
         case normal, field, window, password, initiallySecure, manualCopy, cancelled, afterPaste
+        case takeover, revoke, lateCopy
         var shouldCopy: Bool { [.field, .window, .password, .initiallySecure].contains(self) }
         var shouldPaste: Bool { self == .normal || self == .afterPaste }
+    }
+
+    private static var pending: Mode?
+    private static var cancelled = false
+
+    // Installed only in the disposable test executable. Deliberately
+    // interleave a competing action at the last external callout.
+    static func interrupt(pasting: Bool) {
+        if pasting {
+            if pending == .takeover { copy(manual) }
+            if pending == .revoke { cancelled = true }
+        } else if pending == .lateCopy {
+            copy(manual)
+        }
     }
 
     private final class Target: NSTextView {
@@ -121,7 +136,7 @@ import LightTTSRuntime
                 require(
                     alternate.stringValue.isEmpty && secure.stringValue.isEmpty
                         && other.string.isEmpty)
-                let user = mode == .manualCopy || mode == .afterPaste
+                let user = [Mode.manualCopy, .afterPaste, .takeover, .lateCopy].contains(mode)
                 let value = mode.shouldCopy ? token : (user ? manual : sentinel)
                 require(board.string(forType: .string)?.utf8.elementsEqual(value.utf8) == true)
                 require(
@@ -154,9 +169,13 @@ import LightTTSRuntime
                 return
             }
             guard step == 4, let ticket = captured else { exit(6) }
-            let outcome = await service.deliver(token, to: ticket, autoPaste: true) {
-                self.trusted() && mode != .cancelled
+            pending = mode
+            cancelled = false
+            let outcome = await service.deliver(token, to: ticket, autoPaste: mode != .lateCopy) {
+                self.trusted() && mode != .cancelled && !cancelled
             }
+            require(cancelled == (mode == .revoke))
+            pending = nil
             if mode.shouldCopy {
                 require(outcome.delivery == .copied && ticket.receipt.submitted)
             } else if mode.shouldPaste {
@@ -164,7 +183,7 @@ import LightTTSRuntime
                 require(confirmed && outcome.delivery == .posted)
             } else {
                 let expected: InsertionOutcome.Delivery =
-                    mode == .manualCopy ? .historyOnly : .skipped
+                    [Mode.manualCopy, .takeover, .lateCopy].contains(mode) ? .historyOnly : .skipped
                 require(outcome.delivery == expected && !ticket.receipt.submitted)
             }
             await ClipboardSession.shared.finish()
@@ -190,8 +209,8 @@ import LightTTSRuntime
                 Task { @MainActor in
                     let value = Int(bytes[0])
                     if value == 81 { exit(0) }
-                    let step = value / 10
-                    let mode = Mode(rawValue: value % 10)!
+                    let step = value / 12
+                    let mode = Mode(rawValue: value % 12)!
                     if let host { await host.execute(step, mode) }
                     if let publisher { await publisher.execute(step, mode) }
                     signal("ack", value)
