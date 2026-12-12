@@ -430,3 +430,18 @@ jobs:
         with:
           persist-credentials: false
       - run: scripts/lab/pages.sh
+  control-cost:
+    if: contains(github.event.head_commit.message, '[control-cost]')
+    runs-on: macos-26
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          test "$(uname -m)" = arm64
+          root=$PWD
+          clang -O2 -fobjc-arc -dynamiclib -framework Foundation scripts/lab/resources.m -o "$RUNNER_TEMP/resources.dylib"
+          swiftc -O -parse-as-library scripts/lab/Controls.swift -o "$RUNNER_TEMP/controls"
+          cd "$RUNNER_TEMP"
+          python3 -u "$root/scripts/lab/controls.py"
