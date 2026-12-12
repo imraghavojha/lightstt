@@ -619,3 +619,70 @@ final class TranscriptionServiceTests: XCTestCase {
         }
     }
 }
+
+/// The first load is controllable. Any additional worker completes right away,
+/// so a duplicate load reports a count mismatch instead of hanging the test.
+@MainActor private final class FirstLoadGate: EngineClientFactory {
+    let first = TestFactory()
+    var started: [EngineConfiguration] = []
+    func load(
+        _ configuration: EngineConfiguration, onCrash: @escaping @MainActor @Sendable () -> Void
+    ) async throws -> any EngineClient {
+        started.append(configuration)
+        if started.count == 1 {
+            return try await first.load(configuration, onCrash: onCrash)
+        }
+        return TestEngine()
+    }
+}
+
+extension TranscriptionServiceTests {
+    func testIdleHistoryCanJoinIdenticalWarmup() async throws {
+        let gate = FirstLoadGate()
+        let service = TranscriptionService(factory: gate, scheduler: ManualScheduler())
+        service.select(a)
+        await gate.first.waitForRequests(1)
+        let engine = TestEngine()
+        // Finish loading on the main actor's next turn. History is requested now.
+        Task { @MainActor in gate.first.requests[0].continuation.resume(returning: engine) }
+        let text = try await service.transcribe(audio, using: a, purpose: .history(entryID: UUID()))
+        try await service.prepare(a)
+        XCTAssertEqual(text, "text")
+        XCTAssertEqual(service.snapshot.loaded, a)
+        XCTAssertEqual(gate.started, [a])
+        service.shutdown()
+        XCTAssertEqual(engine.terminations, 1)
+    }
+
+    func testDismissalAndPowerEventsDoNotReplaceBorrowedHelper() async throws {
+        let gate = FirstLoadGate()
+        let service = TranscriptionService(factory: gate, scheduler: ManualScheduler())
+        service.select(a)
+        await gate.first.waitForRequests(1)
+        let borrowed = TestEngine()
+        borrowed.suspend = true
+        gate.first.requests[0].continuation.resume(returning: borrowed)
+        try await service.prepare(a)
+        let history = Task {
+            try await service.transcribe(audio, using: a, purpose: .history(entryID: UUID()))
+        }
+        await borrowed.waitUntilStarted()
+        let battery = ModelResidencyPolicy(keepLoaded: true, onACPower: false, unloadAfter: 30)
+        let ac = ModelResidencyPolicy(keepLoaded: true, onACPower: true, unloadAfter: 30)
+        service.updateResidency(policy: ac, phase: .idle)
+        service.select(a)
+        service.updateResidency(policy: battery, phase: .idle)
+        service.updateResidency(policy: ac, phase: .idle)
+        service.select(a)
+        XCTAssertNil(service.snapshot.warming)
+        borrowed.pending?.resume(returning: "saved")
+        let result = try await history.value
+        XCTAssertEqual(result, "saved")
+        try await service.prepare(a)
+        XCTAssertEqual(gate.started, [a])
+        XCTAssertEqual(borrowed.terminations, 0)
+        XCTAssertEqual(service.snapshot.loaded, a)
+        service.shutdown()
+        XCTAssertEqual(borrowed.terminations, 1)
+    }
+}
