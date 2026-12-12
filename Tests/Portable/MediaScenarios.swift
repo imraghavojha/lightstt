@@ -122,8 +122,6 @@ private func checkManualChanges() throws {
 }
 
 func checkMediaScenarios() throws {
-    try checkRemoteLostReply()
-    try checkRemoteStaleSnapshot()
     try checkManualChanges()
     try checkRestartAfterManualPause()
     try checkLostReplyDuringRestart()
@@ -264,6 +262,8 @@ func checkMediaScenarios() throws {
         precondition(!invalid.begin(factor: 0) && badMixer.writes == 0)
     }
     try checkRemoteHandoff()
+    try checkRemoteLostReply()
+    try checkRemoteStaleSnapshot()
     print("PASS simulated system players, callbacks, track replacement and volume ownership")
 }
 

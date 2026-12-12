@@ -541,3 +541,16 @@ jobs:
           test "$(uname -m)" = arm64
           Tests/LightTTSTests/run-checks.sh
           swift test --filter History
+  queued-players:
+    if: contains(github.event.head_commit.message, '[queued-players]')
+    runs-on: macos-26
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          test "$(uname -m)" = arm64
+          swift test --filter 'AudioSessionQueueTests|AudioDuckingServiceTests'
+      - run: scripts/players/run.sh --port
+      - run: scripts/portable.sh
