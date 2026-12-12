@@ -82,7 +82,7 @@
     second = [[NSBundle mainBundle].bundleIdentifier isEqualToString:@"test.lighttts.ensemble"];
     if (!second && ![[NSBundle mainBundle].bundleIdentifier isEqualToString:@"test.lighttts.solo"]) exit(11);
     NSAppleEventManager *manager = [NSAppleEventManager sharedAppleEventManager];
-    for (NSNumber *operation in @[@('getd'),@('Paus'),@('Play')]) {
+    for (NSNumber *operation in @[@((UInt32)'getd'),@((UInt32)'Paus'),@((UInt32)'Play')]) {
         [manager setEventHandler:self andSelector:@selector(handle:reply:)
             forEventClass:operation.unsignedIntValue == 'getd' ? 'core' : (second ? 'spfy' : 'hook')
             andEventID:operation.unsignedIntValue];
@@ -102,7 +102,7 @@ int main(void) {
     @autoreleasepool {
         if (!getenv("GITHUB_ACTIONS") || !getenv("RUNNER_ENVIRONMENT") ||
             strcmp(getenv("RUNNER_ENVIRONMENT"),"github-hosted")) return 12;
-        Player *delegate = [Player new];
+        __attribute__((objc_precise_lifetime)) Player *delegate = [Player new];
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         NSApp.delegate = delegate;

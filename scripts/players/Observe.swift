@@ -46,7 +46,26 @@ enum Observe {
             Thread.sleep(forTimeInterval: 0.05)
         }
         let session = MediaPauseSession(controller: player)
-        let targets = controller.runningPlayers().sorted()
+        var targets = controller.runningPlayers().sorted()
+        for _ in 0..<30 where targets.count < 2 {
+            Thread.sleep(forTimeInterval: 0.05)
+            targets = controller.runningPlayers().sorted()
+        }
+        for (receiver, identifier) in [
+            (first, "test.lighttts.solo"), (second, "test.lighttts.ensemble"),
+        ] {
+            let app = NSRunningApplication(processIdentifier: receiver.process.processIdentifier)
+            let running = NSRunningApplication.runningApplications(withBundleIdentifier: identifier)
+            let pid = receiver.process.processIdentifier
+            let matched = running.filter { $0.processIdentifier == pid }
+            report(
+                "registration",
+                [
+                    running.count, matched.count, app != nil ? 1 : 0,
+                    app?.bundleIdentifier == identifier ? 1 : 0,
+                    app?.launchDate != nil ? 1 : 0, app?.isFinishedLaunching == true ? 1 : 0,
+                ])
+        }
         report("registered", [targets.count])
         guard targets.count == 2 else { return 41 }
         let authorization = targets.map { controller.authorized($0) ? 1 : 0 }
