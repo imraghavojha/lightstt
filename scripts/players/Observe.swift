@@ -120,7 +120,7 @@ enum Observe {
         var errors = 0
         for code: Character in [
             "a", "d", "p", "u", "t", "s", "r", "e", "i", "j", "n", "v", "z", "m", "k", "b", "c",
-            "w", "a",
+            "w", "o", "h", "g", "y", "x", "a",
         ] {
             var paused = 0
             var resumed = 0
@@ -146,18 +146,24 @@ enum Observe {
             let end = first.command("?")
             let otherEnd = second.command("?")
             let expectedFailure = code == "e" || code == "i"
-            let changed = !expectedFailure && code != "p"
+            let userStopped = code == "h" || code == "g"
+            let changed = !expectedFailure && !["p", "o", "h"].contains(code)
             let shouldResume =
-                changed && !["u", "t", "s", "v", "z", "m", "k", "b", "c", "w"].contains(code)
+                changed
+                && !["u", "t", "s", "v", "z", "m", "k", "b", "c", "w", "g", "y", "x"].contains(code)
             let paired = code == "a" ? processes - 1 : 0
             let requested = shouldResume ? 1 : 0
             let restored = shouldResume && code != "j" ? 1 : 0
             var ok = failed == expectedFailure && paused == (changed ? 1 : 0) + paired
             ok = ok && resumed == restored + paired && unconfirmed == (code == "j" ? 1 : 0)
-            ok = ok && active[0] == (expectedFailure ? 1 : 0) && active[2] == 0
+            ok = ok && active[0] == (code == "h" ? 2 : expectedFailure ? 1 : 0) && active[2] == 0
             ok = ok && active[1] == ((changed || code == "i") ? 1 : 0)
             ok = ok && end[2] == requested && end[4] == 0
-            ok = ok && end[0] == (code == "s" ? 2 : expectedFailure ? 1 : restored)
+            ok =
+                ok
+                && end[0]
+                    == (code == "s" || userStopped
+                        ? 2 : expectedFailure || code == "y" ? 1 : restored)
             ok = ok && other[0] == 0 && other[1] == paired && other[2] == 0
             ok = ok && otherEnd[0] == paired && otherEnd[2] == paired && otherEnd[4] == 0
             let counts = [ok ? 1 : 0, failed ? 1 : 0, paused, resumed, unconfirmed]

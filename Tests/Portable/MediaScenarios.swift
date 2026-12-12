@@ -46,10 +46,11 @@ private final class MixerFixture: OutputVolumeControlling {
 
     func volumes() -> [(UInt32, Float)] { levels }
 
-    func setVolume(_ value: Float, channel: UInt32) {
+    func setVolume(_ value: Float, channel: UInt32) -> Bool {
         writes += 1
         pending[channel] = value
         if !delayed { apply() }
+        return true
     }
 
     func apply() {
@@ -60,7 +61,58 @@ private final class MixerFixture: OutputVolumeControlling {
     }
 }
 
+private final class ManualTransport: PlayerControlling {
+    var playback = "playing"
+    var commands = [String]()
+    var onItemLookup: (() -> Void)?
+    var onVerification: (() -> Void)?
+    func runningPlayers() -> [String] { ["direct"] }
+    func authorized(_ player: String) -> Bool { true }
+    func state(_ player: String) -> String? { playback }
+    func preparePause(_ player: String) { onItemLookup?() }
+    func ownershipValid(_ player: String) -> Bool {
+        onVerification?()
+        return true
+    }
+    func pause(_ player: String) -> Bool {
+        commands.append("pause")
+        playback = "paused"
+        return true
+    }
+    func resume(_ player: String) -> Bool {
+        commands.append("play")
+        playback = "playing"
+        return true
+    }
+}
+
+private func checkManualChanges() throws {
+    for beforePause in [true, false] {
+        for userChoice in beforePause ? ["paused", "stopped"] : ["stopped", "playing"] {
+            let gate = MediaGate()
+            let transport = ManualTransport()
+            let session = MediaPauseSession(
+                controller: PlayerMediaController(players: transport, gate: gate))
+            let change = { [unowned transport] in transport.playback = userChoice }
+            if beforePause {
+                transport.onItemLookup = change
+            } else {
+                transport.onVerification = change
+            }
+            gate.setOperation(gate.start())
+            try session.begin()
+            gate.setOperation(gate.stop())
+            session.end()
+            precondition(
+                transport.playback == userChoice
+                    && transport.commands == (beforePause ? [] : ["pause"]),
+                beforePause ? "claimed a manual pause" : "played after a manual change")
+        }
+    }
+}
+
 func checkMediaScenarios() throws {
+    try checkManualChanges()
     for value: Any in ["", "0", NSNumber(value: 0), NSNull(), ["ignored"]] {
         let metadata: NSDictionary = [
             "kMRMediaRemoteNowPlayingInfoUniqueIdentifier": value, "title": "test",
@@ -78,6 +130,31 @@ func checkMediaScenarios() throws {
         metadata: ["kMRMediaRemoteNowPlayingInfoContentItemIdentifier": "b"])
     precondition(
         a != b && a != .unavailable && b != .unavailable, "remote item replacement ignored")
+    // The last system query can return a stale snapshot while its
+    // subscription already reports that the user has taken control.
+    for switchPlayer in [true, false] {
+        let gate = MediaGate()
+        let player = PlaybackFixture()
+        player.onProbe = {
+            if player.observer != nil {
+                if switchPlayer {
+                    player.observer?.playerChanged()
+                } else {
+                    player.observer?.playbackChanged(false)
+                }
+                player.onProbe = nil
+            }
+        }
+        let session = MediaPauseSession(
+            controller: RemotePlayback(
+                client: player, gate: gate, update: {}, report: { _ in }))
+        gate.setOperation(gate.start())
+        var failed = false
+        do { try session.begin() } catch is PlayerPauseError { failed = true }
+        gate.setOperation(gate.stop())
+        session.end()
+        precondition(failed && player.commands.isEmpty, "overrode a player change during lookup")
+    }
     for scenario in 0...16 {
         let gate = MediaGate()
         let player = PlaybackFixture()
@@ -162,7 +239,8 @@ func checkMediaScenarios() throws {
         mixer.levels[0].1 = applied
         volume.observe(1, value: applied)
         precondition(volume.end() == .userAdjusted, "overwrote user volume")
-        precondition(mixer.levels[0].1 == applied && mixer.levels[1].1 == 0.25)
+        precondition(
+            mixer.levels[0].1 == applied && mixer.levels[1].1 == 0.25, "overwrote user volume")
         precondition(mixer.writes == 3 && volume.end() == .unchanged)
     }
     let badMixer = MixerFixture()
@@ -171,5 +249,47 @@ func checkMediaScenarios() throws {
         badMixer.levels = bad
         precondition(!invalid.begin(factor: 0) && badMixer.writes == 0)
     }
+    try checkRemoteHandoff()
     print("PASS simulated system players, callbacks, track replacement and volume ownership")
+}
+
+private func checkRemoteHandoff() throws {
+    // The app stopped A, then started B before the audio queue could
+    // deliver end(). A and B must never consume each other's ownership.
+    for which in 0..<5 {
+        let player = PlaybackFixture()
+        let gate = MediaGate()
+        var resumed = 0
+        let remote = RemotePlayback(client: player, gate: gate, update: {}) { event in
+            if case .resumed = event { resumed += 1 }
+        }
+        let session = MediaPauseSession(controller: remote)
+        gate.setOperation(gate.start())
+        try session.begin()
+        precondition(!player.playing && player.commands == [false])
+        gate.stop()
+        let next = gate.start()
+        session.end()
+        precondition(!player.playing && player.commands == [false])
+        gate.setOperation(next)
+        if which != 2 {
+            player.item = 2
+            player.playing = which != 4
+            if which == 1 { player.identity[0] = "other" }
+        }
+        try session.begin()
+        if which == 3 || which == 4 {
+            // The original paused item reappears without another notification.
+            player.item = 1
+        }
+        gate.stop()
+        session.end()
+        let play = which < 3
+        let expected = which == 2 || which == 4 ? [false] : [false, false]
+        precondition(
+            player.commands == expected + (play ? [true] : []),
+            "another player took the remote pause")
+        precondition(resumed == (play ? 1 : 0) && player.playing == play)
+        precondition(player.observer == nil)
+    }
 }

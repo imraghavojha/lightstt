@@ -141,6 +141,12 @@ final class PlayerMediaController: MediaControlling {
                 // Reading a player can block. Check the generation again before sending.
                 guard gate.operationIsActive() else { break }
                 players.preparePause(player)
+                // Looking up the playing item is a separate, potentially slow
+                // IPC. A user pause in that gap belongs to the user even when
+                // the player sends no notification.
+                guard gate.operationIsActive() else { break }
+                guard let fresh = readState(player) else { failed = true; continue }
+                guard fresh == "playing" else { continue }
                 if gate.ifActive({ commanded = true; return players.pause(player) }),
                    observe("paused", for: player) {
                     players.observedPause(player)
@@ -179,6 +185,16 @@ final class PlayerMediaController: MediaControlling {
                 continue
             }
             guard state == "paused", players.ownershipValid(player) else { continue }
+            // ownershipValid may perform another track lookup. Do not
+            // restart a stopped item or issue Play to an already playing one.
+            guard let confirmed = readState(player) else {
+                onUnconfirmedResume?()
+                continue
+            }
+            // A state reply can still say "paused" after a track change.
+            // Require two complete observations of state and item. Consent
+            // to resume cannot survive a failed or inconsistent sample.
+            guard confirmed == "paused", players.ownershipValid(player) else { continue }
             // The command may complete after another recording starts. Once sent,
             // ownership is discharged even if the generation changes during the reply.
             var sent = false

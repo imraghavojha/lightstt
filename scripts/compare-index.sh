@@ -1,6 +1,6 @@
 #!/bin/bash
 # Compile the production writer in isolation on both hosts. Linux uses
-# libcrypto for the same SHA-256 primitive supplied by CryptoKit on macOS.
+# libcrypto for the same SHA-256 primitive supplied by CommonCrypto on macOS.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
@@ -17,7 +17,7 @@ fi
 sed '/^import LightTTS/d' Sources/LightTTS/HistoryArchive.swift > "$tmp/HistoryArchive.swift"
 sed '/^import LightTTSCore$/d' Sources/LightTTS/History/HistoryIndex.swift > "$tmp/HistoryIndex.swift"
 swiftc -O -parse-as-library -I "$tmp" "$tmp/HistoryArchive.swift" "$tmp/HistoryIndex.swift" \
-    Sources/LightTTSRuntime/Capture/PCM16k.swift Sources/LightTTSRuntime/Audio/{AudioProcessing,RecordingWAV}.swift Sources/LightTTSCore/HistoryPersistence.swift \
+    Sources/LightTTS/History/RecordingCleanup.swift Sources/LightTTSRuntime/Capture/PCM16k.swift Sources/LightTTSRuntime/Audio/{AudioProcessing,RecordingWAV}.swift Sources/LightTTSCore/HistoryPersistence.swift \
     Tests/Hosted/IndexComparison.swift -o "$tmp/study"
 if [[ ${1:-} == --cost ]]; then
     [[ "$RUNNER_ENVIRONMENT" == github-hosted && $(uname -m) == arm64 ]]

@@ -41,6 +41,16 @@ final class HistoryArchive: @unchecked Sendable {
     private let index = HistoryIndex()
     private let persistence = HistoryPersistence()
     private var pending: [UUID: Metadata] = [:]
+    private var cleanup = RecordingCleanup()
+    private let onCleanupFailure: @MainActor @Sendable () -> Void
+
+    init(onCleanupFailure: @escaping @MainActor @Sendable () -> Void = {}) {
+        self.onCleanupFailure = onCleanupFailure
+    }
+
+    private func reportCleanupFailure() {
+        DispatchQueue.main.async { [onCleanupFailure] in onCleanupFailure() }
+    }
 
     struct Initial {
         let entries: [HistoryEntry]
@@ -80,24 +90,29 @@ final class HistoryArchive: @unchecked Sendable {
     }
 
     func installed() {
-        queue.async { [self] in initial = nil }
+        queue.async { [self] in
+            initial = nil
+            if !cleanup.finish() { reportCleanupFailure() }
+        }
     }
 
-    func flush() async {
+    func flush(final: Bool = false) async {
         await withCheckedContinuation { continuation in
             // Observe the main-actor completions as well as the I/O barrier.
-            queue.async { DispatchQueue.main.async { continuation.resume() } }
+            queue.async { [self] in
+                if final && !cleanup.finish() { reportCleanupFailure() }
+                DispatchQueue.main.async { continuation.resume() }
+            }
         }
     }
 
     func delete(_ names: [String], in directory: URL) {
         queue.async { [self] in
             for name in names {
+                guard let id = RecordingCleanup.recordingID(name) else { continue }
                 persistence.discardRecording(named: name)
-                if let id = UUID(uuidString: String(name.dropLast(4))) {
-                    pending.removeValue(forKey: id)
-                }
-                try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
+                pending.removeValue(forKey: id)
+                cleanup.stage(id, in: directory)
             }
         }
     }
@@ -137,6 +152,12 @@ final class HistoryArchive: @unchecked Sendable {
             let metadata = recording.flatMap { pending[$0.id] }
             let write = persistence.save(in: url.deletingLastPathComponent(), fallback: fallback) {
                 try index.save(entries, to: $0)
+            }
+            if !cleanup.reconcile(
+                entries, initial: initial?.entries, snapshotCount: snapshot.count, url: url,
+                successful: write.error == nil && !write.fellBack)
+            {
+                reportCleanupFailure()
             }
             let result = SaveResult(
                 url: url, fellBack: write.fellBack, error: write.error, metadata: metadata,

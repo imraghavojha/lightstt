@@ -19,8 +19,10 @@ final class AudioCapture: @unchecked Sendable {
     private var usesTestFile = false
     private let onLevel: (Float) -> Void
     private let inventory: InputInventory?
-    init(inventory: InputInventory? = nil, onLevel: @escaping (Float) -> Void) {
+    private let preferDirect: Bool
+    init(inventory: InputInventory? = nil, preferDirect: Bool = true, onLevel: @escaping (Float) -> Void) {
         self.inventory = inventory
+        self.preferDirect = preferDirect
         self.onLevel = onLevel
     }
     func start(deviceUID: String? = nil) throws {
@@ -59,7 +61,7 @@ final class AudioCapture: @unchecked Sendable {
     private func configure(deviceUID: String, disconnected: @escaping @Sendable () -> Void) throws -> InputRoute {
         guard !lock.withLock({ closed }) else { throw CancellationError() }
         let expected = try InputDevice.resolve(deviceUID)
-        let unit = try HALInput(device: expected.device, queue: io) { [weak self] fault in
+        let unit = try HALInput(device: expected.device, queue: io, preferDirect: preferDirect) { [weak self] fault in
             self?.receive(fault: fault, disconnected: disconnected)
         }
         guard InputDevice.matches(unit.device, expected: expected), let stream = MicrophoneStream(unit.format) else {

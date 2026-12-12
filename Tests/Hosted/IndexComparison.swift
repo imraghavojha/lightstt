@@ -153,11 +153,139 @@ struct Study {
         print("PASS early save, early deletion, startup read barrier and damaged file preservation")
     }
 
+    /// Before the UI can install the original rows, a save is allowed
+    /// to displace one. An intermediate save is not the final retention set.
+    @MainActor
+    static func rollover() async throws {
+        let fm = FileManager.default
+        let prior = (0..<500).map { entry($0, repeats: 1) }
+        let new = entry(501, repeats: 1)
+        let extra = entry(502, repeats: 1)
+        let original = try JSONEncoder().encode(prior)
+        for run in 0..<4 {
+            let undo = run.isMultiple(of: 2)
+            let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? fm.removeItem(at: folder) }
+            let directory = folder.appendingPathComponent("Recordings", isDirectory: true)
+            try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+            let file = folder.appendingPathComponent("history.json")
+            try original.write(to: file)
+            let untouched = directory.appendingPathComponent("unrelated.wav")
+            let tail = directory.appendingPathComponent(prior[499].audioFile!)
+            let next = directory.appendingPathComponent(prior[498].audioFile!)
+            let survivor = directory.appendingPathComponent(prior[497].audioFile!)
+            for marker in [untouched, tail, next, survivor] {
+                try Data([1, 2, 3, 4]).write(to: marker)
+            }
+            let archive = HistoryArchive()
+            archive.beginLoading(from: file) {
+                try JSONDecoder().decode([HistoryEntry].self, from: Data(contentsOf: $0))
+            }
+            var acks = 0
+            func submit(_ items: [HistoryEntry]) {
+                archive.save(items, to: file, fallback: nil) { result in
+                    precondition(result.error == nil)
+                    acks += 1
+                }
+            }
+            submit([extra, new])
+            if undo { submit([new]) }
+            if run <= 1 {
+                _ = await archive.loaded()
+                archive.installed()
+            }
+            await archive.flush(final: run > 1)
+            precondition(acks == (undo ? 2 : 1))
+            let additions = undo ? [new] : [extra, new]
+            try verify(Data(contentsOf: file), additions + prior.prefix(500 - additions.count))
+            precondition(
+                !fm.fileExists(atPath: tail.path), "unindexed recording survived startup rollover")
+            precondition(fm.fileExists(atPath: next.path) == undo, "removed a reinstated recording")
+            for file in [untouched, survivor] {
+                let bytes = try Data(contentsOf: file)
+                precondition(bytes == Data([1, 2, 3, 4]))
+            }
+        }
+        print("PASS startup rollover and cancellation before install")
+    }
+
+    @MainActor
+    static func deferredDelete() async throws {
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: folder) }
+        let files = folder.appendingPathComponent("Recordings", isDirectory: true)
+        let index = folder.appendingPathComponent("history.json")
+        try fm.createDirectory(at: files, withIntermediateDirectories: true)
+        let removed = entry(42, repeats: 2)
+        let kept = entry(43, repeats: 2)
+        let path = files.appendingPathComponent(removed.audioFile!)
+        let survivor = files.appendingPathComponent(kept.audioFile!)
+        try Data([5]).write(to: path)
+        try Data([6]).write(to: survivor)
+        let archive = HistoryArchive()
+        let unavailable = folder.appendingPathComponent("unavailable")
+        try fm.createDirectory(at: index, withIntermediateDirectories: true)
+        archive.delete([removed.audioFile!, kept.audioFile!], in: files)
+        archive.save([kept], to: index, fallback: nil) { precondition($0.error != nil) }
+        await archive.flush()
+        precondition(fm.fileExists(atPath: path.path), "deleted recording before index commit")
+        try fm.moveItem(at: index, to: unavailable)
+        archive.save([kept], to: index, fallback: nil) { precondition($0.error == nil) }
+        await archive.flush()
+        try verify(Data(contentsOf: index), [kept])
+        precondition(!fm.fileExists(atPath: path.path) && fm.fileExists(atPath: survivor.path))
+        print("PASS audio cleanup waits for successful matching index")
+    }
+
+    @MainActor
+    static func unsafeRemoval() async throws {
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: folder) }
+        let files = folder.appendingPathComponent("Recordings", isDirectory: true)
+        let index = folder.appendingPathComponent("history.json")
+        let name = UUID().uuidString + ".wav"
+        let stranger = folder.appendingPathComponent("elsewhere", isDirectory: true)
+        let marker = stranger.appendingPathComponent(name)
+        try fm.createDirectory(at: stranger, withIntermediateDirectories: true)
+        try Data([1]).write(to: marker)
+        try fm.createSymbolicLink(at: files, withDestinationURL: stranger)
+        var failures = 0
+        let archive = HistoryArchive { failures += 1 }
+        func save() {
+            archive.save([], to: index, fallback: nil) { precondition($0.error == nil) }
+        }
+        archive.delete([name, "../elsewhere/" + name, "../history.json"], in: files)
+        save()
+        await archive.flush()
+        precondition(failures == 1 && fm.fileExists(atPath: marker.path))
+        try fm.removeItem(at: files)
+        let directory = files.appendingPathComponent(name, isDirectory: true)
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        let unrelated = directory.appendingPathComponent("unrelated")
+        try Data([2]).write(to: unrelated)
+        save()
+        await archive.flush()
+        precondition(failures == 2 && fm.fileExists(atPath: unrelated.path))
+        try fm.moveItem(at: directory, to: folder.appendingPathComponent("preserved"))
+        try Data([1]).write(to: files.appendingPathComponent(name))
+        save()
+        await archive.flush()
+        precondition(
+            failures == 2 && !fm.fileExists(atPath: files.appendingPathComponent(name).path))
+        precondition(fm.fileExists(atPath: marker.path))
+        print("PASS unsafe parent and directory removal refused, cleanup retried")
+    }
+
     static func main() async throws {
         let args = CommandLine.arguments
         guard args.count != 1 else {
             try regressions()
             try await startup()
+            try await rollover()
+            try await deferredDelete()
+            try await unsafeRemoval()
             return
         }
         let count = Int(args[2])!

@@ -155,3 +155,35 @@ final class CaptureServiceTests: XCTestCase {
         service.cancel()
     }
 }
+
+extension CaptureServiceTests {
+    func testBlockedAndRepeatedCallbacksReleaseTheReceiver() throws {
+        final class Receiver { var audio: CapturedAudio? }
+        for cancel in [true, false] {
+            let factory = CaptureFakeFactory()
+            let service = CaptureService(factory: factory)
+            try service.start(deviceUID: "test") { _ in }
+            factory.last?.held = true
+            weak var driver = factory.last
+            weak var owner: Receiver?
+            var late: (@MainActor @Sendable (PCM16k) -> Void)?
+            do {
+                let receiver = Receiver()
+                owner = receiver
+                service.finish { receiver.audio = $0 }
+                late = try XCTUnwrap(factory.last?.reply)
+                if cancel {
+                    service.cancel()
+                } else {
+                    late?(PCM16k(samples: [0.3]))
+                    XCTAssertNotNil(receiver.audio)
+                }
+            }
+            // The driver may retain or repeat its callback indefinitely.
+            // Neither the receiver nor the delivered PCM may be held by it.
+            XCTAssertNil(owner)
+            XCTAssertNil(driver)
+            late?(PCM16k(samples: [0.7]))
+        }
+    }
+}

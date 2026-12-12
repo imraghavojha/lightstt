@@ -8,8 +8,22 @@ import sys
 
 root = Path(sys.argv[1])
 subprocess.run([sys.executable, Path(__file__).parent.parent / 'measure/observe.py', root], check=True)
+# Read back the child policy from inside each real helper, including controls.
+worker = root / "Sources/LightTTSEngine/Helper.swift"
+anchor = 'trace("helper-pcm-read-start")'
+code = worker.read_text()
+assert code.count(anchor) == 1
+worker.write_text(code.replace(anchor, 'trace(ProcessInfo.processInfo.environment["MallocLargeCache"] == "0" ? "heap-uncached" : "heap-inherited")\n                    ' + anchor))
 controller = root / 'Sources/LightTTS/AppController.swift'
 code = controller.read_text()
+# A confirmation can still be visible at the next Start. The last orderFront
+# can be the *next* confirmation. Check the initial request in both cases.
+start = 'LaunchTrace.mark("recording-start-request")'
+assert code.count(start) == 1
+offset = code.index('showPanel()', code.index(start)) + len('showPanel()')
+code = code[:offset] + '''
+        precondition(recordingPanelVisible)
+        LaunchTrace.mark("fixture-start-panel")''' + code[offset:]
 code, n = re.subn(r'(?:self\.)?isTestAudio \? nil : rawSamples', 'rawSamples', code)
 assert n == 1, 'missing history fixture switch'
 controller.write_text(code)
@@ -38,6 +52,9 @@ code = code.replace(old, '''if data == Data([85]) {
                     return
                 }
                 ''' + old)
+if "func unloadEngine(" not in code:
+    assert code.count("self?.unloadEngine()")==1
+    code=code.replace("self?.unloadEngine()", "self?.modelSession.engine.invalidate(modelID: nil)")
 controller.write_text(code)
 
 # App Nap coalesces successive relative sleeps in a background app. Pace the same

@@ -19,6 +19,7 @@ final class Journey: RecordingActions {
             guard let self else { return }
             self.service.updateResidency(policy: self.plan.policy, phase: phase)
         }, expired: { [weak self] in self?.expire($0) })
+    lazy var processor = TakeProcessor(lifecycle: lifecycle, engine: service, insertion: insertion)
     lazy var router = RecordingTriggerRouter(recording: self, scheduler: clock)
     var snapshot: RecordingSnapshot { lifecycle.snapshot }
     var plan: Take!
@@ -134,7 +135,7 @@ final class Journey: RecordingActions {
                 self.retire(failed: true)
                 return
             }
-            Check.require(self.lifecycle.transcribe(id), "second or late drain")
+            Check.require(self.stopped == nil, "second or late drain")
             let request = ModelSession.Request(
                 model: .init(name: configuration.modelID), configuration: configuration)
             self.stopped = StoppedTake(
@@ -151,11 +152,8 @@ final class Journey: RecordingActions {
     func retire(failed: Bool) {
         input.cancel()
         endPlayback()
-        stopped?.retire(recover: failed)
+        processor.retire(recover: failed)
         stopped = nil
-        if lifecycle.deadline == .transcribing || expiration == .transcribing {
-            service.invalidate(modelID: nil)
-        }
         lifecycle.invalidate(failed: failed)
     }
     func process(_ take: StoppedTake) async {
@@ -177,25 +175,28 @@ final class Journey: RecordingActions {
                 self.router.handle(.cancel)
             }
         }
-        do {
-            let outcome = try await take.run(
-                engine: service, insertion: insertion, fixtureOnly: false,
-                isCurrent: { [weak self] in self?.lifecycle.generation == id },
-                stage: { self.lifecycle.modelStage($0, for: id) },
-                claim: { self.lifecycle.claimDelivery(for: id) })
-            guard case .completed(let effect) = outcome else {
-                Check.require(false, "lost transcript")
-                return
+        let task = processor.submit(take, for: id, fixtureOnly: false) { [self] result in
+            switch result {
+            case .success(.completed(let effect)):
+                let copy = plan.fault == .success
+                Check.require(
+                    effect.delivery == (copy ? .copied : .historyOnly), "unexpected delivery")
+                Check.require(lifecycle.delivered(id, copied: copy), "unowned delivery")
+                delivered += 1
+                stopped = nil
+            case .failure(_, let recovered):
+                Check.require(
+                    plan.fault == .brokenHelper && recovered, "unexpected processing failure")
+                retire(failed: true)
+            default: Check.require(false, "lost transcript")
             }
-            let copy = plan.fault == .success
-            Check.require(effect.delivery == (copy ? .copied : .historyOnly), "unexpected delivery")
-            Check.require(lifecycle.delivered(id, copied: copy), "unowned delivery")
-            delivered += 1
-            stopped?.retire(recover: false)
-            stopped = nil
-        } catch {
-            if lifecycle.generation == id { retire(failed: true) }
         }
+        Check.require(task != nil, "second or late drain")
+        let duplicate = processor.submit(take, for: id, fixtureOnly: false) { _ in
+            Check.require(false, "duplicate completion")
+        }
+        Check.require(duplicate == nil, "duplicate processing accepted")
+        await task?.value
         engines.loading = nil
         engines.inFlight = nil
         clipboard.focus = nil

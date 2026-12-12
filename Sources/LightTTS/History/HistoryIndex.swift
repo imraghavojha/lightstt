@@ -1,7 +1,9 @@
-#if canImport(CryptoKit)
-    import CryptoKit
+#if os(macOS)
+    import CommonCrypto
 #elseif os(Linux)
     import SystemSHA
+#else
+    #error("History verification needs a platform SHA-256 implementation")
 #endif
 import Foundation
 import LightTTSCore
@@ -11,13 +13,16 @@ import LightTTSCore
 /// and a digest of the actual bytes in the old file match. No second copy of
 /// the encoded library is kept in memory.
 final class HistoryIndex {
+    private typealias Digest = SIMD32<UInt8>
+
     private struct Row {
-        let entry: HistoryEntry
+        let index: Int
         let offset: Int
         let count: Int
-        let digest: Data
+        let digest: Digest
 
-        func matches(_ value: HistoryEntry) -> Bool {
+        func matches(_ value: HistoryEntry, in snapshot: [HistoryEntry]) -> Bool {
+            let entry = snapshot[index]
             // Swift String equality allows canonical equivalence. A second
             // transcription may differ in the exact UTF-8 the user received.
             func exact(_ lhs: String?, _ rhs: String?) -> Bool {
@@ -38,19 +43,26 @@ final class HistoryIndex {
         }
     }
 
+    // Keep the immutable array alive via Swift copy-on-write. A dictionary
+    // slot holds only the previous index, byte range and fixed-size digest.
+    private var snapshot: [HistoryEntry] = []
     private var rows: [UUID: Row] = [:]
     private static let block = 64 * 1024
 
-    private static func digest(_ bytes: Data) -> Data {
-        #if canImport(CryptoKit)
-            return Data(SHA256.hash(data: bytes))
-        #elseif os(Linux)
-            var hash = [UInt8](repeating: 0, count: Int(SHA256_DIGEST_LENGTH))
-            _ = bytes.withUnsafeBytes {
-                SHA256($0.baseAddress?.assumingMemoryBound(to: UInt8.self), bytes.count, &hash)
+    private static func digest(_ bytes: Data) -> Digest {
+        precondition(bytes.count <= block)
+        var value = Digest()
+        bytes.withUnsafeBytes { input in
+            withUnsafeMutableBytes(of: &value) { target in
+                let output = target.bindMemory(to: UInt8.self).baseAddress!
+                #if os(macOS)
+                    _ = CC_SHA256(input.baseAddress, CC_LONG(input.count), output)
+                #elseif os(Linux)
+                    _ = SHA256(input.bindMemory(to: UInt8.self).baseAddress, input.count, output)
+                #endif
             }
-            return Data(hash)
-        #endif
+        }
+        return value
     }
 
     /// One bounded read-ahead buffer for adjacent rows. Short reads, a
@@ -105,7 +117,12 @@ final class HistoryIndex {
         var next = [UUID: Row](minimumCapacity: entries.count)
         // On any write failure, release old snapshots including deleted rows.
         var replaced = false
-        defer { if !replaced { rows.removeAll() } }
+        defer {
+            if !replaced {
+                rows.removeAll()
+                snapshot.removeAll()
+            }
+        }
         try HistoryPersistence.writeAtomically(to: file) { output in
             var staging = Data()
             staging.reserveCapacity(Self.block)
@@ -121,19 +138,19 @@ final class HistoryIndex {
                 if i > 0 { staging.append(0x2c) }
                 let start = offset + staging.count
                 let encoded: Data
-                let hash: Data
-                if let previous = rows[entry.id], previous.matches(entry),
+                let hash: Digest?
+                if let previous = rows[entry.id], previous.matches(entry, in: snapshot),
                     let bytes = reader.read(previous)
                 {
                     encoded = bytes
                     hash = previous.digest
                 } else {
                     encoded = try encoder.encode(entry)
-                    hash = encoded.count <= Self.block ? Self.digest(encoded) : Data()
+                    hash = encoded.count <= Self.block ? Self.digest(encoded) : nil
                 }
-                if encoded.count <= Self.block {
+                if let hash {
                     next[entry.id] = Row(
-                        entry: entry, offset: start, count: encoded.count, digest: hash)
+                        index: i, offset: start, count: encoded.count, digest: hash)
                 }
                 if staging.count + encoded.count > Self.block { try flush() }
                 if encoded.count >= Self.block {
@@ -147,6 +164,7 @@ final class HistoryIndex {
             try flush()
         }
         replaced = true
+        snapshot = entries
         rows = next
     }
 }
