@@ -278,6 +278,7 @@ final class HistoryLibrary {
                 if let index = entries.firstIndex(where: { $0.id == id }) {
                     var updated = entries[index]
                     updated.text = text
+                    updated.mode = "Voice to text"
                     updated.modelName = request.model.name
                     updated.processingDuration = ProcessInfo.processInfo.systemUptime - start
                     entries[index] = updated

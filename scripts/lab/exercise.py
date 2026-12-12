@@ -44,8 +44,8 @@ out = Path('expected.json').resolve()
 out.write_text(json.dumps(expected))
 required = ['ready', 'capture', 'switch-at-stop', 'switch-in-flight', 'concurrent-history',
             'cancel-inference', 'recovery', *(f'cancels-{n}' for n in range(200, 1001, 200)),
-            'devices', 'menu-settings-input', 'settings-1', 'settings-2', 'settings-3', 'quit']
-env = dict(os.environ, EXPECTED=str(out), PCM=str(audio),
+            'engine-exit', 'retry-failed-take', 'devices', 'menu-settings-input', 'settings-1', 'settings-2', 'settings-3', 'quit']
+env = dict(os.environ, EXPECTED=str(out), PCM=str(audio), LAB_FAULT=str(Path("fail-once").resolve()),
            LIGHTTTS_TEST_AUDIO=str(Path('short.wav').resolve()), LIGHTTTS_TEST_PASTE='1',
            LAB_HISTORY=str(Path('history').resolve()))
 env.pop('LIGHTTTS_TEST_MODEL', None)
@@ -102,10 +102,13 @@ try:
                                              stillPresent=state.returncode == 0))
         raise AssertionError('left a child running')
     data = json.loads(Path('history/history.json').read_text())
-    assert len(data) == 3
+    assert len(data) == len({v['id'] for v in data}) == 4
+    assert Path('fail-once.read').read_bytes() == audio.read_bytes()
     assert all(item['text'] == expected['whisper-tiny.en'] for item in data)
-    assert len(list(Path('history/Recordings').glob('*.wav'))) == 3
-    report('exercise.passed', dict(cancels=1000, rewrites=1, saved=3, model_count=2, orphaned=0))
+    files = list(Path('history/Recordings').glob('*.wav'))
+    assert len(files) == 4 and {f.name for f in files} == {v['audioFile'] for v in data}
+    assert all(f.read_bytes()[44:] == audio.read_bytes() for f in files)
+    report('exercise.passed', dict(cancels=1000, rewrites=2, saved=4, helperFaults=1, recovered=1, model_count=2, orphaned=0))
 finally:
     if child.poll() is None:
         child.kill()

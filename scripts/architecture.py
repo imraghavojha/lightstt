@@ -25,7 +25,12 @@ forbid(app/'AppController.swift', [
     'HistoryPersistence\\(', 'nonisolated\\(unsafe\\)', 'pushOwnsRecording', 'mouseOwnsRecording',
     r'\b(AVAudioPlayer|HistoryArchive|RecordingWAV)\b', r'\b(archive|historyPlayer|segmentStop)\b',
     r'\b(history|entries)\s*(?:\.\s*(insert|remove|append)|=(?!=))', r'\bmodelSession\.historyRequest',
+    r'\bengine\.transcribe\(', r'\bAudioProcessing\.apply\(', r'\binsertionService\.deliver\(',
     r'\bgeneration\s*\+=', r'\bstate\s*=\s*"',
+])
+forbid(app/'Recording/StoppedTake.swift', [
+    r'\b(HistoryArchive|HistoryPersistence|NSPasteboard|NSPanel|HelperEngine|AppController)\b',
+    r'\b(session|modelSession)\.',
 ])
 for path in (app/'Views').rglob('*.swift'):
     forbid(path, [r'InputDevice\.(available|systemDefault)', r'AudioUnit(Set|Get)Property',

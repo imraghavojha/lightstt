@@ -60,6 +60,7 @@ import Darwin
     var recordingPanelJoinsSpaces: Bool { popup.joinsSpaces }
     private let hotkey = HotkeyMonitor()
     private var processing: Task<Void, Never>?
+    private var stoppedTake: StoppedTake?
     private var sessionAutoPaste = true
     private var testAudio: [Float]?
     private var defaultsObserver: NSObjectProtocol?
@@ -311,13 +312,12 @@ import Darwin
         let rawSamples = testAudio ?? finishedCapture?.pcm.samples ?? []
         LaunchTrace.mark("capture-stopped")
         let elapsed = Date().timeIntervalSince(started)
-        let recordingDate = started, recordDuration = Double(rawSamples.count) / 16000
         if inputStatus != nil { inputStatus = nil }
         if finishedCapture?.interrupted == true {
             interrupted(finishedCapture, from: inputName, reason: "The audio stream was interrupted.")
             return
         }
-        let processingStart = Date()
+        let processingStart = ProcessInfo.processInfo.systemUptime
         // The capture queue already owns hardware teardown. Only the sealed samples
         // are available to this transcription.
         LaunchTrace.mark("stop-setup-start")
@@ -338,68 +338,46 @@ import Darwin
         LaunchTrace.mark("model-check-start")
         let request = modelSession.claimAtStop()
         LaunchTrace.mark("model-check-end")
+        let take = StoppedTake(
+            request: request, focus: stopFocus, autoPaste: sessionAutoPaste, inputName: inputName,
+            started: started, processingStart: processingStart, samples: rawSamples,
+            archiveAudio: self.isTestAudio ? nil : rawSamples
+        ) { [weak self] in self?.recordings.commit($0, samples: $1) }
+        stoppedTake = take
         LaunchTrace.mark("processing-task-enqueued")
         processing = Task { [finishedCapture] in
             defer { withExtendedLifetime(finishedCapture) {} }
             guard !Task.isCancelled, current == generation else { return }
             LaunchTrace.mark("processing-task-start")
             do {
-                guard let request else { throw SpeechError.model("Download a model in Models settings first.") }
-                let model = request.model
-                let configuration = request.configuration
-                if modelSession.engine.snapshot.loaded != configuration {
-                    session.advance(.loading, for: current)
-                    try await modelSession.engine.prepare(configuration)
-                    try Task.checkCancellation(); guard current == generation else { return }
-                    session.advance(.processing, for: current)
-                }
-                try Task.checkCancellation(); guard current == generation else { return }
-
-                let remove = UserDefaults.standard.bool(forKey: "removeSilence"), normalize = UserDefaults.standard.bool(forKey: "normalizeAudio")
-                LaunchTrace.mark("audio-processing-start")
-                let samples: [Float]
-                if remove || normalize {
-                    samples = await Task.detached(priority: .userInitiated) { AudioProcessing.apply(rawSamples, removeSilence: remove, normalize: normalize) }.value
-                } else { samples = rawSamples }
-                try Task.checkCancellation()
+                let result = try await take.run(
+                    engine: modelSession.engine, insertion: insertionService,
+                    fixtureOnly: isTestAudio && ProcessInfo.processInfo.environment["LIGHTTTS_TEST_PASTE"] != "1",
+                    isCurrent: { [weak self] in
+                        guard let self else { return false }
+                        return self.generation == current && self.processing?.isCancelled == false
+                    },
+                    stage: { self.session.advance($0, for: current) },
+                    claim: { self.session.claimDelivery(for: current) })
                 guard current == generation else { return }
-                LaunchTrace.mark("audio-processing-end")
-                guard !samples.isEmpty else { if current == generation { dismissSilently() }; return }
-                LaunchTrace.mark("inference-start")
-                let text = try await modelSession.engine.transcribe(PCM16k(samples: samples), using: configuration, purpose: .live)
-                LaunchTrace.mark("inference-finished")
-
-                guard current == generation else { return }
-                guard !text.isEmpty else { dismissSilently(); return }
-                if ProcessInfo.processInfo.environment["LIGHTTTS_TEST_AUDIO"] != nil && ProcessInfo.processInfo.environment["LIGHTTTS_TEST_PASTE"] != "1" {
-                    print("LIGHTTTS_TEST transcription completed, samples: \(samples.count)")
-                    session.advance(.done, for: generation)
-                    try? await Task.sleep(nanoseconds: 150_000_000); if current == generation { hide() }
-                    return
+                switch result {
+                case .noSpeech: dismissSilently()
+                case .fixture(let count):
+                    print("LIGHTTTS_TEST transcription completed, samples: \(count)")
+                    session.advance(.done, for: current)
+                    try? await Task.sleep(nanoseconds: 150_000_000)
+                    if current == generation { hide() }
+                case .completed(let outcome):
+                    LaunchTrace.mark(outcome.delivery == .copied ? "clipboard-verified" : "delivery-finished")
+                    finishDelivery(warning: outcome.warning, copied: outcome.delivery == .copied)
                 }
-                guard session.claimDelivery(for: current) else { return }
-                var item = HistoryEntry(text: text, date: recordingDate)
-                item.inputName = inputName; item.recordingDuration = recordDuration; item.modelName = model.name; item.processingDuration = Date().timeIntervalSince(processingStart); item.mode = "Voice to text"
-                stopFocus.receipt.onSubmit = { [weak self] in
-                    guard let self, self.generation == current else { return }
-                    self.recordings.commit(item, samples: self.isTestAudio ? nil : rawSamples)
-                }
-                LaunchTrace.mark("paste-start")
-                let outcome = await insertionService.deliver(text, to: stopFocus, autoPaste: sessionAutoPaste) {
-                    current == self.generation && self.processing?.isCancelled != true
-                }
-                LaunchTrace.mark("paste-end")
-                try Task.checkCancellation(); guard current == generation, outcome.delivery != .skipped else { return }
-                let pasteWarning = outcome.warning
-                let copied = outcome.delivery == .copied
-
-                LaunchTrace.mark(outcome.delivery == .copied ? "clipboard-verified" : "delivery-finished")
-                if !stopFocus.receipt.submitted { stopFocus.receipt.submit() }
-                finishDelivery(warning: pasteWarning, copied: copied)
-
-
             } catch { if current == generation { fail(error.localizedDescription) } }
         }
+    }
+
+    private func retireTake() {
+        stoppedTake?.retire(recover: false)
+        stoppedTake = nil
     }
 
     // Delivery is the ownership boundary: cancellation after this point cannot
@@ -410,6 +388,7 @@ import Darwin
     }
 
     private func finishDelivery(warning: String?, copied: Bool) {
+        retireTake()
         panelDeadline?.cancel()
         processing = nil
         popup.hide()
@@ -440,6 +419,7 @@ import Darwin
     }
 
     private func finishSession(abortInference: Bool, failure: String? = nil) {
+        retireTake()
         panelDeadline?.cancel()
         endDucking()
         if abortInference { unloadEngine() }
@@ -456,6 +436,7 @@ import Darwin
     }
 
     private func hide() {
+        retireTake()
         if session.stage != .idle { session.invalidate() }
         processing = nil
         if !quitting { modelSession.warmOnAC() }
@@ -471,7 +452,8 @@ import Darwin
     private func unloadEngine() { modelSession.engine.invalidate(modelID: nil) }
     func fail(_ text: String) {
         Diagnostics.shared.record(.failure)
-        finishSession(abortInference: processing != nil, failure: text)
+        let recovered = stoppedTake?.retire(recover: true) == true
+        finishSession(abortInference: processing != nil, failure: recovered ? text + " Check Library to recover the recording." : text)
         let current = generation
         panelDeadline = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 4_000_000_000)

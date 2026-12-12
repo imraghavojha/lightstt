@@ -54,3 +54,14 @@ replace('HelperEngine.swift', 'LaunchTrace.mark("helper-request-write-end")',
                         if action == "transcribe" {
                             DispatchQueue.main.async { HostedInteraction.sent() }
                         }''')
+replace('../LightTTSEngine/Helper.swift', 'trace("helper-pcm-read-end")',
+        '''trace("helper-pcm-read-end")
+                    if let path = ProcessInfo.processInfo.environment["LAB_FAULT"],
+                        FileManager.default.fileExists(atPath: path) {
+                        let marker = URL(fileURLWithPath: path)
+                        let expected = try Data(contentsOf: marker)
+                        guard samples.withUnsafeBytes({ expected.elementsEqual($0) })
+                        else { exit(66) }
+                        try FileManager.default.moveItem(at: marker, to: marker.appendingPathExtension("read"))
+                        exit(65)
+                    }''')
