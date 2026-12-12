@@ -35,6 +35,8 @@
     if (command == '?') { [self reply]; return; }
     if (command == 'u') {
         playing = YES; [self announce]; playing = NO; [self announce];
+    } else if (command == 'v') {
+        track++;
     } else if (command == 't') {
         track++;
         scenario = 'a';

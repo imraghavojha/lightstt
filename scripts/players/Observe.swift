@@ -118,7 +118,9 @@ enum Observe {
         report("authorized", authorization)
         guard authorization == [Int](repeating: 1, count: processes) else { return 42 }
         var errors = 0
-        for code: Character in ["a", "d", "p", "u", "t", "s", "r", "e", "i", "j", "n", "a"] {
+        for code: Character in [
+            "a", "d", "p", "u", "t", "s", "r", "e", "i", "j", "n", "v", "z", "a",
+        ] {
             var paused = 0
             var resumed = 0
             var unconfirmed = 0
@@ -127,7 +129,7 @@ enum Observe {
             player.onUnconfirmedResume = { unconfirmed += 1 }
             let name = String(code)
             let mode: Character = ["u", "t", "s"].contains(code) ? "a" : code
-            first.command(mode)
+            first.command(code == "v" || code == "z" ? "n" : mode)
             second.command(code == "a" ? "a" : "p")
             Thread.sleep(forTimeInterval: 0.08)
             gate.setOperation(gate.start())
@@ -135,7 +137,7 @@ enum Observe {
             do { try session.begin() } catch { failed = true }
             let active = first.command("?")
             let other = second.command("?")
-            if ["u", "t", "s"].contains(code) { first.command(code) }
+            if ["u", "t", "s", "v", "z"].contains(code) { first.command(code == "z" ? "t" : code) }
             Thread.sleep(forTimeInterval: 0.12)
             gate.setOperation(gate.stop())
             session.end()
@@ -144,7 +146,7 @@ enum Observe {
             let otherEnd = second.command("?")
             let expectedFailure = code == "e" || code == "i"
             let changed = !expectedFailure && code != "p"
-            let shouldResume = changed && !["u", "t", "s"].contains(code)
+            let shouldResume = changed && !["u", "t", "s", "v", "z"].contains(code)
             let paired = code == "a" ? processes - 1 : 0
             let requested = shouldResume ? 1 : 0
             let restored = shouldResume && code != "j" ? 1 : 0
