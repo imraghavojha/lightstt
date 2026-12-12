@@ -1,7 +1,7 @@
 name: Apple Silicon experiments
 on:
   push:
-    branches: [cloud/lightstt-lab-dec12, cloud/lightstt-encoder-dec12, cloud/lightstt-native-dec12, cloud/lightstt-dictation-dec12, cloud/lightstt-media-dec12]
+    branches: [cloud/lightstt-render-dec12, cloud/lightstt-lab-dec12, cloud/lightstt-encoder-dec12, cloud/lightstt-native-dec12, cloud/lightstt-dictation-dec12, cloud/lightstt-media-dec12]
 permissions:
   contents: read
 jobs:
@@ -171,3 +171,12 @@ jobs:
         with:
           persist-credentials: false
       - run: scripts/players/run.sh --port
+  settings:
+    if: contains(github.event.head_commit.message, '[settings]')
+    runs-on: macos-26
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/render/trial.sh
