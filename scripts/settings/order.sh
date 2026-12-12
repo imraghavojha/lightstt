@@ -16,4 +16,4 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 PLIST
 swiftc -O -parse-as-library scripts/settings/Order.swift -o "$app/Contents/MacOS/Order"
 codesign --force --sign - "$app"
-"$app/Contents/MacOS/Order" 2>/dev/null
+"$app/Contents/MacOS/Order" "$@" 2>/dev/null
