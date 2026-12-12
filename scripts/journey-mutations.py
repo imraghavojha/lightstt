@@ -26,7 +26,7 @@ for name, old, new, reason in changes:
     assert code.count(old) == 1
     modified.write_text(code.replace(old, new))
     test = directory / 'test'
-    subprocess.run(['swiftc', '-parse-as-library',
+    subprocess.run(['swiftc', '-whole-module-optimization', '-Onone', '-parse-as-library',
                     *[modified if path == source else path for path in files], '-o', test],
                    timeout=120, check=True)
     result = subprocess.run([test, '--count', '500'], timeout=30, capture_output=True)

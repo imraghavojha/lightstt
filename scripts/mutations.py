@@ -40,7 +40,7 @@ for file, before, after, invariant in [
     mutant = tmp/file
     mutant.write_text(code.replace(before, after))
     binary = tmp/'mutated'
-    subprocess.run(['swiftc', '-parse-as-library', *[mutant if f == source else f for f in files],
+    subprocess.run(['swiftc', '-whole-module-optimization', '-Onone', '-parse-as-library', *[mutant if f == source else f for f in files],
                     '-o', binary], check=True, timeout=120)
     run = subprocess.run([binary], timeout=20, capture_output=True)
     if not run.returncode or invariant.encode() not in run.stderr:
