@@ -83,7 +83,7 @@ public final class InsertionService: InsertionServicing {
                         allowClipboardHistory: settings.allowClipboardHistory,
                         isCurrent: current)
                     if send {
-                        try target.sendReturn(
+                        try await target.sendReturn(
                             isCurrent: current
                         )
                     }
@@ -91,7 +91,17 @@ public final class InsertionService: InsertionServicing {
                 }.value
                 guard started else { return InsertionOutcome(delivery: .skipped) }
             } catch {
-                if focus.receipt.submitted { return InsertionOutcome(delivery: .posted) }
+                if focus.receipt.submitted {
+                    if send && isCurrent() {
+                        Diagnostics.shared.record(.returnWithheld)
+                        return InsertionOutcome(
+                            delivery: .posted,
+                            warning:
+                                "Return was withheld. Check the pasted text before sending. A copy is in Library."
+                        )
+                    }
+                    return InsertionOutcome(delivery: .posted)
+                }
                 if let reason = error as? FocusError {
                     switch reason {
                     case .cancelled: return InsertionOutcome(delivery: .skipped)

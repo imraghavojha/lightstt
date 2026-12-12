@@ -4,7 +4,7 @@ public protocol TextTarget: AnyObject, Sendable {
     func paste(
         _ text: String, restoreClipboard: Bool, allowClipboardHistory: Bool, isCurrent: () -> Bool)
         throws
-    func sendReturn(isCurrent: () -> Bool) throws
+    func sendReturn(isCurrent: () -> Bool) async throws
 }
 
 public struct FocusResult: Sendable {
@@ -35,8 +35,15 @@ public struct FocusResult: Sendable {
     public init(mayPublish: @escaping @MainActor () -> Bool = { true }) {
         self.mayPublish = mayPublish
     }
-    public func submit() {
+    private var observation: PasteObservation?
+    public func observedPaste() async -> Bool {
+        guard submitted, let observation else { return false }
+        return await observation.confirmation()
+    }
+
+    public func submit(observing observation: PasteObservation? = nil) {
         guard !submitted else { return }
+        self.observation = observation
         submitted = true
         onSubmit?()
         onSubmit = nil

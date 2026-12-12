@@ -84,7 +84,9 @@ final class FocusTarget: @unchecked Sendable {
     private func frontmostPID() -> pid_t? {
         NSWorkspace.shared.frontmostApplication?.processIdentifier
     }
-    func sendReturn(isCurrent: () -> Bool = { true }) throws {
+    func sendReturn(isCurrent: () -> Bool = { true }) async throws {
+        guard isCurrent() else { throw FocusError.cancelled }
+        guard await receipt?.observedPaste() == true else { throw FocusError.unconfirmed }
         guard isCurrent() else { throw FocusError.cancelled }
         try requireSafeFocus()
         guard isCurrent() else { throw FocusError.cancelled }
@@ -95,6 +97,7 @@ final class FocusTarget: @unchecked Sendable {
             guard let down = CGEvent(keyboardEventSource: source, virtualKey: 36, keyDown: true),
                   let up = CGEvent(keyboardEventSource: source, virtualKey: 36, keyDown: false) else { throw FocusError.eventCreationFailed }
             for event in [down, up] { event.flags = []; event.post(tap: .cghidEventTap) }
+            Diagnostics.shared.record(.returnPosted)
         }
     }
     func paste(_ text: String, restoreClipboard: Bool, allowClipboardHistory: Bool, isCurrent: () -> Bool = { true }) throws {
@@ -115,23 +118,26 @@ final class FocusTarget: @unchecked Sendable {
               let keyUp = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: false) else { throw FocusError.eventCreationFailed }
         keyDown.flags = .maskCommand; keyUp.flags = .maskCommand
         let before = stopDisposition == .editable ? element.flatMap(AccessibilityReadback.snapshot) : nil
-        try DispatchQueue.main.sync {
+        let observation = try DispatchQueue.main.sync { () throws -> PasteObservation? in
             guard isCurrent() else { throw FocusError.cancelled }
             guard frontmostPID() == pid, !IsSecureEventInputEnabled() else { throw FocusError.changed }
             try ClipboardSession.shared.publish(text, allowClipboardHistory: allowClipboardHistory,
                                                 capture: snapshot, receipt: receipt)
             keyDown.post(tap: .cgAnnotatedSessionEventTap)
             Diagnostics.shared.record(.pastePosted)
-            receipt?.submit()
+            let observation = before.map { _ in
+                PasteObservation { matched in
+                    Diagnostics.shared.record(matched ? .pasteObserved : .pasteUnconfirmed)
+                }
+            }
+            receipt?.submit(observing: observation)
+            return observation
         }
         Thread.sleep(forTimeInterval: 0.01)
         keyUp.post(tap: .cgAnnotatedSessionEventTap)
-        guard let before, element != nil else {
+        guard let before, let observation, element != nil else {
             Diagnostics.shared.record(.pasteUnconfirmed)
             return
-        }
-        let observation = PasteObservation { matched in
-            Diagnostics.shared.record(matched ? .pasteObserved : .pasteUnconfirmed)
         }
         observation.observe { [self] ticket in
             guard let element, ticket.current, frontmostPID() == pid else { return .rejected }

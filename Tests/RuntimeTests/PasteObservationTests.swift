@@ -50,3 +50,36 @@ final class PasteObservationTests: XCTestCase {
         XCTAssertEqual(recorder.results, [false])
     }
 }
+
+extension PasteObservationTests {
+    @MainActor
+    func testReturnRequiresMatchingEvidenceForThisSubmission() async {
+        let first = SubmissionReceipt()
+        first.submit()
+        let unobserved = await first.observedPaste()
+        XCTAssertFalse(unobserved)
+        for desired in [false, true] {
+            let observation = PasteObservation { _ in }
+            let ticket = SubmissionReceipt()
+            ticket.submit(observing: observation)
+            let wrong = PasteObservation { _ in }
+            ticket.submit(observing: wrong)
+            wrong.observe { _ in desired ? .rejected : .observed }
+            observation.observe { _ in desired ? .observed : .rejected }
+            let observed = await ticket.observedPaste()
+            XCTAssertEqual(observed, desired)
+            let again = await ticket.observedPaste()
+            XCTAssertEqual(again, desired)
+        }
+    }
+    @MainActor
+    func testUnresponsiveTargetCannotBlockShiftToSend() async {
+        let ticket = SubmissionReceipt()
+        let observation = PasteObservation(duration: .milliseconds(65)) { _ in }
+        ticket.submit(observing: observation)
+        let began = DispatchTime.now().uptimeNanoseconds
+        let observed = await ticket.observedPaste()
+        XCTAssertFalse(observed)
+        XCTAssertLessThan(DispatchTime.now().uptimeNanoseconds - began, 1_000_000_000)
+    }
+}

@@ -112,6 +112,12 @@ enum PasteExercise {
             require(
                 count("pasteObserved") == (["late", "normal", "cancel"].contains(mode) ? 1 : 0))
         }
+        if send {
+            let sent = ["normal", "late"].contains(mode)
+            require(count("returnPosted") == (sent ? 1 : 0))
+            require(count("returnWithheld") == (["drop", "corrupt"].contains(mode) ? 1 : 0))
+            if mode == "drop" || mode == "corrupt" { require(outcome.warning != nil) }
+        }
         exit(0)
     }
 

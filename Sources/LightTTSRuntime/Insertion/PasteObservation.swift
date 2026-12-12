@@ -9,7 +9,8 @@ public final class PasteObservation: @unchecked Sendable {
     private let timeout: DispatchSourceTimer
     private let deadline: DispatchTime
     private let record: @Sendable (Bool) -> Void
-    private var finished = false
+    private var confirmed: Bool?
+    private var waiter: CheckedContinuation<Bool, Never>?
     private let queue = DispatchQueue.global(qos: .userInitiated)
 
     public init(
@@ -25,18 +26,37 @@ public final class PasteObservation: @unchecked Sendable {
     }
 
     public var current: Bool {
-        lock.withLock { !finished && DispatchTime.now() < deadline }
+        lock.withLock { confirmed == nil && DispatchTime.now() < deadline }
     }
 
     private func finish(_ observed: Bool) {
+        let result = observed && DispatchTime.now() < deadline
+        var continuation: CheckedContinuation<Bool, Never>?
         let first = lock.withLock {
-            guard !finished else { return false }
-            finished = true
+            guard confirmed == nil else { return false }
+            confirmed = result
+            continuation = waiter
+            waiter = nil
             return true
         }
         guard first else { return }
         timeout.cancel()
-        record(observed && DispatchTime.now() < deadline)
+        record(result)
+        continuation?.resume(returning: result)
+    }
+
+    /// Only Shift-to-send waits. The normal paste path remains nonblocking.
+    /// The existing deadline settles this wait even if AX never replies.
+    public func confirmation() async -> Bool {
+        await withCheckedContinuation { result in
+            let settled: Bool? = lock.withLock {
+                if let confirmed { return confirmed }
+                guard waiter == nil else { return false }
+                waiter = result
+                return nil
+            }
+            if let settled { result.resume(returning: settled) }
+        }
     }
 
     public func observe(
