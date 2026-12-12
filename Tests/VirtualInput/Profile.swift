@@ -120,6 +120,7 @@ import LightTTSRuntime
         }
         let originalName = inventory()
         check(originalName != nil)
+        record("begin", [0])
         lookupCost()
         var failures = 0
         let actions = ["rename", "reset", "remove", "add", "sleep", "wake"]
@@ -127,7 +128,9 @@ import LightTTSRuntime
             let expected =
                 index % 2 == 1
                 ? originalName : (index == 0 ? "Updated profile" : "Unavailable microphone")
+            record("request", [index, 0])
             change(cmd)
+            record("request", [index, 1])
             let start = ProcessInfo.processInfo.systemUptime
             func ms() -> Int { Int((ProcessInfo.processInfo.systemUptime - start) * 1000) }
             for _ in 0..<100 {
@@ -140,6 +143,7 @@ import LightTTSRuntime
                 if inventory() == expected { break }
                 try! await Task.sleep(nanoseconds: 20_000_000)
             }
+            record("request", [index, 2])
             let visible = menu.signalMenu().items.filter { $0.state == .on }
             let menuOK =
                 visible.count == 1 && visible.first?.title == expected

@@ -75,7 +75,7 @@ if len(sys.argv) == 2:
     sys.exit(0)
 
 program = sys.argv[2]
-result = subprocess.run(
+result = subprocess.Popen(
     [
         program,
         "--ui-fixture",
@@ -89,13 +89,49 @@ result = subprocess.run(
         "Mini",
     ],
     env=dict(os.environ, VIRTUAL_RUNNER="yes", LIGHTTTS_TEST_MODEL="uninstalled"),
-    capture_output=True,
-    timeout=145,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.DEVNULL,
 )
+try:
+    stdout, _ = result.communicate(timeout=145)
+except subprocess.TimeoutExpired as exc:
+    # Keep the last verified fixture event, even on a deadlock. Only count
+    # known frame names from our own app. Never export a crash dump or stack.
+    for line in (exc.stdout or b"").splitlines():
+        if re.fullmatch(rb"LAB signals\.[a-z]+ \[[0-9, \-]+\]", line):
+            print(line.decode(), flush=True)
+    try:
+        report = Path(sys.argv[1]) / "hang.txt"
+        stack = subprocess.run(
+            ["sample", str(result.pid), "1", "-file", str(report)], capture_output=True, timeout=10
+        )
+        if stack.returncode == 0:
+            symbols = [
+                "AudioObjectGetPropertyData",
+                "AudioObjectSetPropertyData",
+                "AddPropertyListener",
+                "RemovePropertyListener",
+                "InputInventoryReader",
+                "Task.sleep",
+                "Profile.change",
+                "Profile.readback",
+                "Profile.lookupCost",
+                "InputCatalogue.refresh",
+                "InputDeviceDescriptor",
+                "SignalExercise.wait",
+                "CGEvent",
+                "dispatch_sync",
+                "mach_msg",
+                "Profile.run",
+            ]
+            summary = report.read_text(errors="replace")
+            print("LAB signals.stacks", [summary.count(k) for k in symbols], flush=True)
+    finally:
+        result.kill()
+        result.wait()
+    raise AssertionError("virtual input deadline") from None
 rows = [
-    line
-    for line in result.stdout.splitlines()
-    if re.fullmatch(rb"LAB signals\.[a-z]+ \[[0-9, \-]+\]", line)
+    line for line in stdout.splitlines() if re.fullmatch(rb"LAB signals\.[a-z]+ \[[0-9, \-]+\]", line)
 ]
 for line in rows:
     print(line.decode())
