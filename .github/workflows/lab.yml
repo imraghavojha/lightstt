@@ -265,3 +265,16 @@ jobs:
       - run: scripts/virtual/oracle.sh
       - run: scripts/virtual/fixture.sh
       - run: scripts/virtual/run.sh
+  virtual-speech:
+    if: contains(github.event.head_commit.message, '[virtual-speech]')
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/virtual/fixture.sh speech
+      - run: python3 scripts/lab/model.py
+      - run: scripts/virtual/speech.sh
+      - if: always()
+        run: python3 scripts/lab/model.py
