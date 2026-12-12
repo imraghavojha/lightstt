@@ -52,7 +52,7 @@ for run, name in enumerate(["main", "control", "trial", "trial", "control", "mai
             time.sleep(duration)
             c = sample(p.pid)
             p.stdin.write(b"S\n")
-            stop, end, frames, nonzero, levels, first, *signature = expect(p, 3)
+            stop, end, frames, nonzero, levels, first, clock, *signature = expect(p, 3)
             d = sample(p.pid)
             signal = int(signature[-1] if signature else nonzero > 7000)
             report(
@@ -73,6 +73,8 @@ for run, name in enumerate(["main", "control", "trial", "trial", "control", "mai
                     delta(a, b),
                     delta(b, c, 60 / duration),
                     delta(c, d),
+                    clock,
+                    signature,
                 ],
             )
             if name != "main":

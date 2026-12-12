@@ -73,9 +73,9 @@ final class HALInput: @unchecked Sendable {
         var property = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyIOProcStreamUsage,
             mScope: kAudioDevicePropertyScopeInput, mElement: kAudioObjectPropertyElementMain)
-        var usage = AudioHardwareIOProcStreamUsage()
         let expected = unsafeBitCast(registration, to: UnsafeMutableRawPointer.self)
-        usage.mIOProc = expected
+        var usage = AudioHardwareIOProcStreamUsage(
+            mIOProc: expected, mNumberStreams: 1, mStreamIsOn: 0)
         var bytes = UInt32(MemoryLayout.size(ofValue: usage))
         guard AudioObjectGetPropertyData(id, &property, 0, nil, &bytes, &usage) == noErr,
             bytes == MemoryLayout.size(ofValue: usage), usage.mIOProc == expected,

@@ -27,3 +27,8 @@ if legacy:
     )
 else:
     insert("AudioCapture.swift", "try unit.start()", "        SealProbe.observe(unit.device,deviceUID)")
+    insert(
+        "Platform/macOS/Capture/HALInput.swift",
+        "if status != .timedOut {",
+        "            SealProbe.clock(render.clock.advanced,render.clock.reversed)",
+    )
