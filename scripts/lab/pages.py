@@ -68,6 +68,8 @@ else:
             raise RuntimeError("sidebar selection, window or visibility failure")
         if re.fullmatch(rb"PAGES [0-9]+ [0-9]+ [0-9]+ [0-9]+\n", line):
             info = list(map(int, line.split()[1:]))
+        if re.fullmatch(rb"TIMES(?: [0-9]+)+\n", line):
+            report("pages.times", list(map(int, line.split()[1:])))
         if re.fullmatch(rb"HEAP [0-9]+ [0-9]+ [0-9]+\n", line):
             heap = list(map(int, line.split()[1:]))
             report("pages.snapshot", info + heap + rounded(sample(child.pid)))
@@ -79,4 +81,8 @@ else:
             if len(seq) == 48:
                 stop = time.monotonic() + 30
     assert child.wait(timeout=30) == 0
-    assert seq == [[mode, i] for mode in [0, 1, 2, 3, 4, 5, 1, 0] for i in range(5, 31, 5)]
+    assert seq == [
+        [mode, i]
+        for mode in ([0, 1, 2, 3, 3, 2, 1, 0] if os.getenv("PAGE_MODES") else [0, 1, 2, 3, 4, 5, 1, 0])
+        for i in range(5, 31, 5)
+    ]

@@ -7,6 +7,7 @@ src="$tmp/source"
 mkdir -p "$src"
 git archive HEAD | tar -x -C "$src"
 python3 scripts/lab/pages.py "$tmp" patch
+if [[ -n "${PAGE_MODES:-}" ]]; then python3 scripts/lab/window_retention.py "$tmp"; fi
 clang -O2 -fobjc-arc -dynamiclib -framework Foundation scripts/lab/resources.m -o "$tmp/resources.dylib"
 clang -O2 -c "$root/scripts/lab/heap.c" -o "$tmp/heap.o"
 sed -i '' 's/^swift build -c "\$CONFIG"$/swift build -c "$CONFIG" -Xlinker "$LAB_HEAP"/' "$src/scripts/build-app.sh"
