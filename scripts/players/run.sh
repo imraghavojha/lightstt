@@ -25,11 +25,26 @@ for id in solo ensemble; do
 PLIST
     codesign --force --sign - "$tmp/$id.app"
 done
-python3 - "$tmp/Observe" "$tmp/solo.app/Contents/MacOS/Player" "$tmp/ensemble.app/Contents/MacOS/Player" <<'PY'
+app="$tmp/Observer.app/Contents"
+mkdir -p "$app/MacOS"
+cp "$tmp/Observe" "$app/MacOS/Observe"
+cat > "$app/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>test.lighttts.playerstudy</string>
+<key>CFBundleExecutable</key><string>Observe</string>
+<key>CFBundleName</key><string>Lab observer</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>NSAppleEventsUsageDescription</key><string>Check silent test player behavior.</string>
+<key>LSUIElement</key><true/>
+</dict></plist>
+PLIST
+codesign --force --sign - "$tmp/Observer.app"
+python3 - "$app/MacOS/Observe" "$tmp/solo.app/Contents/MacOS/Player" "$tmp/ensemble.app/Contents/MacOS/Player" <<'PY'
 import subprocess, sys, re
 out=subprocess.run(sys.argv[1:],capture_output=True,timeout=75)
 for line in out.stdout.splitlines():
-    if re.fullmatch(rb'LAB player\.[a-z]+ \[[0-9, ]+\]',line):
+    if re.fullmatch(rb'LAB player\.[a-z]+ \[[0-9, -]+\]',line):
         print(line.decode(),flush=True)
 assert out.returncode==0, f'player state comparison {out.returncode}'
 PY

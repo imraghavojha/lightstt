@@ -57,6 +57,14 @@ enum Observe {
             let app = NSRunningApplication(processIdentifier: receiver.process.processIdentifier)
             let running = NSRunningApplication.runningApplications(withBundleIdentifier: identifier)
             let pid = receiver.process.processIdentifier
+            let byName = NSAppleEventDescriptor(bundleIdentifier: identifier)
+            let byPid = NSAppleEventDescriptor(processIdentifier: pid)
+            let statuses = [byName, byPid].map { target in
+                Int(
+                    AEDeterminePermissionToAutomateTarget(
+                        target.aeDesc, typeWildCard, typeWildCard, false))
+            }
+            report("preflight", statuses)
             let matched = running.filter { $0.processIdentifier == pid }
             report(
                 "registration",
