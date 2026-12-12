@@ -9,7 +9,7 @@ import select
 import subprocess
 import time
 
-from resources import report, rounded, sample
+from resources import report, rounded, sample, cpu_unit
 
 assert os.environ["RUNNER_ENVIRONMENT"] == "github-hosted"
 children = ctypes.CDLL("./children.dylib")
@@ -98,6 +98,11 @@ try:
         assert next(it) == f"CHECK settled-{i}".encode()
         rows = measure()
         assert len(rows) == 2, "missing or extra resident engine"
+        reaped = (ctypes.c_uint64 * 3)()
+        assert children.retired(app.pid, reaped) == 0
+        retired = [reaped[0] * cpu_unit / 1e6, reaped[1], reaped[2]]
+        total = [sum(parts) for parts in zip(retired, rows[0][:3], rows[1][:3])]
+        report("rotation.billed", [n, rounded(retired), rounded(total)])
         report(
             "rotation.row",
             [n, mode, model, elapsed, ready, rounded(peak), *[rounded(row) for row in rows]],
