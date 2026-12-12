@@ -246,3 +246,12 @@ jobs:
         with:
           persist-credentials: false
       - run: scripts/relief/run.sh
+  settings-cost:
+    if: contains(github.event.head_commit.message, '[settings-cost]')
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/relief/sections.sh
