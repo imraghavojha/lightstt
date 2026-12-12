@@ -2,6 +2,17 @@
 set -euo pipefail
 [[ "$GITHUB_ACTIONS" == true && "$RUNNER_ENVIRONMENT" == github-hosted && $(uname -m) == arm64 ]]
 [[ "$(sysctl -n hw.model)" == VirtualMac* ]]
+# The release helper uses SpeechAnalyzer behind a runtime availability check.
+# Select a compatible installed SDK for this process even on the older OS image.
+if (( $(xcrun --sdk macosx --show-sdk-version | cut -d. -f1) < 26 )); then
+    for toolchain in /Applications/Xcode_26*.app/Contents/Developer; do
+        [[ -d $toolchain ]] || continue
+        export DEVELOPER_DIR="$toolchain"
+        if (( $(xcrun --sdk macosx --show-sdk-version | cut -d. -f1) >= 26 )); then break; fi
+    done
+fi
+xcodebuild -version
+(( $(xcrun --sdk macosx --show-sdk-version | cut -d. -f1) >= 26 ))
 tmp=$(mktemp -d)
 git archive HEAD Sources Tests Package.swift Package.resolved scripts/build-app.sh | tar -xC "$tmp"
 python3 scripts/settings/control.py "$tmp"

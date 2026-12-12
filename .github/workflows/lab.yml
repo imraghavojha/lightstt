@@ -554,3 +554,12 @@ jobs:
         with:
           persist-credentials: false
       - run: scripts/settings/run.sh
+  order:
+    if: contains(github.event.head_commit.message, '[order-accessory]')
+    runs-on: macos-26
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/settings/order.sh
