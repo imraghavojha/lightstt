@@ -581,3 +581,12 @@ jobs:
         with:
           persist-credentials: false
       - run: PAGE_MODES=1 scripts/lab/pages.sh
+  hal-growth:
+    if: contains(github.event.head_commit.message, '[hal-growth]')
+    runs-on: macos-26
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: GROWTH_CASE=hal_growth scripts/lab/phase.sh
