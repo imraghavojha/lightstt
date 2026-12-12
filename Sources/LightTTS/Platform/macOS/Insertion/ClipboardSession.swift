@@ -56,8 +56,13 @@ final class ClipboardSession: TranscriptClipboard {
     nonisolated static func capture(_ board: NSPasteboard, restore: Bool) throws -> Capture {
         let count = board.changeCount
         guard restore else { return Capture(count: count, original: nil) }
-        let original: Snapshot = try (board.pasteboardItems ?? []).map { item in
-            try item.types.map { type in
+        // AppKit returns nil for a failed read and an empty array for a
+        // successful read with no items. Never replace an unknown original.
+        guard let items = board.pasteboardItems else { throw FocusError.clipboardUnavailable }
+        let original: Snapshot = try items.map { item in
+            let types = item.types
+            guard !types.isEmpty else { throw FocusError.clipboardUnavailable }
+            return try types.map { type in
                 guard let data = item.data(forType: type) else {
                     throw FocusError.clipboardUnavailable
                 }
@@ -83,7 +88,7 @@ final class ClipboardSession: TranscriptClipboard {
         _ text: String, allowClipboardHistory: Bool, capture: Capture,
         receipt: SubmissionReceipt? = nil
     ) throws -> Int {
-        let item = transcriptPasteboardItem(text, allowClipboardHistory: allowClipboardHistory)
+        let item = try preparedTranscriptItem(text, allowClipboardHistory: allowClipboardHistory)
         guard board.changeCount == capture.count, receipt?.mayPublish() != false,
             !handingOff
                 || (previous?.awaitingPaste != true
@@ -175,8 +180,8 @@ final class ClipboardSession: TranscriptClipboard {
             return
         }
         let count = board.changeCount
-        let written = board.pasteboardItems ?? []
-        guard count == cleared, written.count == snapshot.count,
+        guard count == cleared, let written = board.pasteboardItems,
+            written.count == snapshot.count,
             zip(written, snapshot).allSatisfy({ item, values in
                 values.allSatisfy { item.data(forType: $0.0) == $0.1 }
             }), count == board.changeCount
