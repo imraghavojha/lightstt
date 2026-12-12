@@ -22,7 +22,7 @@ fi
 profile=0
 if [[ ${1:-} == profile ]]; then profile=1; fi
 # Build the pinned library and this test source directly. No upstream install scripts.
-clang++ -DLIGHTTTS_PROFILE="$profile" -Wno-reorder-init-list -std=c++17 -O1 -bundle -framework CoreAudio -framework CoreFoundation \
+clang++ -fblocks -DLIGHTTTS_PROFILE="$profile" -Wno-reorder-init-list -std=c++17 -O1 -bundle -framework CoreAudio -framework CoreFoundation \
     -I"$tmp" -I"$src/include" "$src"/src/*.cpp Tests/VirtualInput/Signal.cpp -o "$binary"
 swiftc Tests/VirtualInput/Check.swift -o "$tmp/check"
 python3 - "$driver/Contents/Info.plist" <<'PY'

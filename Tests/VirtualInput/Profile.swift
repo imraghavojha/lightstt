@@ -133,12 +133,25 @@ import LightTTSRuntime
             record("request", [index, 1])
             let start = ProcessInfo.processInfo.systemUptime
             func ms() -> Int { Int((ProcessInfo.processInfo.systemUptime - start) * 1000) }
-            for _ in 0..<100 {
-                if independent() == expected { break }
-                try! await Task.sleep(nanoseconds: 20_000_000)
+            let raw = Task.detached { [key] in
+                for _ in 0..<100 {
+                    let found = InputInventory(
+                        available: InputDevice.available, systemDefault: InputDevice.systemDefault
+                    ).choices(for: key).first { $0.id == key }?.name
+                    if found == expected { return true }
+                    try! await Task.sleep(nanoseconds: 20_000_000)
+                }
+                return false
             }
+            let pulse = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 800_000_000)
+                if !Task.isCancelled {
+                    record("waiting", [index, inventory() == expected ? 1 : 0])
+                }
+            }
+            let observed = await raw.value
+            pulse.cancel()
             let delay = ms()
-            let observed = independent() == expected
             for _ in 0..<75 {
                 if inventory() == expected { break }
                 try! await Task.sleep(nanoseconds: 20_000_000)

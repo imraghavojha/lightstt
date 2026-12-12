@@ -2,6 +2,7 @@
 // Each input has a stable signature and shares a display name with another.
 #include <aspl/Driver.hpp>
 #include <atomic>
+#include <dispatch/dispatch.h>
 #include <cmath>
 #include <memory>
 #include <string>
@@ -99,7 +100,17 @@ std::shared_ptr<aspl::Driver> makeFixture() {
 #if LIGHTTTS_PROFILE
     control->RegisterCustomProperty(0x6c747370,
         [profile]() { return CFStringCreateCopy(kCFAllocatorDefault, profile->GetIsAlive() ? CFSTR("alive") : CFSTR("gone")); },
-        [profile](CFStringRef value) { profile->switchTo(value); });
+        [profile](CFStringRef value) {
+            if (!value || CFGetTypeID(value) != CFStringGetTypeID()) return;
+            auto owner = profile;
+            auto command = CFStringCreateCopy(kCFAllocatorDefault, value);
+            // The HAL setter must return before notifying clients of an
+            // independent device change. Avoid reentering the host in SetProperty.
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+                owner->switchTo(command);
+                CFRelease(command);
+            });
+        });
 #endif
 #if __has_include("TestUtterance.inc")
     add(5, 0, 16000, 1);
