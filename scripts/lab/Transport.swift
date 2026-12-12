@@ -38,6 +38,23 @@ private func readFrames(_ n: Int, source: UnsafeMutablePointer<FILE>) -> [Float]
 
 private func receive(_ command: Command, mapping: UnsafeMutableRawPointer?) -> [Float] {
     switch command.mode {
+    case "rights":
+        return [Float](unsafeUninitializedCapacity: command.frames) { buf, count in
+            let status = pcm_read(2, buf.baseAddress!, command.frames * 4)
+            if status != 0 {
+                print("receive-fault-\(status)")
+                fflush(stdout)
+                exit(75)
+            }
+            count = command.frames
+        }
+    case "unlinked":
+        return [Float](unsafeUninitializedCapacity: command.frames) { buf, count in
+            let n = command.frames * 4
+            precondition(pread(2, buf.baseAddress!, n, 0) == n)
+            precondition(ftruncate(2, 0) == 0)
+            count = command.frames
+        }
     case "pipe":
         return readFrames(command.frames, source: stdin)
     case "direct":
@@ -117,6 +134,18 @@ private func run(mode: String, duration: Int, rounds: Int) {
         close(fd)
         args.append(String(key))
     }
+    var channel = [Int32](repeating: -1, count: 2)
+    if mode == "rights" {
+        precondition(pcm_channel(&channel) == 0)
+        process.standardError = FileHandle(fileDescriptor: channel[1], closeOnDealloc: false)
+    }
+    if mode == "unlinked" {
+        let file = dir.appendingPathComponent("stage")
+        channel[0] = open(file.path, O_CREAT | O_EXCL | O_RDWR, 0o600)
+        precondition(channel[0] >= 0 && unlink(file.path) == 0)
+        process.standardError = FileHandle(fileDescriptor: channel[0], closeOnDealloc: false)
+    }
+    defer { for fd in channel where fd != -1 { close(fd) } }
     process.arguments = args
     process.standardInput = input
     process.standardOutput = output
@@ -151,13 +180,31 @@ private func run(mode: String, duration: Int, rounds: Int) {
                 dest.copyMemory(from: raw.baseAddress!, byteCount: raw.count)
             }
         }
+        if mode == "rights" {
+            let key = "/pcm-" + UUID().uuidString.prefix(22)
+            samples.withUnsafeBytes { raw in
+                precondition(pcm_write(channel[0], raw.baseAddress!, raw.count, String(key)) == 0)
+            }
+        }
+        if mode == "unlinked" {
+            samples.withUnsafeBytes { raw in
+                precondition(pwrite(channel[0], raw.baseAddress!, raw.count, 0) == raw.count)
+            }
+        }
         let cmd = Command(
             id: UUID().uuidString, frames: samples.count, mode: mode, audio: file?.path)
         var header = try! JSONEncoder().encode(cmd)
         header.append(10)
         header.withUnsafeBytes { send(fd, $0) }
         if mode == "pipe" { samples.withUnsafeBytes { send(fd, $0) } }
-        let reply = Double(response())!
+        let answer = response()
+        guard let reply = Double(answer) else {
+            if answer.starts(with: "receive-fault-") {
+                print(answer)
+                fflush(stdout)
+            }
+            exit(77)
+        }
         if let f = file { try! FileManager.default.removeItem(at: f) }
         let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
         let app = cpu() - cost
