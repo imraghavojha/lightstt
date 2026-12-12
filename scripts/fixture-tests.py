@@ -9,7 +9,7 @@ import sys
 import tempfile
 from unittest.mock import patch
 
-from lab import live_instrument
+from lab import calibration, live_instrument
 from lab.measurements import require_completion
 from virtual import instrument, packet_trace
 
@@ -68,7 +68,31 @@ def check_delivery_paths():
     print("PASS rejected 50 mismatched, absent, ambiguous or duplicate delivery markers")
 
 
+def check_calibration():
+    rows = [[n, n, (n + 1000) // 40, 0, 0, 0, 0] for n in calibration.TARGETS]
+    calibration.check(rows, 40)
+    assert "no evidence" in calibration.describe(rows, 40)
+    alterations = [
+        (rows[:8], 40),
+        (rows[::-1], 40),
+        (rows[:-1] + [[100_000_000, 100_000_000, 0, 0, 0, 0, 0]], 40),
+        ([([*r[:2], 25, *r[3:]] if r[0] == 10_000 else r) for r in rows], 40),
+        ([[*r[:4], -1, *r[5:]] for r in rows], 40),
+        (rows, 1),
+        (rows, float("nan")),
+        (rows, True),
+    ]
+    for records, unit in alterations:
+        try:
+            calibration.check(records, unit)
+        except ValueError:
+            continue
+        raise AssertionError("invalid calibration accepted")
+    print(f"PASS rejected {len(alterations)} invalid CPU controls")
+
+
 def check():
+    check_calibration()
     assert __debug__
     check_delivery_paths()
     with tempfile.TemporaryDirectory() as tmp:

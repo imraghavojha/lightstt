@@ -308,7 +308,7 @@ jobs:
       - run: scripts/virtual/fixture.sh levels
       - run: LEVELS=1 scripts/virtual/run.sh
   release-series:
-    if: contains(github.event.head_commit.message, '[v3-series]')
+    if: contains(github.event.head_commit.message, '[v3-series]') || contains(github.event.head_commit.message, '[v3-default-series]')
     runs-on: macos-26
     timeout-minutes: 115
     steps:
@@ -322,7 +322,9 @@ jobs:
           swift --version
           sysctl hw.memsize hw.ncpu
           python3 scripts/lab/model.py
-      - run: scripts/lab/releases.sh series
+      - env:
+          SERIES: ${{ contains(github.event.head_commit.message, '[v3-default-series]') && 'default-series' || 'series' }}
+        run: scripts/lab/releases.sh "$SERIES"
       - if: always()
         run: python3 scripts/lab/model.py
   release-confirmation:
