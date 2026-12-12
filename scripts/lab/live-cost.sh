@@ -7,7 +7,12 @@ src="$tmp/source"
 base=6090f82c45e584e778ac696627fb43e2e1238eeb
 git worktree add --detach "$src" "$base"
 clang -O2 -fobjc-arc -dynamiclib -framework Foundation scripts/lab/resources.m -o "$tmp/resources.dylib"
-for name in main candidate; do
+names=(main candidate)
+if [[ ${SOURCE_AUDIT:-} == 1 ]]; then
+    names=(candidate)
+    swiftc Tests/VirtualInput/ReadFixture.swift -o "$tmp/counters"
+fi
+for name in "${names[@]}"; do
     revision="$base"
     if [[ "$name" = candidate ]]; then revision=HEAD; fi
     echo "$name $(git rev-parse "$revision")"

@@ -66,8 +66,8 @@ public:
         }
         for (UInt32 i = 0; i < n; ++i) {
             auto offset = base + i;
-            samples[i] = offset >= 8000 && offset - 8000 < std::size(sentence)
-                ? sentence[offset - 8000] : 0;
+            samples[i] = offset >= 8000 && offset - 8000 < sentenceRepeats * std::size(sentence)
+                ? sentence[(offset - 8000) % std::size(sentence)] : 0;
         }
     }
 };
