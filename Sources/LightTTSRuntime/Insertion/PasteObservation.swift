@@ -27,8 +27,8 @@ public final class PasteObservation: @unchecked Sendable {
         let posted = DispatchTime.now()
         deadline = posted + duration
         deferredCheck = posted + .milliseconds(1500)
-        reservedSendCheck = posted + .milliseconds(445)
-        finalSendCheck = posted + .milliseconds(490)
+        reservedSendCheck = posted + .milliseconds(385)
+        finalSendCheck = posted + .milliseconds(470)
         sendDeadline = min(deadline, posted + .milliseconds(550))
         timeout = DispatchSource.makeTimerSource(queue: queue)
         timeout.schedule(deadline: deadline)
@@ -93,13 +93,13 @@ public final class PasteObservation: @unchecked Sendable {
         changed: (@Sendable () -> Bool)? = nil,
         _ attempt: @escaping @Sendable (PasteObservation) -> Result
     ) {
-        queue.asyncAfter(deadline: .now() + .milliseconds(45)) { [self] in
+        scheduleProof(at: .now() + .milliseconds(45)) { [self] in
             guard current else { return finish(false) }
             switch attempt(self) {
             case .observed: finish(true)
             case .rejected: finish(false)
             case .pending, .unchanged:
-                queue.asyncAfter(deadline: .now() + .milliseconds(135)) { [self] in
+                scheduleProof(at: .now() + .milliseconds(135)) { [self] in
                     guard current else { return finish(false) }
                     // Two reads before 200 ms miss deferred editors. Reserve
                     // the second for the Return window if the cursor has not
@@ -107,8 +107,8 @@ public final class PasteObservation: @unchecked Sendable {
                     if .now() < reservedSendCheck, reservedSendCheck < sendDeadline,
                         lock.withLock({ waiters[.send] != nil }), changed?() != true
                     {
-                        queue.asyncAfter(deadline: reservedSendCheck) { [self] in
-                            retry(attempt, reserveLast: changed != nil)
+                        scheduleProof(at: reservedSendCheck) { [self] in
+                            retry(attempt, reserveLast: changed != nil, finalOnly: true)
                         }
                     } else {
                         retry(attempt, reserveLast: changed != nil)
@@ -118,9 +118,21 @@ public final class PasteObservation: @unchecked Sendable {
         }
     }
 
+    /// Each check that can authorize Return uses a single precise timer. Dispatch's default timer coalescing can use most of the time
+    /// needed for the final AX calls. The deadline after proof is unchanged.
+    private func scheduleProof(at target: DispatchTime, _ work: @escaping @Sendable () -> Void) {
+        let timer = DispatchSource.makeTimerSource(flags: .strict, queue: queue)
+        timer.setEventHandler { [timer] in
+            timer.cancel()
+            work()
+        }
+        timer.schedule(deadline: target, leeway: .milliseconds(2))
+        timer.activate()
+    }
+
     private func retry(
         _ attempt: @escaping @Sendable (PasteObservation) -> Result,
-        reserveLast: Bool = false
+        reserveLast: Bool = false, finalOnly: Bool = false
     ) {
         guard current else { return finish(false) }
         let result = attempt(self)
@@ -130,20 +142,18 @@ public final class PasteObservation: @unchecked Sendable {
         guard result == .unchanged, deferredCheck < deadline, .now() < deferredCheck else {
             return finish(result == .observed)
         }
-        // A cursor hint can be transient. Preserve one last opportunity
-        // for a changed editor inside the original deadline. Never post a
-        // second paste or take a metadata change as proof of insertion.
-        // A second hint can spend the last 60 ms on metadata alone. Go
-        // straight to the exact read. When the first hint arrived early,
-        // use the original reserved slot and leave time to post Return.
-        let next = DispatchTime.now() < reservedSendCheck ? reservedSendCheck : finalSendCheck
+        // A transient cursor change can precede the actual insertion.
+        // Allow time for selection AND exact text readback. A slow hint
+        // cannot replace either. Limit the number of remaining AX reads.
+        let early = !finalOnly && DispatchTime.now() < reservedSendCheck
+        let next = early ? reservedSendCheck : finalSendCheck
         if reserveLast, .now() < next, next < sendDeadline,
             lock.withLock({ waiters[.send] != nil })
         {
-            queue.asyncAfter(deadline: next) { [self] in
+            scheduleProof(at: next) { [self] in
                 guard current else { return finish(false) }
                 if .now() < sendDeadline, lock.withLock({ waiters[.send] != nil }) {
-                    retry(attempt)
+                    retry(attempt, reserveLast: early, finalOnly: true)
                 } else {
                     deferConfirmation(attempt)
                 }

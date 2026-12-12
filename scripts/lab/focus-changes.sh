@@ -43,17 +43,20 @@ record("Insertion/AccessibilityReadback.swift","received = true", 'fputs("FOCUS 
 record("Insertion/AccessibilityReadback.swift","if matches {", 'if matches { fputs("FOCUS exact\\n",stderr) }; ')
 if os.environ.get("TARGET_RACE") == "1":
     for flag,anchor in [
+        ("read","guard let element, ticket.current"),
         ("live","let active = hasLiveFocus()"),
         ("post","keyUp.postToPid(pid)"),
         ("lost","if moved { throw FocusError.focusLostAfterPost }\n    }"),
         ("deadline","guard let deadline = await receipt?.confirmedReturnDeadline()"),
+        ("current", "try requireSafeFocus()\n        guard isCurrent()"),
         ("send","guard hasLiveFocus() else"),
         ("final","guard DispatchTime.now() < deadline")
     ]:
-        expr = 'fputs("FOCUS '+flag+'\\n", stderr); '
+        expr = 'fputs("FOCUS '+flag+'\\n", stderr); fputs("STAGE '+flag+' \\(DispatchTime.now().uptimeNanoseconds)\\n",stderr); '
         if flag == "lost":
             expr = 'if moved { '+expr+' }; '
         record("FocusTarget.swift",anchor,expr)
+    record("Insertion/AccessibilityReadback.swift","received = true",'fputs("STAGE received \\(DispatchTime.now().uptimeNanoseconds)\\n", stderr); ')
 PATCH
 swiftc -O -parse-as-library -L "$tmp" -I "$tmp" -lLightTTSRuntime -Xlinker -rpath -Xlinker "$tmp" \
     "$tmp"/Insertion/*.swift "$tmp/FocusTarget.swift" \

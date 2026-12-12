@@ -40,9 +40,41 @@ def exercise(matches):
                 ack(a, 1)
                 ack(sender, 2)
                 offset = trace.tell()
+
+                def elapsed():
+                    log = os.pread(trace.fileno(), trace.tell() - offset, offset)
+                    stages = (
+                        b"live",
+                        b"post",
+                        b"lost",
+                        b"deadline",
+                        b"read",
+                        b"received",
+                        b"current",
+                        b"send",
+                        b"final",
+                    )
+                    series = [
+                        (stages.index(name), int(tick))
+                        for name, tick in re.findall(rb"STAGE ([a-z]+) (\d+)\n", log)
+                        if name in stages
+                    ]
+                    print(
+                        "LAB recipient.timing",
+                        json.dumps(
+                            [
+                                trial,
+                                mode,
+                                [[index, (stamp - series[0][1]) // 1000] for index, stamp in series],
+                            ]
+                        ),
+                        flush=True,
+                    )
+
                 try:
                     assert sender.expect("handoff", bytes([144 + mode])) == mode
                 except Exception:
+                    elapsed()
                     markers = re.findall(
                         rb"FOCUS ([a-z]+)\n", os.pread(trace.fileno(), trace.tell() - offset, offset)
                     )
@@ -64,6 +96,7 @@ def exercise(matches):
                         ),
                     )
                     raise
+                elapsed()
                 ack(b, 7)
                 Path("switched").touch()
                 warning = sender.expect("warned")
