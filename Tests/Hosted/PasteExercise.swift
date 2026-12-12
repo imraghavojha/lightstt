@@ -20,6 +20,14 @@ private final class FaultReceiver: NSTextView {
         case "slow":
             Thread.sleep(forTimeInterval: 1.1)
             super.paste(sender)
+        case "deferred", "burst":
+            if posts == 1 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.10) { [weak self] in
+                    self?.acceptPaste()
+                }
+            } else {
+                super.paste(sender)
+            }
         case "late":
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.105) { [weak self] in
                 self?.acceptPaste()
@@ -58,9 +66,10 @@ enum PasteExercise {
     static let caseName = ProcessInfo.processInfo.environment["LAB_PASTE"]!
     static var send: Bool { caseName.hasPrefix("send") }
     static var mode: String { send ? String(caseName.dropFirst(4)) : caseName }
+    static var queued: Bool { ["deferred", "burst"].contains(mode) }
     static var native: Bool { mode != "action" }
     static var fault: Bool {
-        ["drop", "late", "corrupt", "normal", "cancel", "slow"].contains(mode)
+        queued || ["drop", "late", "corrupt", "normal", "cancel", "slow"].contains(mode)
     }
 
     static func sendKeys() async {
@@ -99,6 +108,16 @@ enum PasteExercise {
         require(outcome.delivery == .posted && commits == 1 && focus.receipt.submitted)
         let duplicate = await service.deliver(samples[index], to: focus, autoPaste: true) { true }
         require(duplicate.delivery == .skipped && commits == 1)
+        var second: FocusTicket?
+        if mode == "burst" {
+            try! await Task.sleep(nanoseconds: 105_000_000)
+            let next = service.captureAtStop()
+            let following = await service.deliver(samples[1], to: next, autoPaste: true) {
+                allowed && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+            }
+            require(following.delivery == .posted && next.receipt.submitted)
+            second = next
+        }
         await ClipboardSession.shared.finish()
         require(board.changeCount != initial)
         let data = try! Diagnostics.shared.export()
@@ -111,6 +130,17 @@ enum PasteExercise {
             "[\(index),\(count("pastePosted")),\(count("pasteObserved")),\(count("pasteUnconfirmed")),\(count("clipboardRestored"))]"
         )
         fflush(stdout)
+        if queued {
+            let expected = second == nil ? 1 : 2
+            let initialObserved = await focus.receipt.observedPaste()
+            let nextObserved = await second?.receipt.observedPaste()
+            require(initialObserved && (nextObserved ?? true))
+            require(count("pastePosted") == expected && count("pasteObserved") == expected)
+            require(count("pasteUnconfirmed") == 0 && count("clipboardRestored") == 1)
+            require(count("returnPosted") == 0 && count("returnWithheld") == (send ? 1 : 0))
+            require((outcome.warning != nil) == send)
+            exit(0)
+        }
         require(count("pastePosted") == 1 && count("clipboardRestored") == 1)
         require(count("pasteObserved") + count("pasteUnconfirmed") == 1)
         if fault {
@@ -225,6 +255,27 @@ enum PasteExercise {
                 process.waitUntilExit()
                 return process.terminationStatus
             }.value
+            if queued {
+                // Let even an incorrect early exit show the independent paste result.
+                try! await Task.sleep(nanoseconds: 1_250_000_000)
+                window.display()
+                CATransaction.flush()
+                let count = Self.mode == "burst" ? 2 : 1
+                let wanted = expected + (count == 2 ? samples[1] : "")
+                let exact = editor.string.utf8.elementsEqual((prefix + wanted + suffix).utf8)
+                let restored = board.string(forType: .string) == original
+                let stale = editor.string.contains(original)
+                print(
+                    "LAB paste.queued",
+                    [
+                        count, view.posts, view.returns, exact ? 1 : 0, restored ? 1 : 0,
+                        stale ? 1 : 0,
+                    ])
+                fflush(stdout)
+                require(view.posts == count && view.returns == 0 && exact && restored && !stale)
+                require(status == 0 && window.isVisible && editor.window === window)
+                return
+            }
             require(status == 0 && board.changeCount != initialCount)
             let sent = board.changeCount
             let boardText = native ? original : expected
