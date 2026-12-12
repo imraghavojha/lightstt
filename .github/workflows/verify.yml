@@ -19,6 +19,7 @@ jobs:
       - run: scripts/journeys.sh --mutate
       - run: scripts/compare-archive.sh
       - run: scripts/compare-index.sh
+      - run: scripts/storage/run.sh
   native:
     runs-on: macos-26
     timeout-minutes: 35
@@ -34,6 +35,7 @@ jobs:
       - run: scripts/portable.sh
       - run: scripts/journeys.sh
       - run: scripts/compare-index.sh
+      - run: scripts/storage/run.sh
       - run: Tests/LightTTSTests/run-checks.sh
       - id: build
         run: swift build

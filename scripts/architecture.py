@@ -34,6 +34,12 @@ forbid(app/'Recording/StoppedTake.swift', [
     r'\b(HistoryArchive|HistoryPersistence|NSPasteboard|NSPanel|HelperEngine|AppController)\b',
     r'\b(session|modelSession)\.',
 ])
+# The public PCM16k.samples compatibility view can copy the whole take.
+# Live consumers share a bounded read-only borrow through withSamples.
+for path in ('Recording/StoppedTake.swift', 'AudioCapture.swift', 'AppController.swift',
+             'Platform/macOS/Transcription/HelperEngineClient.swift', 'HelperEngine.swift',
+             'History/HistoryLibrary.swift'):
+    forbid(app/path, [r'\.samples\b'])
 for path in (app/'Views').rglob('*.swift'):
     forbid(path, [r'InputDevice\.(available|systemDefault)', r'AudioUnit(Set|Get)Property',
                   r'\bHelperEngine\(', r'\bHistoryPersistence\('])

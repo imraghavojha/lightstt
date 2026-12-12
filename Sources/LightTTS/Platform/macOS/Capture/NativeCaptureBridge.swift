@@ -33,13 +33,13 @@ private final class NativeCaptureDriver: RoutedCaptureDriver {
             completion(PCM16k(samples: []))
             return
         }
-        capture.finish { completion(PCM16k(samples: $0)) }
+        capture.finish(completion)
     }
 
     func seal() { capture?.seal() }
 
     func stop() -> PCM16k {
-        PCM16k(samples: capture?.stop() ?? [])
+        capture?.stop() ?? PCM16k(samples: [])
     }
 }
 

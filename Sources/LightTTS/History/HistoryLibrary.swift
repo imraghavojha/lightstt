@@ -149,6 +149,10 @@ final class HistoryLibrary {
     }
 
     func commit(_ entry: HistoryEntry, samples: [Float]?) {
+        commit(entry, audio: samples.map(PCM16k.init(samples:)))
+    }
+
+    func commit(_ entry: HistoryEntry, audio samples: PCM16k?) {
         guard !entries.contains(where: { $0.id == entry.id }) else { return }
         var item = entry
         if samples != nil { item.audioFile = item.id.uuidString + ".wav" }

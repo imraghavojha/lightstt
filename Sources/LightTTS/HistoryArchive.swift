@@ -22,7 +22,7 @@ final class HistoryArchive: @unchecked Sendable {
     struct Recording {
         let id: UUID
         let file: String
-        let samples: [Float]
+        let samples: PCM16k
     }
     struct Metadata {
         let segments: [RecordingSegment]
@@ -111,13 +111,13 @@ final class HistoryArchive: @unchecked Sendable {
             prepare?()
             if let recording {
                 pending[recording.id] = Metadata(
-                    segments: AudioProcessing.speechSegments(recording.samples),
-                    waveform: AudioProcessing.waveform(recording.samples))
+                    segments: recording.samples.withSamples { AudioProcessing.speechSegments($0) },
+                    waveform: recording.samples.withSamples { AudioProcessing.waveform($0) })
                 persistence.enqueueRecording(
                     named: recording.file,
                     bytes: recording.samples.count * MemoryLayout<Float>.stride
                 ) { file in
-                    try RecordingWAV.write(recording.samples, to: file)
+                    try recording.samples.withSamples { try RecordingWAV.write($0, to: file) }
                 }
             }
 

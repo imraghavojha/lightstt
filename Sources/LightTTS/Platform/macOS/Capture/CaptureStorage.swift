@@ -1,0 +1,89 @@
+import Foundation
+#if canImport(LightTTSRuntime)
+    import LightTTSRuntime
+#endif
+#if canImport(Darwin)
+    import Darwin
+#else
+    import Glibc
+#endif
+
+/// Single writer on the converter queue. Reserve address space only after
+/// the first callback, fault in pages as audio arrives and unmap them when
+/// *both* the helper and the archive finish. Never map a file or audio device.
+final class CaptureStorage {
+    typealias Allocate = (Int) -> UnsafeMutableRawPointer?
+    private let reserve: Int
+    private let allocate: Allocate
+    private var start: UnsafeMutableRawPointer?
+    private(set) var capacity = 0
+    private(set) var count = 0
+    private var fallback: [Float]?
+    private static let width = MemoryLayout<Float>.stride
+
+    private static func map(_ bytes: Int) -> UnsafeMutableRawPointer? {
+        let region = mmap(nil, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0)
+        return region == MAP_FAILED ? nil : region
+    }
+
+    init(reserve: Int = 4096 * PCM16k.sampleRate, allocate: @escaping Allocate = CaptureStorage.map)
+    {
+        precondition(reserve > 0)
+        self.reserve = reserve
+        self.allocate = allocate
+    }
+    deinit { if let start { munmap(start, capacity * Self.width) } }
+
+    func append(contentsOf chunk: UnsafeBufferPointer<Float>) {
+        guard let data = chunk.baseAddress, !chunk.isEmpty else { return }
+        let next = count + chunk.count
+        if fallback == nil && next > capacity {
+            let size = max(next, max(reserve, capacity * 2))
+            let previous = start
+            let previousSize = capacity * Self.width
+            if let memory = allocate(size * Self.width) {
+                if let previous { memcpy(memory, previous, count * Self.width) }
+                start = memory
+                capacity = size
+            } else {
+                // An address-space reservation failure is not an audio error.
+                // Fall back to incremental array growth with the original prefix.
+                fallback = []
+                if let previous {
+                    let data = previous.assumingMemoryBound(to: Float.self)
+                    fallback!.append(contentsOf: UnsafeBufferPointer(start: data, count: count))
+                }
+                start = nil
+                capacity = 0
+            }
+            if let previous { munmap(previous, previousSize) }
+        }
+        if let start {
+            memcpy(start.advanced(by: count * Self.width), data, chunk.count * Self.width)
+        } else {
+            fallback!.append(contentsOf: chunk)
+        }
+        count = next
+    }
+
+    func take() -> PCM16k {
+        defer {
+            start = nil
+            fallback = nil
+            count = 0
+            capacity = 0
+        }
+        guard let start else { return PCM16k(samples: fallback ?? []) }
+        let bytes = count * Self.width
+        let mapped = capacity * Self.width
+        let page = Int(getpagesize())
+        let used = (bytes + page - 1) / page * page
+        var length = mapped
+        if mapped > used && munmap(start.advanced(by: used), mapped - used) == 0 { length = used }
+        let size = length
+        let value = Data(
+            bytesNoCopy: start, count: bytes, deallocator: .custom { ptr, _ in munmap(ptr, size) })
+        // Every append above uses a whole number of native Float frames.
+        return PCM16k(nativeFloats: value)!
+    }
+}

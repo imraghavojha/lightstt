@@ -29,8 +29,8 @@ private final class TakeDriver: EngineClientFactory, EngineClient, InsertionServ
         StoppedTake(
             request: model ? request : nil, focus: ticket, autoPaste: true, inputName: "Test",
             started: Date(), processingStart: ProcessInfo.processInfo.systemUptime,
-            samples: raw, archiveAudio: archive ? raw : nil
-        ) { [unowned self] in saved.append(($0, $1)) }
+            samples: PCM16k(samples: raw), archiveAudio: archive ? PCM16k(samples: raw) : nil
+        ) { [unowned self] in saved.append(($0, $1?.samples)) }
     }
 
     func run(_ take: StoppedTake) async throws -> StoppedTake.Result {

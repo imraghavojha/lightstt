@@ -135,8 +135,8 @@ final class Journey: RecordingActions {
                 autoPaste: self.plan.method != 0 || self.plan.fault == .cancelFocus,
                 inputName: "fixture", started: self.clock.wallTime,
                 processingStart: ProcessInfo.processInfo.systemUptime,
-                samples: samples, archiveAudio: samples
-            ) { [weak self] item, raw in self?.history.append((item, raw)) }
+                samples: captured.pcm, archiveAudio: captured.pcm
+            ) { [weak self] item, raw in self?.history.append((item, raw?.samples)) }
         }
         endPlayback()
     }

@@ -1,13 +1,5 @@
 import Foundation
 
-public struct PCM16k: Equatable, Sendable {
-    public static let sampleRate = 16_000
-    public let samples: [Float]
-    public init(samples: [Float]) {
-        self.samples = samples
-    }
-}
-
 /// Retains the stopped driver until processing has finished.
 @MainActor
 public final class CapturedAudio {

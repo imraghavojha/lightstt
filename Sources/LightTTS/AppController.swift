@@ -281,7 +281,7 @@ import Darwin
     // interrupted recording under the same retention policy as other Library entries.
     private func interrupted(_ take: CapturedAudio?, from name: String, reason: String) {
         Diagnostics.shared.record(.incomplete)
-        guard let samples = take?.pcm.samples, samples.contains(where: { $0.isFinite && $0 != 0 }) else {
+        guard let samples = take?.pcm, samples.withSamples({ $0.contains(where: { $0.isFinite && $0 != 0 }) }) else {
             fail(reason + " Check the input and retry.")
             return
         }
@@ -289,7 +289,7 @@ import Darwin
         item.inputName = name
         item.recordingDuration = Double(samples.count) / 16000
         item.mode = "Interrupted recording"
-        recordings.commit(item, samples: samples)
+        recordings.commit(item, audio: samples)
         fail(reason + " Check Library to recover the recording.")
     }
 
@@ -343,9 +343,9 @@ import Darwin
                 self.interrupted(finishedCapture, from: inputName, reason: "The audio stream was interrupted.")
                 return
             }
-            let rawSamples = file ?? finishedCapture?.pcm.samples ?? []
+            let rawSamples = file.map(PCM16k.init(samples:)) ?? finishedCapture?.pcm ?? PCM16k(samples: [])
             if elapsed < 0.5 { self.dismissSilently(); return }
-            if let error = AudioProcessing.recordingError(samples: rawSamples, duration: elapsed, pushToTalk: usedPushToTalk) {
+            if let error = rawSamples.withSamples({ AudioProcessing.recordingError(samples: $0, duration: elapsed, pushToTalk: usedPushToTalk) }) {
                 self.fail(error)
                 return
             }
@@ -358,13 +358,13 @@ import Darwin
     }
 
     private func process(_ current: Int, request: ModelSession.Request?, focus stopFocus: FocusTicket,
-        inputName: String, processingStart: TimeInterval, rawSamples: [Float], retaining finishedCapture: CapturedAudio?) {
+        inputName: String, processingStart: TimeInterval, rawSamples: PCM16k, retaining finishedCapture: CapturedAudio?) {
         guard session.transcribe(current) else { return }
         let take = StoppedTake(
             request: request, focus: stopFocus, autoPaste: sessionAutoPaste, inputName: inputName,
             started: started, processingStart: processingStart, samples: rawSamples,
             archiveAudio: self.isTestAudio ? nil : rawSamples
-        ) { [weak self] in self?.recordings.commit($0, samples: $1) }
+        ) { [weak self] in self?.recordings.commit($0, audio: $1) }
         stoppedTake = take
         LaunchTrace.mark("processing-task-enqueued")
         processing = Task { [finishedCapture] in
