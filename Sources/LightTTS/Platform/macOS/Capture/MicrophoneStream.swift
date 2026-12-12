@@ -113,9 +113,12 @@ final class MicrophoneStream {
     }
 
     func finish<Sink: MicrophoneSink>(into samples: inout Sink) {
-        guard !finished, !failed, received else { return }
+        guard !finished else { return }
+        // Stop may win the race with the very first packet. Closing an
+        // empty stream is just as final as draining a busy resampler.
         finished = true
-        if let conversion { _ = convert(nil, using: conversion, into: &samples) }
+        defer { conversion = nil }
+        if !failed, received, let conversion { _ = convert(nil, using: conversion, into: &samples) }
     }
 
     static func meter(_ data: UnsafePointer<Float>, count: Int) -> Float {
