@@ -1,7 +1,7 @@
 name: Apple Silicon experiments
 on:
   push:
-    branches: [cloud/lightstt-sustained-dec12, cloud/lightstt-encoder-dec12, cloud/lightstt-native-dec12, cloud/lightstt-dictation-dec12, cloud/lightstt-media-dec12]
+    branches: [cloud/lightstt-liveprofile-dec12, cloud/lightstt-encoder-dec12, cloud/lightstt-native-dec12, cloud/lightstt-dictation-dec12, cloud/lightstt-media-dec12]
 permissions:
   contents: read
 jobs:
@@ -377,8 +377,8 @@ jobs:
           persist-credentials: false
       - run: scripts/virtual/fixture.sh rate
       - run: PROFILE=1 RATE=1 scripts/virtual/run.sh
-  sustained-input:
-    if: contains(github.event.head_commit.message, '[sustained-input]')
+  profile-capture:
+    if: contains(github.event.head_commit.message, '[profile-capture]')
     runs-on: macos-26
     timeout-minutes: 25
     steps:
@@ -387,4 +387,4 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: LAB_SUSTAINED=yes scripts/virtual/fixture.sh speech
-      - run: LAB_SUSTAINED=yes scripts/lab/live-cost.sh
+      - run: LAB_SUSTAINED=yes scripts/profile/run.sh
