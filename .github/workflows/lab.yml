@@ -461,3 +461,16 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: scripts/lab/return-budget.sh
+  deadline-sweep:
+    if: contains(github.event.head_commit.message, '[deadline-sweep]')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/lab/deadline-sweep.sh

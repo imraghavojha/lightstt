@@ -17,7 +17,7 @@ public final class PasteObservation: @unchecked Sendable {
     private let record: @Sendable (Bool) -> Void
     private var confirmed: Bool?
     private var waiters: [Purpose: Waiter] = [:]
-    private let queue = DispatchQueue.global(qos: .userInitiated)
+    private let queue = DispatchQueue.global(qos: .userInteractive)
 
     public init(
         duration: DispatchTimeInterval = .milliseconds(550),
@@ -27,7 +27,7 @@ public final class PasteObservation: @unchecked Sendable {
         let posted = DispatchTime.now()
         deadline = posted + duration
         deferredCheck = posted + .milliseconds(1500)
-        reservedSendCheck = posted + .milliseconds(385)
+        reservedSendCheck = posted + .milliseconds(359)
         finalSendCheck = posted + .milliseconds(470)
         sendDeadline = min(deadline, posted + .milliseconds(550))
         timeout = DispatchSource.makeTimerSource(queue: queue)
@@ -118,8 +118,8 @@ public final class PasteObservation: @unchecked Sendable {
         }
     }
 
-    /// Each check that can authorize Return uses a single precise timer. Dispatch's default timer coalescing can use most of the time
-    /// needed for the final AX calls. The deadline after proof is unchanged.
+    /// Each check that can authorize Return uses a single precise timer.
+    /// Give the last AX call room to finish before the send deadline. The deadline after proof is unchanged.
     private func scheduleProof(at target: DispatchTime, _ work: @escaping @Sendable () -> Void) {
         let timer = DispatchSource.makeTimerSource(flags: .strict, queue: queue)
         timer.setEventHandler { [timer] in
