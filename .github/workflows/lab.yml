@@ -256,3 +256,15 @@ jobs:
         with:
           persist-credentials: false
       - run: scripts/profile/run.sh
+  engine-memory:
+    if: contains(github.event.head_commit.message, '[engine-memory]')
+    runs-on: macos-26
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/ci-model.sh && python3 scripts/lab/model.py
+      - run: scripts/footprint/run.sh
+      - if: always()
+        run: scripts/ci-model.sh && python3 scripts/lab/model.py
