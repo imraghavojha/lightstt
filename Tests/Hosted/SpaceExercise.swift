@@ -40,10 +40,18 @@ import ApplicationServices
         }
         func key(_ code: CGKeyCode, _ pressed: Bool) {
             check(active())
+            if env["SPACE_MODE"] == "direct" {
+                app.fixturePress(code, pressed)
+                return
+            }
+            let common = env["SPACE_MODE"] == "common"
+            let translated: CGKeyCode = common ? (code == 106 ? 53 : 49) : code
             let event = CGEvent(
                 keyboardEventSource: CGEventSource(stateID: .hidSystemState),
-                virtualKey: code, keyDown: pressed)!
-            event.flags = []
+                virtualKey: translated, keyDown: pressed)!
+            event.flags =
+                common && code != 106
+                ? (code == 64 ? [.maskAlternate, .maskShift] : [.maskAlternate]) : []
             event.post(tap: .cghidEventTap)
         }
         func press(_ code: CGKeyCode) async {
@@ -78,7 +86,9 @@ import ApplicationServices
             object: nil, queue: .main
         ) { _ in MainActor.assumeIsolated { changes += 1 } }
         mark(2)
-        for _ in 0..<12 {
+        for i in 0..<12 {
+            print("LAB spaces.press", i)
+            fflush(stdout)
             await press(79)
             await eventually { app.state == "recording" && app.recordingPanelVisible }
             await press(106)

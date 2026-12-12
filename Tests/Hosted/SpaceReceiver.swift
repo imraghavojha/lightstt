@@ -1,5 +1,10 @@
 import AppKit
 
+private final class SilentWindow: NSWindow {
+    override func keyDown(with event: NSEvent) {}
+    override func keyUp(with event: NSEvent) {}
+}
+
 @main @MainActor
 final class SpaceReceiver: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let directory = URL(fileURLWithPath: ProcessInfo.processInfo.environment["SPACE_TEMP"]!)
@@ -15,7 +20,7 @@ final class SpaceReceiver: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        window = NSWindow(
+        window = SilentWindow(
             contentRect: NSRect(x: 40, y: 50, width: 640, height: 400),
             styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         window.delegate = self
