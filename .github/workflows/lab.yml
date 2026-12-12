@@ -307,10 +307,10 @@ jobs:
           persist-credentials: false
       - run: scripts/virtual/fixture.sh levels
       - run: LEVELS=1 scripts/virtual/run.sh
-  numerical-threads:
-    if: contains(github.event.head_commit.message, '[parallelism]')
+  engine-priority:
+    if: contains(github.event.head_commit.message, '[scheduler]')
     runs-on: macos-26
-    timeout-minutes: 43
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v6
         with:

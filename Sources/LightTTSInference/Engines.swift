@@ -5,6 +5,12 @@ import CoreML
 import whisper
 import LightTTSCore
 
+private func measurePriority() {
+    let label = "POLICY \(Task.currentPriority.rawValue) \(qos_class_self().rawValue)\n"
+    fputs(label, stdout)
+    fflush(stdout)
+}
+
 private final class CancellationFlag: @unchecked Sendable {
     private let lock = NSLock()
     private var value = false
@@ -24,6 +30,8 @@ public actor WhisperCppEngine: TranscriptionEngine {
     }
     deinit { whisper_free(context) }
     public func transcribe(samples: [Float]) async throws -> String {
+        measurePriority()
+
         guard !samples.isEmpty else { throw SpeechError.audio("The transcription engine received an empty audio recording.") }
         var params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY)
         params.print_progress = false; params.print_realtime = false; params.print_timestamps = false
@@ -71,7 +79,9 @@ public actor ParakeetEngine: TranscriptionEngine {
         try await manager.loadModels(models)
         self.manager = manager
     }
-    public func transcribe(samples: [Float]) async throws -> String { try Task.checkCancellation(); var state = try TdtDecoderState(decoderLayers: decoderLayers); let result = try await manager.transcribe(samples, decoderState: &state); try Task.checkCancellation(); return result.text }
+    public func transcribe(samples: [Float]) async throws -> String {
+        measurePriority()
+ try Task.checkCancellation(); var state = try TdtDecoderState(decoderLayers: decoderLayers); let result = try await manager.transcribe(samples, decoderState: &state); try Task.checkCancellation(); return result.text }
 }
 
 import SherpaOnnx

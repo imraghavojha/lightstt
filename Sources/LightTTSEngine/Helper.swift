@@ -79,6 +79,13 @@ import LightTTSInference
         }
         let replyChannel = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
         let privatePCM = ProcessInfo.processInfo.environment["LIGHTTTS_PCM_FD"] == "4" && fd != 4
+        let requested: TaskPriority?
+        switch ProcessInfo.processInfo.environment["LAB_SCHEDULER"] {
+        case "utility": requested = .utility
+        case "high": requested = .userInitiated
+        case "stock", "twin": requested = nil
+        default: preconditionFailure()
+        }
         var engine: (any TranscriptionEngine)?
         while let line = readLine(), let data = line.data(using: .utf8) {
             guard let command = try? JSONDecoder().decode(Command.self, from: data) else {
@@ -132,7 +139,17 @@ import LightTTSInference
                     }
                     trace("helper-pcm-read-end")
                     trace("helper-inference-start")
-                    response.text = try await engine.transcribe(samples: samples)
+                    if let priority = requested {
+                        let value: String = try await withCheckedThrowingContinuation { answer in
+                            Task.detached(priority: priority) {
+                                do {answer.resume(returning: try await engine.transcribe(samples: samples))}
+                                catch {answer.resume(throwing: error)}
+                            }
+                        }
+                        response.text = value
+                    } else {
+                        response.text = try await engine.transcribe(samples: samples)
+                    }
                     trace("helper-inference-end")
                 default: throw SpeechError.model("Unknown helper command")
                 }

@@ -1,8 +1,5 @@
-"""Measure process-wide library thread limits in unmodified release workers.
-Two independent controls estimate host variance. The environment variable is
-a request only. Draw conclusions from full-process CPU and wall time.
-"""
-
+"""Compare scheduler choices and verify priority at inference entry on two supported engines."""
+import re
 from collections import defaultdict
 from pathlib import Path
 import json
@@ -16,8 +13,8 @@ from resources import sample, delta, summary, report
 
 catalog = json.loads((Path(sys.argv[2]) / "Sources/LightTTSCore/Resources/models.json").read_text())
 rng = random.Random(703702366)
-arms = ["stock", "twin", "one", "two"]
-settings = {"one": "1", "two": "2"}
+arms = ["stock", "twin", "utility", "high"]
+
 order = [0, 1, 3, 2]
 clips = ["brief", "short", "medium", "short", "long"]
 paths = {clip: str(Path(clip + ".pcm").resolve()) for clip in clips}
@@ -28,16 +25,19 @@ report("limits", [len(paths), len(arms), os.cpu_count(), 4])
 class Worker:
     def __init__(self, arm):
         env = dict(os.environ)
-        if arm in settings:
-            env["VECLIB_MAXIMUM_THREADS"] = settings[arm]
+        env["MallocLargeCache"]="0"
+        env["LAB_SCHEDULER"]=arm
+        self.observed=defaultdict(int)
         read, write = os.pipe()
         self.pipe = os.fdopen(read, "rb", buffering=0)
         env["LIGHTTTS_REPLY_FD"] = str(write)
+        self.arm = arm
         self.start = time.monotonic()
         self.process = subprocess.Popen(
             [sys.argv[1]],
             stdin=subprocess.PIPE,
-            stdout=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            bufsize=0,
             stderr=subprocess.DEVNULL,
             pass_fds=(write,),
             env=env,
@@ -54,12 +54,21 @@ class Worker:
         assert select.select([self.pipe], [], [], 90)[0], "request did not finish"
         reply = json.loads(self.pipe.readline())
         assert reply["id"] == str(self.index) and not reply.get("error"), "worker failure"
+        if action=="transcribe":
+            assert select.select([self.process.stdout],[],[],2)[0]
+            policy=self.process.stdout.readline()
+            valid=re.fullmatch(rb"POLICY (\d+) (\d+)\n",policy)
+            assert valid, "absent priority observation"
+            self.observed[(int(valid[1]),int(valid[2]))]+=1
         return reply.get("text")
 
     def close(self):
         self.process.stdin.close()
         assert self.process.wait(timeout=15) == 0 and self.pipe.read(1) == b""
         self.pipe.close()
+        self.process.stdout.close()
+        assert sum(self.observed.values())==21
+        report("policy."+self.arm,[[*k,n] for k,n in sorted(self.observed.items())])
 
     def abort(self):
         if self.process.poll() is None:
