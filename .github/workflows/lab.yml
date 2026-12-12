@@ -1,7 +1,7 @@
 name: Apple Silicon experiments
 on:
   push:
-    branches: [cloud/lightstt-lab-dec12, cloud/lightstt-encoder-dec12, cloud/lightstt-native-dec12, cloud/lightstt-dictation-dec12]
+    branches: [cloud/lightstt-transport-dec12, cloud/lightstt-lab-dec12, cloud/lightstt-encoder-dec12, cloud/lightstt-native-dec12, cloud/lightstt-dictation-dec12]
 permissions:
   contents: read
 jobs:
@@ -75,5 +75,17 @@ jobs:
           persist-credentials: false
       - run: scripts/ci-model.sh && python3 scripts/lab/model.py
       - run: scripts/lab/exercise.sh
+      - if: always()
+        run: scripts/ci-model.sh && python3 scripts/lab/model.py
+  region-cost:
+    if: contains(github.event.head_commit.message, '[regions]')
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/ci-model.sh && python3 scripts/lab/model.py
+      - run: scripts/lab/regions.sh
       - if: always()
         run: scripts/ci-model.sh && python3 scripts/lab/model.py
