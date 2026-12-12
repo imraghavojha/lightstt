@@ -42,7 +42,7 @@ def read(p,stage):
             assert line, ('closed',stage,p.poll())
             if re.fullmatch(rb'LAB picker\.[a-z]+ \[[0-9, -]+\]\n',line):
                 print(line.decode(),end='',flush=True)
-                if line.startswith(b'LAB picker.'+stage+b' '):
+                if line.startswith(b'LAB picker.'+stage+b' ') and not line.startswith(b'LAB picker.prompt [0,'):
                     return json.loads(line.split(b' ',2)[-1])
     raise RuntimeError('no evidence')
 env=dict(os.environ,VIRTUAL_RUNNER='yes',LIGHTTTS_TEST_MODEL='uninstalled')
