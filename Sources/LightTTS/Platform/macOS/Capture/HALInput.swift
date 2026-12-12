@@ -1,191 +1,126 @@
 import AVFoundation
 import AudioToolbox
+import Accelerate
 import LightTTSCore
 import LightTTSRuntime
 
-/// An input-only HAL unit. Opening the input independent of any output avoids
-/// negotiating the chosen microphone against the system playback format.
-/// The capture queue owns setup, route checks and conversion. Stop may
-/// run independently of a stalled conversion. The hardware lock serializes
-/// start and stop without ever waiting on either operation from the UI.
+/// Experiment only. No fallback permitted here. A rejection or unusable
+/// format must fail the probe so it cannot pass by testing the AUHAL path.
 final class HALInput: @unchecked Sendable {
-    private let unit: AudioUnit
     let format: AVAudioFormat
+    private let id: AudioDeviceID
     private let render: InputRender
+    private let registration: AudioDeviceIOProcID
     private let hardware = NSLock()
     private var running = false
     private var retired = false
 
+    static func directFormat(_ id: AudioDeviceID) -> AVAudioFormat? {
+        func count(_ scope: AudioObjectPropertyScope) -> Int {
+            var key = AudioObjectPropertyAddress(
+                mSelector: kAudioDevicePropertyStreams, mScope: scope,
+                mElement: kAudioObjectPropertyElementMain)
+            var size: UInt32 = 0
+            guard AudioObjectGetPropertyDataSize(id, &key, 0, nil, &size) == noErr else {
+                return -1
+            }
+            return Int(size) / MemoryLayout<AudioStreamID>.size
+        }
+        guard count(kAudioDevicePropertyScopeOutput) == 0,
+            count(kAudioDevicePropertyScopeInput) == 1
+        else { return nil }
+        var key = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyStreamFormat, mScope: kAudioDevicePropertyScopeInput,
+            mElement: kAudioObjectPropertyElementMain)
+        var stream = AudioStreamBasicDescription()
+        var size = UInt32(MemoryLayout.size(ofValue: stream))
+        guard AudioObjectGetPropertyData(id, &key, 0, nil, &size, &stream) == noErr,
+            stream.mFormatID == kAudioFormatLinearPCM, stream.mBitsPerChannel == 32,
+            stream.mFramesPerPacket == 1,
+            stream.mFormatFlags & kAudioFormatFlagIsFloat != 0,
+            stream.mFormatFlags & kAudioFormatFlagIsBigEndian == 0,
+            (1...2).contains(stream.mChannelsPerFrame),
+            stream.mBytesPerFrame == 4 * stream.mChannelsPerFrame,
+            (8000...96000).contains(stream.mSampleRate)
+        else { return nil }
+        return AVAudioFormat(
+            standardFormatWithSampleRate: stream.mSampleRate, channels: stream.mChannelsPerFrame)
+    }
+
     init(device: AudioDeviceID, queue: DispatchQueue, delivered: @escaping @Sendable (Bool) -> Void)
         throws
     {
-        var description = AudioComponentDescription(
-            componentType: kAudioUnitType_Output,
-            componentSubType: kAudioUnitSubType_HALOutput,
-            componentManufacturer: kAudioUnitManufacturer_Apple,
-            componentFlags: 0, componentFlagsMask: 0)
-        guard let component = AudioComponentFindNext(nil, &description) else {
-            throw Self.unavailable
+        guard let physical = Self.directFormat(device) else { throw SpeechError.audio("Format") }
+        id = device
+        format = physical
+        let reader = try InputRender(format: physical, queue: queue, delivered: delivered)
+        render = reader
+        var proc: AudioDeviceIOProcID?
+        let code = AudioDeviceCreateIOProcIDWithBlock(&proc, device, nil) { _, input, time, _, _ in
+            reader.push(input, time)
         }
-        var instance: AudioUnit?
-        try Self.require(AudioComponentInstanceNew(component, &instance))
-        guard let instance else { throw Self.unavailable }
-        unit = instance
-        do {
-            try Self.bind(instance, to: device)
-            format = try Self.negotiate(instance)
-            render = try InputRender(
-                unit: instance, format: format, queue: queue, delivered: delivered)
-        } catch {
-            AudioComponentInstanceDispose(instance)
-            throw error
-        }
-        var callback = AURenderCallbackStruct(
-            inputProc: { raw, flags, timestamp, bus, count, _ in
-                Unmanaged<InputRender>.fromOpaque(raw).takeUnretainedValue().pull(
-                    flags, timestamp, bus, count)
-            }, inputProcRefCon: Unmanaged.passUnretained(render).toOpaque())
-        try Self.require(
-            AudioUnitSetProperty(
-                unit, kAudioOutputUnitProperty_SetInputCallback, kAudioUnitScope_Global, 0,
-                &callback, UInt32(MemoryLayout.size(ofValue: callback))))
-        try Self.require(AudioUnitInitialize(unit))
+        guard code == noErr, let proc else { throw SpeechError.audio("Registration") }
+        registration = proc
     }
 
     deinit {
-        if running { AudioOutputUnitStop(unit) }
-        AudioUnitUninitialize(unit)
-        AudioComponentInstanceDispose(unit)
-        withExtendedLifetime(render) {}
+        if running { AudioDeviceStop(id, registration) }
+        AudioDeviceDestroyIOProcID(id, registration)
+    }
+
+    /// Read back which input streams this exact procedure is receiving.
+    var device: AudioDeviceID? {
+        var property = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyIOProcStreamUsage,
+            mScope: kAudioDevicePropertyScopeInput, mElement: kAudioObjectPropertyElementMain)
+        var usage = AudioHardwareIOProcStreamUsage()
+        let expected = unsafeBitCast(registration, to: UnsafeMutableRawPointer.self)
+        usage.mIOProc = expected
+        var bytes = UInt32(MemoryLayout.size(ofValue: usage))
+        guard AudioObjectGetPropertyData(id, &property, 0, nil, &bytes, &usage) == noErr,
+            bytes == MemoryLayout.size(ofValue: usage), usage.mIOProc == expected,
+            usage.mNumberStreams == 1, usage.mStreamIsOn != 0
+        else { return nil }
+        return id
+    }
+
+    var healthy: Bool {
+        var property = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyDeviceIsRunning,
+            mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var active: UInt32 = 0
+        var bytes: UInt32 = 4
+        return AudioObjectGetPropertyData(id, &property, 0, nil, &bytes, &active) == noErr
+            && active == 1 && Self.directFormat(id) == format
     }
 
     func start() throws {
         try hardware.withLock {
-            guard !retired else { throw CancellationError() }
-            try Self.require(AudioOutputUnitStart(unit))
+            guard !retired, AudioDeviceStart(id, registration) == noErr else {
+                throw SpeechError.audio("Start")
+            }
             running = true
         }
     }
 
-    func drain(_ consume: (AVAudioPCMBuffer) -> Void) {
-        render.drain(consume)
-    }
+    func drain(_ consume: (AVAudioPCMBuffer) -> Void) { render.drain(consume) }
+
     func seal() -> Bool {
         let status = render.packets.close()
-        switch status {
-        case .complete: break
-        case .overflow: Diagnostics.shared.record(.renderOverrun)
-        case .failed: Diagnostics.shared.record(.renderFailure)
-        case .timedOut: Diagnostics.shared.record(.renderTimeout)
-        }
-        // A timed-out writer still owns the clock. Never race it.
         if status != .timedOut {
             if render.clock.advanced { Diagnostics.shared.record(.inputClockGap) }
             if render.clock.reversed { Diagnostics.shared.record(.inputClockReset) }
         }
-        // Even if draining takes seconds, stop using the device promptly.
-        // Retain the unit and its render callback until Stop has returned.
         DispatchQueue.global(qos: .userInitiated).async { [self] in
             hardware.withLock {
                 retired = true
                 if running {
-                    let result = AudioOutputUnitStop(unit)
-                    if result == noErr, Self.readUInt(unit, kAudioOutputUnitProperty_IsRunning) == 0
-                    {
-                        running = false
-                        Diagnostics.shared.record(.captureClosed)
-                    } else {
-                        Diagnostics.shared.record(.deviceStopFailed)
-                    }
+                    let ok = AudioDeviceStop(id, registration) == noErr
+                    if ok { running = false } else { Diagnostics.shared.record(.deviceStopFailed) }
                 }
             }
         }
         return status == .complete
-    }
-
-    var device: AudioDeviceID? {
-        Self.readUInt(unit, kAudioOutputUnitProperty_CurrentDevice)
-    }
-
-    var healthy: Bool {
-        guard Self.readUInt(unit, kAudioOutputUnitProperty_IsRunning) == 1,
-            let stream = try? Self.hardwareStream(unit)
-        else { return false }
-        return stream.mSampleRate == format.sampleRate
-            && stream.mChannelsPerFrame == format.channelCount
-    }
-
-    private static var unavailable: SpeechError {
-        .audio("Could not open the selected microphone.")
-    }
-
-    private static func require(_ status: OSStatus) throws {
-        if status != noErr { throw unavailable }
-    }
-
-    private static func readUInt(
-        _ unit: AudioUnit, _ key: AudioUnitPropertyID,
-        scope: AudioUnitScope = kAudioUnitScope_Global
-    ) -> UInt32? {
-        var result: UInt32 = 0
-        var size: UInt32 = 4
-        guard AudioUnitGetProperty(unit, key, scope, 0, &result, &size) == noErr,
-            size == 4
-        else { return nil }
-        return result
-    }
-
-    private static func bind(_ unit: AudioUnit, to device: AudioDeviceID) throws {
-        var on: UInt32 = 1
-        var off: UInt32 = 0
-        try require(
-            AudioUnitSetProperty(
-                unit, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Input, 1, &on, 4))
-        try require(
-            AudioUnitSetProperty(
-                unit, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Output, 0, &off, 4))
-        guard readUInt(unit, kAudioOutputUnitProperty_EnableIO, scope: kAudioUnitScope_Output) == 0
-        else { throw unavailable }
-        var choice = device
-        try require(
-            AudioUnitSetProperty(
-                unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &choice, 4)
-        )
-        guard readUInt(unit, kAudioOutputUnitProperty_CurrentDevice) == device else {
-            throw unavailable
-        }
-    }
-
-    private static func hardwareStream(_ unit: AudioUnit) throws -> AudioStreamBasicDescription {
-        var hardware = AudioStreamBasicDescription()
-        var size = UInt32(MemoryLayout.size(ofValue: hardware))
-        try require(
-            AudioUnitGetProperty(
-                unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 1, &hardware, &size))
-        return hardware
-    }
-
-    private static func negotiate(_ unit: AudioUnit) throws -> AVAudioFormat {
-        let hardware = try hardwareStream(unit)
-        let channels = hardware.mChannelsPerFrame
-        let rate = hardware.mSampleRate
-        guard rate.isFinite, rate > 0, channels > 0, channels <= 64 else { throw unavailable }
-        let format: AVAudioFormat
-        if let standard = AVAudioFormat(standardFormatWithSampleRate: rate, channels: channels) {
-            format = standard
-        } else if let layout = AVAudioChannelLayout(
-            layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | channels)
-        {
-            format = AVAudioFormat(standardFormatWithSampleRate: rate, channelLayout: layout)
-        } else {
-            throw unavailable
-        }
-        var source = format.streamDescription.pointee
-        try require(
-            AudioUnitSetProperty(
-                unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 1,
-                &source, UInt32(MemoryLayout.size(ofValue: source))))
-        return format
     }
 }
 
@@ -268,8 +203,8 @@ final class InputBlock {
 
 /// Only the HAL thread writes packets and cadence counters. Never grow the
 /// recording, run a resampler, log, or call UI code in the render callback.
-private final class InputRender {
-    private let unit: AudioUnit
+private final class InputRender: @unchecked Sendable {
+    private let channels: Int
     let packets: CapturePackets<InputBlock>
     private let scratch: AVAudioPCMBuffer
     private let signal: DispatchSourceUserDataOr
@@ -278,16 +213,11 @@ private final class InputRender {
     private(set) var clock = InputClock()
 
     init(
-        unit: AudioUnit, format: AVAudioFormat, queue: DispatchQueue,
+        format: AVAudioFormat, queue: DispatchQueue,
         delivered: @escaping @Sendable (Bool) -> Void
     ) throws {
-        self.unit = unit
-        var maximum: UInt32 = 0
-        var size: UInt32 = 4
-        let status = AudioUnitGetProperty(
-            unit, kAudioUnitProperty_MaximumFramesPerSlice,
-            kAudioUnitScope_Global, 0, &maximum, &size)
-        let slice = status == noErr ? max(maximum, 1024) : 4096
+        channels = Int(format.channelCount)
+        let slice: UInt32 = 4096
         stride = UInt32(min(1_000_000, format.sampleRate * 0.06))
         guard slice <= 262_144, stride > 0 else {
             throw SpeechError.audio("Unsupported callback length.")
@@ -321,19 +251,36 @@ private final class InputRender {
         packets.drain { $0.consume(into: scratch, consume) }
     }
 
-    func pull(
-        _ flags: UnsafeMutablePointer<AudioUnitRenderActionFlags>,
-        _ time: UnsafePointer<AudioTimeStamp>, _ bus: UInt32,
-        _ frames: UInt32
-    ) -> OSStatus {
-        guard frames > 0 else { return noErr }
+    func push(
+        _ input: UnsafePointer<AudioBufferList>, _ time: UnsafePointer<AudioTimeStamp>
+    ) {
         var publish = false
         let status = packets.append { block in
+            let list = input.pointee
+            let buffer = list.mBuffers
+            let width = UInt32(channels * 4)
+            guard list.mNumberBuffers == 1, buffer.mNumberChannels == channels,
+                buffer.mDataByteSize > 0, buffer.mDataByteSize % width == 0,
+                buffer.mDataByteSize / width <= 4096, let base = buffer.mData
+            else { return .failed }
+            let frames = buffer.mDataByteSize / width
             guard
                 block.append(
                     frames,
-                    render: { buffers in
-                        AudioUnitRender(unit, flags, time, bus, frames, buffers)
+                    render: { destination in
+                        let views = UnsafeMutableAudioBufferListPointer(destination)
+                        if channels == 1 {
+                            views[0].mData!.copyMemory(
+                                from: base, byteCount: Int(buffer.mDataByteSize))
+                        } else {
+                            var pair = DSPSplitComplex(
+                                realp: views[0].mData!.assumingMemoryBound(to: Float.self),
+                                imagp: views[1].mData!.assumingMemoryBound(to: Float.self))
+                            vDSP_ctoz(
+                                base.assumingMemoryBound(to: DSPComplex.self), 2, &pair, 1,
+                                vDSP_Length(frames))
+                        }
+                        return noErr
                     })
             else { return .failed }
             let stamp = time.pointee
@@ -351,6 +298,5 @@ private final class InputRender {
         case .closed:
             break
         }
-        return noErr
     }
 }
