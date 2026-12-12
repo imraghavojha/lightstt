@@ -3,7 +3,7 @@
 from pathlib import Path
 import array, json, os, re, select, subprocess, time
 
-from resources import delta, report, rounded, sample, timebase
+from resources import delta, report as telemetry, rounded, sample, timebase
 from receiver import Receiver
 
 assert os.environ["RUNNER_ENVIRONMENT"] == "github-hosted"
@@ -16,6 +16,12 @@ history = Path("history/history.json")
 control = Path("signal.pcm").read_bytes()
 assert len(control) % 4 == 0
 children = set()
+case = os.environ.get("MIC_CASE", "live")
+assert re.fullmatch(r"(live|(main|trial)[0-9]+)", case)
+
+
+def report(label, row):
+    telemetry(case + "." + label if case != "live" else label, row)
 
 
 def stages(offset):
@@ -56,6 +62,8 @@ def exercise(receiver):
     ):
         assert receiver.expect("ready", b"P") == round
         before = sample(client.pid)
+        initial = owned()
+        baseline = {pid: sample(pid) for pid in initial}
         offset = trace.stat().st_size
         t0 = receiver.expect("event", b"H" if kind == "hold" else b"T")
         wait(lambda: "capture-started" in stages(offset), "capture")
@@ -110,6 +118,31 @@ def exercise(receiver):
         stop = stamps["stop-enter"]
         begin = stamps["capture-started"]
         assert t0 < begin < t1 <= stop < start < end < seen
+        timeline = [
+            "recording-start-request",
+            "panel-ordered-front",
+            "capture-started",
+            "stop-enter",
+            "capture-stop-end",
+            "processing-task-start",
+            "inference-start",
+            "helper-inference-start",
+            "helper-inference-end",
+            "inference-finished",
+            "paste-start",
+            "paste-end",
+        ]
+        report(
+            "mic.timeline",
+            [
+                round,
+                [timed(stop, stamps[k]) if k in stamps else None for k in timeline]
+                + [timed(stop, seen)],
+            ],
+        )
+        if worker in baseline:
+            report("mic.engine", [round, delta(baseline[worker], sample(worker))])
+        assert len(children) == 1
         report(
             "mic.take",
             [
@@ -176,6 +209,7 @@ def compare(pairs):
 
 
 with trace.open("xb") as private:
+    launched = time.monotonic()
     client = subprocess.Popen(
         [
             str(app / "MacOS/LightTTS"),
@@ -194,12 +228,36 @@ with trace.open("xb") as private:
     receiver = None
     try:
         wait(launch.exists, "launch")
+        report(
+            "mic.launch", [round((time.monotonic() - launched) * 1000, 3), rounded(sample(client.pid))]
+        )
         assert not entries()
         receiver = Receiver()
         accepted = exercise(receiver)
     except Exception:
         # Only known trace vocabulary and event counts. Never forward OS or application output.
         trace_events = stages(0)
+        if "stop-enter" in trace_events:
+            keys = [
+                "capture-stop-end",
+                "processing-task-start",
+                "model-load-start",
+                "model-load-finished",
+                "inference-start",
+                "helper-inference-start",
+                "helper-inference-end",
+                "inference-finished",
+                "paste-start",
+                "paste-end",
+            ]
+            report(
+                "mic.failure",
+                [
+                    timed(trace_events["stop-enter"], trace_events[k]) if k in trace_events else None
+                    for k in keys
+                ],
+            )
+
         report(
             "mic.stages",
             [
