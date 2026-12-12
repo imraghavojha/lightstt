@@ -19,7 +19,7 @@ probe.displayText.restype = c.c_uint64
 clock = time.monotonic
 names = sys.argv[1:]
 original = os.getenv('LAB_ORIGINAL_PACING') == '1'
-assert (len(names) >= 2 or original) and set(names) <= {'main', 'previous', 'verification', 'candidate'}
+assert (len(names) >= 2 or original) and set(names) <= {'main', 'previous', 'verification', 'candidate', 'before', 'file', 'pipe'}
 clips = ['brief', 'short', 'medium', 'long']
 duration = {key: Path(key + '.pcm').stat().st_size / 64000 for key in clips}
 model = dict(id='parakeet-v3', name='Parakeet TDT 0.6B v3', engine='parakeet', version='v3')
@@ -100,7 +100,7 @@ class App:
         self.stop_sampling = threading.Event()
         self.peaks = [0., 0.]
         self.set_clip('short')
-        env = dict(os.environ, LIGHTTTS_TEST_AUDIO=str(self.folder / 'input.wav'),
+        env = dict(os.environ, LAB_TRANSFER_MODE=name, LIGHTTTS_TEST_AUDIO=str(self.folder / 'input.wav'),
                    LIGHTTTS_CONTROL_PCM=str(self.folder / 'input.pcm'), LAB_HISTORY=str(self.folder),
                    LIGHTTTS_TEST_PASTE='1', LIGHTTTS_TEST_MODEL='parakeet-v3',
                    LIGHTTTS_LAUNCH_MARKER=str(self.marker), LIGHTTTS_TRACE='1')
@@ -212,6 +212,11 @@ class App:
         row = [inference, service - inference, visible - service, visible - inference,
                visible, (first_display - stop_requested) * 1000, popup]
         assert min(row) >= 0
+        if 'before' in names:
+            assert tags.count('helper-pcm-read-end') == 1
+            transfer = (t['helper-pcm-read-end']-t['pcm-write-start']) * timebase/1e6
+            assert transfer >= 0
+            row.append(transfer)
         if self.counter == 1:
             row.extend([self.ready, (first_display - self.launch) * 1000])
         return rounded(row)
@@ -269,7 +274,7 @@ def interval(apps, label, seconds, loaded):
 def experiment():
     cold_count = 12 if 'candidate' in names else 6
     report('times_ms', ['helper', 'service_overhead', 'app_and_observer', 'outside_inference',
-                        'stop_to_visible', 'pipe_to_visible', 'start_to_popup', 'ready_cold', 'launch_to_visible_cold'])
+                        'stop_to_visible', 'pipe_to_visible', 'start_to_popup'] + (['transfer'] if 'before' in names else []) + ['ready_cold', 'launch_to_visible_cold'])
     report('resources', [columns, 'app', 'helper', 'sum'])
     cold = defaultdict(list)
     starts = defaultdict(list)

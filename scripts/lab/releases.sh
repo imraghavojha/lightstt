@@ -7,6 +7,7 @@ base=6090f82c45e584e778ac696627fb43e2e1238eeb
 verification=886c66ec04aaa6634c20a275f1dae2ed187683f4
 previous=b2012aa8b7b4486831ee4e6dcfe49cc6db526b74
 case "$1" in
+    transfer) names=(before file pipe); revisions=(474528b488981e3a689d69ef1bfb46ad1ebdd559 HEAD HEAD) ;;
     legacy) names=(main verification previous); revisions=("$base" "$verification" "$previous") ;;
     pair) names=(main candidate); revisions=("$base" HEAD) ;;
     reverse) names=(candidate main); revisions=(HEAD "$base") ;;
@@ -33,7 +34,11 @@ for i in "${!names[@]}"; do
     find "$src/Sources" -type f -exec touch {} +
     python3 scripts/lab/observe.py "$src"
     app="$tmp/$name.app"
-    LIGHTTTS_APP_OUTPUT="$app" LIGHTTTS_TEST_ADHOC=1 "$src/scripts/build-app.sh"
+    if [[ "$name" == pipe ]]; then
+        cp -R "$tmp/file.app" "$app"
+    else
+        LIGHTTTS_APP_OUTPUT="$app" LIGHTTTS_TEST_ADHOC=1 "$src/scripts/build-app.sh"
+    fi
     domain="com.lighttts.measure.$name"
     /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $domain" "$app/Contents/Info.plist"
     codesign --force --deep --sign - "$app"

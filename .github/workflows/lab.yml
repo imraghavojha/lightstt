@@ -23,7 +23,7 @@ jobs:
       - if: always()
         run: python3 scripts/lab/model.py
   releases:
-    if: contains(github.event.head_commit.message, '[v3-legacy]') || contains(github.event.head_commit.message, '[v3-pair]') || contains(github.event.head_commit.message, '[v3-reverse]') || contains(github.event.head_commit.message, '[v3-previous]')
+    if: contains(github.event.head_commit.message, '[transfer-pair]') || contains(github.event.head_commit.message, '[v3-legacy]') || contains(github.event.head_commit.message, '[v3-pair]') || contains(github.event.head_commit.message, '[v3-reverse]') || contains(github.event.head_commit.message, '[v3-previous]')
     runs-on: macos-26
     timeout-minutes: 90
     steps:
@@ -38,7 +38,7 @@ jobs:
           sysctl hw.memsize hw.ncpu
           python3 scripts/lab/model.py
       - env:
-          COMPARISON: ${{ contains(github.event.head_commit.message, '[v3-legacy]') && 'legacy' || contains(github.event.head_commit.message, '[v3-reverse]') && 'reverse' || contains(github.event.head_commit.message, '[v3-previous]') && 'previous' || 'pair' }}
+          COMPARISON: ${{ contains(github.event.head_commit.message, '[transfer-pair]') && 'transfer' || contains(github.event.head_commit.message, '[v3-legacy]') && 'legacy' || contains(github.event.head_commit.message, '[v3-reverse]') && 'reverse' || contains(github.event.head_commit.message, '[v3-previous]') && 'previous' || 'pair' }}
         run: scripts/lab/releases.sh "$COMPARISON"
       - if: always()
         run: python3 scripts/lab/model.py
