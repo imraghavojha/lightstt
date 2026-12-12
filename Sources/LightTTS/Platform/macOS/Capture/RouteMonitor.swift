@@ -45,11 +45,16 @@ final class RouteMonitor {
     /// packet stream as the clock only in that case. A silent microphone
     /// still produces packets. A driver that stops is covered by InputHealth.
     func valid(_ unit: HALInput, atStop: Bool = false) -> Bool {
+        // A device-change notification can still be in flight at Stop, even
+        // after every subscription succeeded. Verify the sealed take against
+        // its original pin/default rule on the capture queue. The unit may
+        // already have stopped, so its running bit is not evidence here.
+        if atStop { return InputDevice.matches(unit.device, expected: route) }
         guard let nextCheck else { return true }
         let now = DispatchTime.now().uptimeNanoseconds
-        guard atStop || now >= nextCheck else { return true }
+        guard now >= nextCheck else { return true }
         self.nextCheck = now &+ 500_000_000
-        return (atStop || unit.healthy) && InputDevice.matches(unit.device, expected: route)
+        return unit.healthy && InputDevice.matches(unit.device, expected: route)
     }
 
     deinit {
