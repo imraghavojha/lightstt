@@ -27,6 +27,12 @@ extension AppController {
             CaptureStress.shared.work(captureNumber,drains)''')
     edit('AudioCapture.swift','        let result = samples','''        CaptureStress.shared.finished(captureNumber,frames:samples.count,broken:broken)
         let result = samples''')
+    hal='Platform/macOS/Capture/HALInput.swift'
+    if 'private var retired' in (src/hal).read_text():
+        edit(hal,'                retired = true','''                retired = true
+                defer {
+                    CaptureStress.shared.stopped(Self.readUInt(unit,kAudioOutputUnitProperty_IsRunning) == 0)
+                }''')
     sys.exit()
 def prop(name):
     return subprocess.run(['sysctl','-n',name],capture_output=True).stdout.strip()

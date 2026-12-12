@@ -121,22 +121,30 @@ final class AudioCapture: @unchecked Sendable {
         onLevel(min(1, rms * 8))
     }
     var isActive: Bool { lock.lock(); defer { lock.unlock() }; return active }
-    private func seal() -> Bool {
-        LaunchTrace.mark("capture-stop-start")
+    // Called on the main actor. Seal before any disk or focus lookup.
+    private var submitted = false
+    func seal() {
         lock.lock()
-        guard !closed else { lock.unlock(); return false }
+        guard !closed else { lock.unlock(); return }
+        LaunchTrace.mark("capture-stop-start")
         active = false
         closed = true
         let unit = source
         lock.unlock()
         if let unit, !unit.seal() { lock.withLock { broken = true } }
+    }
+
+    private func claimSamples() -> Bool {
+        seal()
+        guard !submitted else { return false }
+        submitted = true
         return true
     }
 
     // The file path is already sealed by the append lock. The actual hardware
     // path always runs behind any previously scheduled conversion.
     func finish(_ complete: @escaping @MainActor @Sendable ([Float]) -> Void) {
-        guard seal() else { Task { @MainActor in complete([]) }; return }
+        guard claimSamples() else { Task { @MainActor in complete([]) }; return }
         if usesTestFile {
             let result = finalSamples()
             Task { @MainActor in complete(result) }
@@ -151,7 +159,7 @@ final class AudioCapture: @unchecked Sendable {
     }
 
     func stop() -> [Float] {
-        guard seal() else { return [] }
+        guard claimSamples() else { return [] }
         if usesTestFile { return finalSamples() }
         return io.sync {
             defer { monitor = nil; source = nil }

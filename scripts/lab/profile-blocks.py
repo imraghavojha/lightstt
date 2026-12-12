@@ -48,9 +48,9 @@ if len(sys.argv)==2:
     tweak(unit,'        case .failed:\n            signal.or(data: 2)','''        case .failed:
             overflow+=1
             signal.or(data:2)''')
-    tweak(unit,'    func seal() -> Bool { render.packets.seal() }','''    func seal() -> Bool { render.packets.seal() }
-    var totals:[Int] { [Int(format.sampleRate),Int(format.channelCount)]+render.totals() }
-    var extra:[Int] {render.extra}''')
+    tweak(unit,'    func seal() -> Bool {','''    var totals:[Int] { [Int(format.sampleRate),Int(format.channelCount)]+render.totals() }
+    var extra:[Int] {render.extra}
+    func seal() -> Bool {''')
     tweak('InputCost.swift','enum InputCost {','''enum InputCost {
     static let mode=ProcessInfo.processInfo.environment["STAGE_MODE"]!''')
     tweak('AudioCapture.swift','    private func drainBuffers() -> Float? {','''    private var drainCost:UInt64=0

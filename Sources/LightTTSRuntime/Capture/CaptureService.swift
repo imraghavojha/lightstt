@@ -44,6 +44,8 @@ public final class CaptureService: CaptureServicing {
         }
     }
 
+    func seal() { driver?.seal() }
+
     public func stop() -> CapturedAudio? {
         guard let driver else { return nil }
         self.driver = nil

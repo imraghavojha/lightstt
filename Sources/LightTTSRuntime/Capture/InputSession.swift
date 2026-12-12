@@ -160,6 +160,8 @@ public final class InputSession {
         service.finish(completion)
     }
 
+    public func seal() { service.seal() }
+
     public func stop() -> CapturedAudio? {
         invalidate()
         return service.stop()

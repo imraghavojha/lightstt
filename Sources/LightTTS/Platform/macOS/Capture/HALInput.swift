@@ -5,12 +5,16 @@ import LightTTSRuntime
 
 /// An input-only HAL unit. Opening the input independent of any output avoids
 /// negotiating the chosen microphone against the system playback format.
-/// Setup, route checks and teardown run on one per-capture queue.
-final class HALInput {
+/// The capture queue owns setup, route checks and conversion. Stop may
+/// run independently of a stalled conversion. The hardware lock serializes
+/// start and stop without ever waiting on either operation from the UI.
+final class HALInput: @unchecked Sendable {
     private let unit: AudioUnit
     let format: AVAudioFormat
     private let render: InputRender
+    private let hardware = NSLock()
     private var running = false
+    private var retired = false
 
     init(device: AudioDeviceID, queue: DispatchQueue, delivered: @escaping @Sendable (Bool) -> Void)
         throws
@@ -56,14 +60,28 @@ final class HALInput {
     }
 
     func start() throws {
-        try Self.require(AudioOutputUnitStart(unit))
-        running = true
+        try hardware.withLock {
+            guard !retired else { throw CancellationError() }
+            try Self.require(AudioOutputUnitStart(unit))
+            running = true
+        }
     }
 
     func drain(_ consume: (AVAudioPCMBuffer) -> Void) {
         render.drain(consume)
     }
-    func seal() -> Bool { render.packets.seal() }
+    func seal() -> Bool {
+        let complete = render.packets.seal()
+        // Even if draining takes seconds, stop using the device promptly.
+        // Retain the unit and its render callback until Stop has returned.
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
+            hardware.withLock {
+                retired = true
+                if running, AudioOutputUnitStop(unit) == noErr { running = false }
+            }
+        }
+        return complete
+    }
 
     var device: AudioDeviceID? {
         Self.readUInt(unit, kAudioOutputUnitProperty_CurrentDevice)

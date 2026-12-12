@@ -11,6 +11,10 @@ final class CaptureStress: @unchecked Sendable {
     private let release = DispatchSemaphore(value: 0)
     private var next = 0
     private var waits = 0
+    private var stops = [Bool]()
+    func stopped(_ verified: Bool) { lock.withLock { stops.append(verified) } }
+    var stopCount: Int { lock.withLock { stops.filter { $0 }.count } }
+
     private var expired = false
     private var completed: [Int: (Int, Bool)] = [:]
     private let mode = Int(ProcessInfo.processInfo.environment["STALL_KIND"]!)!
@@ -116,6 +120,10 @@ final class CaptureStress: @unchecked Sendable {
             app.cancel()
         }
         check(app.state == "idle" && !app.recordingPanelVisible)
+        if !original {
+            await wait(0.75) { counter.stopCount == 1 }
+            check(!counter.didFinish(1))
+        }
         app.start()
         await wait(6) { app.state == "recording" && app.observedSignal == .silent }
         if !original && mode != 4 {
@@ -126,6 +134,7 @@ final class CaptureStress: @unchecked Sendable {
         check(app.state == "recording" && app.observedSignal == .silent)
         app.cancel()
         check(app.state == "idle" && !app.recordingPanelVisible)
+        if !original { await wait(0.75) { counter.stopCount == 2 } }
         await wait(65) { counter.didFinish(1) && counter.didFinish(2) }
         try! await Task.sleep(nanoseconds: 300_000_000)
         let rows = counter.lock.withLock { counter.completed }
@@ -137,6 +146,7 @@ final class CaptureStress: @unchecked Sendable {
             "LAB stress.recovered",
             [
                 mode, rows[1]!.0, rows[2]!.0, counter.lock.withLock { counter.waits },
+                counter.stopCount,
                 Int((ProcessInfo.processInfo.systemUptime - start) * 1000),
             ])
         fflush(stdout)

@@ -311,6 +311,7 @@ import Darwin
         guard state == "recording" else { return }
         Diagnostics.shared.record(.stop)
         LaunchTrace.mark("stop-enter")
+        input.seal()
 
         let stopFocus = sessionAutoPaste ? insertionService.captureAtStop() : NativeFocusCapture.copyTicket()
         LaunchTrace.mark("recording-stopped")
@@ -435,6 +436,7 @@ import Darwin
     }
 
     private func finishSession(abortInference: Bool, failure: String? = nil) {
+        input.cancel()
         retireTake()
         panelDeadline?.cancel()
         endDucking()
@@ -442,7 +444,6 @@ import Darwin
         session.invalidate(failed: failure != nil)
         processing?.cancel()
         processing = nil
-        input.cancel()
         if inputStatus != nil { inputStatus = nil }
         testAudio = nil
         recordingUsesPushToTalk = false
