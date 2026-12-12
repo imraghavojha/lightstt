@@ -58,6 +58,11 @@ try:
                 try: assert destination.expect("ack",bytes([value]))==value
                 except Exception:
                     print("LAB focus.fault",[trial,mode,step],flush=True)
+                    if step==4:
+                        # A real publisher fault must still fail even when the host
+                        # received every byte. Check for stray events independently.
+                        assert a.expect("ack",bytes([60+mode]))==60+mode
+                        print("LAB focus.host",[trial,mode,1],flush=True)
                     raise
             count[mode]+=1
     a.close()

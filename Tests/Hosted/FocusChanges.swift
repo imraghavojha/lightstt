@@ -180,11 +180,14 @@ import LightTTSRuntime
                 require(outcome.delivery == .copied && ticket.receipt.submitted)
             } else if mode.shouldPaste {
                 let confirmed = await ticket.receipt.observedPaste()
-                require(confirmed && outcome.delivery == .posted)
+                require(ticket.receipt.submitted)
+                require(outcome.delivery == .posted)
+                require(confirmed)
             } else {
                 let expected: InsertionOutcome.Delivery =
                     [Mode.manualCopy, .takeover, .lateCopy].contains(mode) ? .historyOnly : .skipped
-                require(outcome.delivery == expected && !ticket.receipt.submitted)
+                require(outcome.delivery == expected)
+                require(!ticket.receipt.submitted)
             }
             await ClipboardSession.shared.finish()
             captured = nil
