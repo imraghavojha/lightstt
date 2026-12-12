@@ -171,7 +171,7 @@ final class HALInput: @unchecked Sendable {
         guard let device else { return false }
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyNominalSampleRate,
-            mScope: kAudioDevicePropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+            mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
         var rate: Float64 = 0
         var size = UInt32(MemoryLayout.size(ofValue: rate))
         return AudioObjectGetPropertyData(device, &address, 0, nil, &size, &rate) == noErr
