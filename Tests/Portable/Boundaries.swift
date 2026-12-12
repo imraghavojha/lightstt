@@ -80,7 +80,7 @@ import Foundation
     let next = SimulatedDriver()
     devices.next = next
     next.device = UInt32(seed % 7 + 1)
-    next.pcm = [0, Float(seed) / 12000, -0.75, 0]
+    next.pcm = [0, Float(seed % 12001) / 12000, -0.75, 0]
     var disconnects = 0
     let route = try await capture.open(
         deviceUID: String(next.device), onLevel: { _ in }, disconnected: { disconnects += 1 })

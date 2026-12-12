@@ -130,14 +130,47 @@ private func checkMedia(_ scenario: Int) throws {
 struct Sequences {
     @MainActor static func main() async throws {
         checkTransitions()
+        if CommandLine.arguments.dropFirst().first == "--trace" {
+            let steps = CommandLine.arguments[2].split(separator: ",").map {
+                Interaction(rawValue: UInt8($0)!)!
+            }
+            await Replay.verify(steps, seed: 0)
+            print("PASS replay, events", steps.count)
+            return
+        }
+        await Replay.verify([.pressMouse, .escape, .pressMouse], seed: 0)
         await checkInputScenarios()
         try checkMediaScenarios()
-        let traces = 12000
+        let board = Simulation()
+        let service = InsertionService(
+            focus: board, clipboard: board,
+            options: {
+                InsertionOptions(
+                    simulateTyping: false, sendOnShift: false, restoreClipboard: false,
+                    allowClipboardHistory: false)
+            }, accessibilityGranted: { false }, shiftHeld: { false })
+        for autoPaste in [false, true] {
+            let receipt = SubmissionReceipt(mayPublish: { false })
+            let ticket = FocusTicket(receipt: receipt) {
+                FocusResult(target: nil, disposition: .unavailable)
+            }
+            let result = await service.deliver("example", to: ticket, autoPaste: autoPaste) { true }
+            precondition(
+                board.writes.isEmpty && result.delivery == .historyOnly && !receipt.submitted,
+                "overwrote newer clipboard")
+        }
+        let traces = 100_000
         let requested = CommandLine.arguments.dropFirst().first
         let single = requested.flatMap(Int.init)
         precondition(requested == nil || (1...traces).contains(single ?? 0))
         let range = (single ?? 1)...(single ?? traces)
         var unique = Set<[Int]>()
+        var verified = Set<Data>()
+        let actions =
+            Interaction.allCases + [
+                .toggle, .push, .pressMouse, .toggle, .ready, .ready, .release, .releaseMouse,
+                .toggle, .toggle, .ready, .reply, .ready, .reply, .longWait, .escape,
+            ]
         var totals = [0, 0, 0, 0]
         for seed in range {
             var rng = RandomStream(seed: UInt64(seed))
@@ -191,29 +224,18 @@ struct Sequences {
             sim.router.handle(.toggle)
             await sim.reply(recovery)
             precondition(sim.session.stage == .done && sim.expected == sim.writes)
+            var oracle = RandomStream(seed: UInt64(seed) ^ 0x392e_de18_5a66_02bf)
+            let steps = (0..<48).map { _ in actions[oracle.next(actions.count)] }
+            precondition(verified.insert(Data(steps.map(\.rawValue))).inserted)
+            await Replay.verify(steps + Replay.recover, seed: seed)
             totals[0] += sim.starts
             totals[1] += sim.stops
             totals[2] += sim.faults
             totals[3] += sim.writes.count
         }
-        let board = Simulation()
-        let service = InsertionService(
-            focus: board, clipboard: board,
-            options: {
-                InsertionOptions(
-                    simulateTyping: false, sendOnShift: false, restoreClipboard: false,
-                    allowClipboardHistory: false)
-            }, accessibilityGranted: { false }, shiftHeld: { false })
-        for autoPaste in [false, true] {
-            let receipt = SubmissionReceipt(mayPublish: { false })
-            let ticket = FocusTicket(receipt: receipt) {
-                FocusResult(target: nil, disposition: .unavailable)
-            }
-            let result = await service.deliver("example", to: ticket, autoPaste: autoPaste) { true }
-            precondition(
-                board.writes.isEmpty && result.delivery == .historyOnly && !receipt.submitted,
-                "overwrote newer clipboard")
-        }
+        print(
+            "PASS independent oracle traces", verified.count, "events",
+            verified.count * (48 + Replay.recover.count))
         var input = InputHealth(now: 0)
         precondition(input.signal == .waiting && input.stalled(now: 2))
         input.receive(level: 0, now: 3)

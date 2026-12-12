@@ -39,3 +39,46 @@ import XCTest
             events([1: optionSpace, 3: escape], mouse: 3), [.otherMouseDown, .otherMouseUp])
     }
 }
+
+extension HotkeyMonitorEventsTests {
+    func testSwitchingAppsPreservesHeldKeysAndReleasesOnlyLostContacts() {
+        let monitor = HotkeyMonitor()
+        monitor.captureSuspended = { false }
+        var push: [Bool] = []
+        var mouse: [Bool] = []
+        var toggles = 0
+        monitor.onPush = { push.append($0) }
+        monitor.onMouse = { mouse.append($0) }
+        monitor.onShortcut = { _ in toggles += 1 }
+        monitor.dispatch(1, true)
+        monitor.dispatch(2, true)
+        monitor.dispatch(4, true)
+        monitor.reconcile { _ in true }
+        monitor.dispatch(1, true)
+        XCTAssertEqual(toggles, 1)
+        XCTAssertEqual(push, [true])
+        XCTAssertEqual(mouse, [true])
+        monitor.reconcile { $0 == 2 }
+        monitor.dispatch(1, true)
+        XCTAssertEqual(toggles, 2)
+        XCTAssertEqual(push, [true])
+        XCTAssertEqual(mouse, [true, false])
+        monitor.reconcile { _ in false }
+        monitor.dispatch(2, false)
+        XCTAssertEqual(push, [true, false])
+    }
+
+    func testRestartsMouseShortcutAfterCancellationAndLostMouseUp() {
+        let monitor = HotkeyMonitor()
+        monitor.captureSuspended = { false }
+        var events: [Bool] = []
+        monitor.onMouse = { events.append($0) }
+        monitor.dispatch(4, true)
+        monitor.setRecording(true)
+        monitor.dispatch(4, true)
+        monitor.setRecording(false)
+        monitor.dispatch(4, true)
+        monitor.dispatch(4, false)
+        XCTAssertEqual(events, [true, true, false])
+    }
+}

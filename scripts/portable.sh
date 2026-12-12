@@ -12,7 +12,8 @@ while IFS= read -r file; do files+=("$file"); done < <(find Sources/LightTTSRunt
 files+=(Sources/LightTTS/MediaPauseSession.swift Sources/LightTTS/Playback/*.swift Tests/Portable/*.swift)
 swiftc -parse-as-library "${files[@]}" -o "$tmp/sequence"
 args=("$tmp/sequence")
-if [[ ${1:-} == --seed ]]; then args+=("${2:?Provide a seed in 1...12000}"); fi
+if [[ ${1:-} == --seed ]]; then args+=("${2:?Provide a seed in 1...100000}"); fi
+if [[ ${1:-} == --trace ]]; then args+=(--trace "${2:?Provide comma-separated events}"); fi
 python3 - "${args[@]}" <<'PY'
 import subprocess, sys
 subprocess.run(sys.argv[1:],check=True,timeout=90)

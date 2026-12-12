@@ -219,6 +219,7 @@ import IOKit.ps
         let timeout = defaults.object(forKey: "modelIdleTimeoutSeconds") == nil ? 300 : defaults.double(forKey: "modelIdleTimeoutSeconds")
         transcriptionService.updateResidency(policy: ModelResidencyPolicy(keepLoaded: keepModelLoaded, onACPower: onACPower, unloadAfter: timeout), phase: session.phase)
     }
+    func ensureHotkey() -> Bool { hotkey.ready || installHotkey() }
     @discardableResult func installHotkey() -> Bool {
         guard !isTestAudio && !CommandLine.arguments.contains("--ui-fixture") && !ShortcutButton.isRecording && !MouseShortcutButton.isRecording else { return false }
         hotkey.onShortcut = { [weak self] down in self?.handleShortcut(down) }

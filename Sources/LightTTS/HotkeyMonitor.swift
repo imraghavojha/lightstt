@@ -30,6 +30,11 @@ struct Shortcut {
     private var pushShortcut: Shortcut { configuredShortcuts?[2] ?? .push }
     private var cancelShortcut: Shortcut { configuredShortcuts?[3] ?? .cancel }
     private var handler: EventHandlerRef?
+    private var installation: UInt64 = 0
+    private var installedTrusted = false
+    var ready: Bool {
+        handler != nil && !registrationFailed && installedTrusted == AXIsProcessTrusted()
+    }
     private var refs: [UInt32: EventHotKeyRef] = [:]
     private var global: Any?
     private var local: Any?
@@ -59,20 +64,32 @@ struct Shortcut {
         // The global monitor sees every keystroke in every app, so it is installed only for
         // modifier-only and mouse-button shortcuts, with just the events they need.
         let mask = monitoredEvents
-        if AXIsProcessTrusted(), !mask.isEmpty {
+        installedTrusted = AXIsProcessTrusted()
+        let token = installation
+        if installedTrusted, !mask.isEmpty {
             local = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
                 MainActor.assumeIsolated { self?.handle(event, currentFlags: UInt(CGEventSource.flagsState(.combinedSessionState).rawValue)) }; return event
             }
             global = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] event in
                 let currentFlags = UInt(CGEventSource.flagsState(.combinedSessionState).rawValue)
-                Task { @MainActor in self?.handle(event, currentFlags: currentFlags) }
+                // Both NSEvent monitor handlers run on the main thread. Preserve
+                // ordering across an app switch between a key down and its release.
+                MainActor.assumeIsolated {
+                    guard let self, self.installation == token else { return }
+                    self.handle(event, currentFlags: currentFlags)
+                }
             }
         }
         if cancelState.shouldRegister { registerCancel() }
         let center = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.sessionDidBecomeActiveNotification, NSWorkspace.screensDidWakeNotification, NSWorkspace.didActivateApplicationNotification] {
             workspaceObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.resynchronize() }
+                MainActor.assumeIsolated {
+                    guard let self, self.installation == token else { return }
+                    if name == NSWorkspace.didActivateApplicationNotification {
+                        self.reconcile(held: self.held)
+                    } else { self.resynchronize() }
+                }
             })
         }
         unlockObserver = DistributedNotificationCenter.default().addObserver(forName: Notification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
@@ -101,18 +118,22 @@ struct Shortcut {
         if cancelState.shouldRegister { registerCancel() } else if let ref = refs.removeValue(forKey: 3) { UnregisterEventHotKey(ref); traceCancel("unregistered") } else { traceCancel("inactive") }
         active.remove(3)
     }
-    private func traceCancel(_ status: String) {
-        if ProcessInfo.processInfo.environment["LIGHTTTS_TRACE"] == "1" { NSLog("LIGHTTTS_TRACE cancel %@", status) }
+    private static let tracing = ProcessInfo.processInfo.environment["LIGHTTTS_TRACE"] == "1"
+    private func traceCancel(_ status: @autoclosure () -> String) {
+        if Self.tracing { NSLog("LIGHTTTS_TRACE cancel %@", status()) }
     }
     private func registerCancel() {
         let shortcut = cancelShortcut
         if shortcut.modifierOnly { traceCancel("modifier cancel uses flags monitor") }
         else { register(shortcut, id: 3) }
     }
-    private func dispatch(_ id: UInt32, _ down: Bool) {
+    func dispatch(_ id: UInt32, _ down: Bool) {
         traceCancel("dispatch id=\(id) down=\(down) recording=\(recording)")
         guard !(captureSuspended?() ?? (ShortcutButton.isRecording || MouseShortcutButton.isRecording)) else { return }
         if id == 1 { if toggleState.key(down) { onShortcut?(true) }; return }
+        // Mouse-down events have no key-repeat. A previous cancelled take that
+        // missed mouse-up must not consume the next hardware press.
+        if id == 4 && down && !recording { active.remove(4) }
         if down { toggleState.usedInChord(); guard active.insert(id).inserted else { return } } else { guard active.remove(id) != nil else { return } }
         switch id { case 2: onPush?(down); case 3: if down && recording { onEscape?() }; case 4: onMouse?(down); default: break }
     }
@@ -126,17 +147,36 @@ struct Shortcut {
             return
         }
         let shortcuts: [(UInt32, Shortcut)] = [(1, toggleShortcut)] + (pushAvailable ? [(UInt32(2), pushShortcut)] : []) + (recording ? [(UInt32(3), cancelShortcut)] : [])
-        let masks: [Int: UInt] = [54: 0x10, 55: 0x08, 56: 0x02, 60: 0x04, 58: 0x20, 61: 0x40, 59: 0x01, 62: 0x2000]
         if toggleShortcut.modifierOnly {
             if toggleState.flagsChanged(code: Int(event.keyCode), shortcutCode: toggleShortcut.code, eventFlags: event.modifierFlags.rawValue, currentFlags: currentFlags) { onShortcut?(true) }
         }
         // Recover a missed modifier push-to-talk release even when this event is unrelated.
-        if pushAvailable && pushShortcut.modifierOnly && Int(event.keyCode) != pushShortcut.code && currentFlags & (masks[pushShortcut.code] ?? 0) == 0 && active.contains(2) { dispatch(2, false) }
+        if pushAvailable && pushShortcut.modifierOnly && Int(event.keyCode) != pushShortcut.code && !ToggleShortcutState.held(code: pushShortcut.code, flags: currentFlags) && active.contains(2) { dispatch(2, false) }
         for (id, shortcut) in shortcuts where id != 1 && shortcut.modifierOnly && shortcut.code == Int(event.keyCode) {
-            let down = event.modifierFlags.rawValue & (masks[shortcut.code] ?? 0) != 0
+            let down = ToggleShortcutState.held(code: shortcut.code, flags: event.modifierFlags.rawValue)
             dispatch(id, down)
         }
     }
+    private func held(_ id: UInt32) -> Bool {
+        if id == 4 {
+            let button = configuredMouseButton ?? (SettingsDefaults.store.object(forKey: "mouseShortcut") as? Int ?? -1)
+            guard (0..<Int.bitWidth).contains(button) else { return false }
+            return NSEvent.pressedMouseButtons & (1 << button) != 0
+        }
+        let shortcut = id == 1 ? toggleShortcut : (id == 2 ? pushShortcut : cancelShortcut)
+        if shortcut.modifierOnly {
+            let flags = UInt(CGEventSource.flagsState(.combinedSessionState).rawValue)
+            return ToggleShortcutState.held(code: shortcut.code, flags: flags)
+        }
+        guard let code = CGKeyCode(exactly: shortcut.code) else { return false }
+        return CGEventSource.keyState(.combinedSessionState, key: code)
+    }
+
+    func reconcile(held: (UInt32) -> Bool) {
+        if toggleState.isPressed && !held(1) { toggleState.reset() }
+        for id in active where !held(id) { dispatch(id, false) }
+    }
+
     private func resynchronize() {
         toggleState.reset()
         if active.contains(2) { onPush?(false) }
@@ -144,6 +184,7 @@ struct Shortcut {
         active.removeAll()
     }
     func stop() {
+        installation &+= 1
         cancelState.setInstalled(false)
         traceCancel("monitor stopped")
         for ref in refs.values { UnregisterEventHotKey(ref) }; refs.removeAll()

@@ -35,12 +35,21 @@ public final class RecordingTriggerRouter {
             finishOwned(pushSession)
             pushSession = nil
         case .mouseDown:
-            guard mouseDownTime == nil else { return }
+            // A cancelled or failed take may never receive its physical mouse-up.
+            // Suppress repeats only while that same take still owns the press.
+            if let mouseSession, mouseDownTime != nil,
+                mouseSession == recording.snapshot.sessionID,
+                [.starting, .recording].contains(recording.snapshot.phase)
+            {
+                return
+            }
+            mouseDownTime = nil
+            mouseSession = nil
             if case .error = recording.snapshot.phase { recording.cancel() }
-            mouseDownTime = scheduler.monotonicTime
             if [.idle, .done].contains(recording.snapshot.phase) {
                 recording.start(trigger: .mouse)
                 mouseSession = recording.snapshot.sessionID
+                if mouseSession != nil { mouseDownTime = scheduler.monotonicTime }
             } else if case .recording = recording.snapshot.phase {
                 mouseSession = nil
                 recording.stop()

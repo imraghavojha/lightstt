@@ -25,7 +25,7 @@ import Foundation
         if isUITest || CommandLine.arguments.contains("--models-window") { hotkeyReady = true; writeReadyMarker(); return }
         hotkeyReady = controller.installHotkey(); LaunchTrace.mark(hotkeyReady ? "hotkey-installed" : "hotkey-unavailable"); writeReadyMarker()
     }
-    func applicationDidBecomeActive(_ notification: Notification) { if !isUITest && !CommandLine.arguments.contains("--models-window") && AXIsProcessTrusted() { hotkeyReady = controller.installHotkey(); writeReadyMarker() } }
+    func applicationDidBecomeActive(_ notification: Notification) { if !isUITest && !CommandLine.arguments.contains("--models-window") && AXIsProcessTrusted() { hotkeyReady = controller.ensureHotkey(); writeReadyMarker() } }
     func catalogDidLoad() { catalogReady = true; writeReadyMarker() }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard !terminating else { return .terminateLater }

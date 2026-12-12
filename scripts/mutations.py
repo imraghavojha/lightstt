@@ -6,6 +6,8 @@ import sys
 tmp = pathlib.Path(sys.argv[1])
 files = list(map(pathlib.Path, sys.argv[2:]))
 for file, before, after, invariant in [
+    ('RecordingTriggerRouter.swift', 'mouseDownTime = nil\n            mouseSession = nil',
+     'if mouseDownTime != nil { return }\n            mouseSession = nil', 'oracle lifecycle'),
     ('VolumeOwnership.swift', '!changed.contains(channel) && ', '', 'overwrote user volume'),
     ('RemotePlayback.swift', 'sent && observed(players, playing: true)', 'sent', 'resume reported without readback'),
     ('RouteIdentity.swift', ' && self.uid == uid', '', 'wrong microphone accepted'),
