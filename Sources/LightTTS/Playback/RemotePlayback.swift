@@ -4,14 +4,24 @@ import Foundation
 /// confirmation is idempotent and cannot resurrect a revoked claim.
 final class MediaIntentTracker: @unchecked Sendable {
     private let lock = NSLock()
-    private enum State { case idle, waiting, paused, committing }
+    private enum State { case idle, checking, waiting, paused, committing }
     private var state = State.idle
     private var generation: UInt64 = 0
 
-    func begin() {
-        lock.withLock {
+    /// Subscribe before the last identity check. A callback can arrive
+    /// before a stale snapshot is returned. Never rearm after such a change.
+    @discardableResult
+    func begin(ifCurrent verify: () -> Bool = { true }) -> Bool {
+        let token = lock.withLock {
             generation &+= 1
-            state = .waiting
+            state = .checking
+            return generation
+        }
+        let same = verify()
+        return lock.withLock {
+            guard generation == token, state == .checking else { return false }
+            state = same ? .waiting : .idle
+            return same
         }
     }
 
@@ -96,6 +106,15 @@ final class RemotePlayback: MediaControlling {
     private let update: () -> Void
     private let report: (Outcome) -> Void
     private let intent = MediaIntentTracker()
+    // The audio queue can receive Stop(A) after another Start was requested.
+    // Only one Now Playing item can own the current observer. A retained
+    // resume request for A cannot consume or revoke B's later pause.
+    private var owner: [String]?
+
+    private func relinquish() {
+        owner = nil
+        intent.cancel()
+    }
 
     init(
         client: any NowPlayingClient, gate: MediaGate, update: @escaping () -> Void,
@@ -123,34 +142,38 @@ final class RemotePlayback: MediaControlling {
 
     func pausePlaying() throws -> [String] {
         let first = client.snapshot()
+        if let owner, first != .player(identity: owner, playing: false) {
+            relinquish()
+            report(.relinquished)
+        }
         switch first {
         case .idle, .player(_, false):
             report(.idle)
             return []
         case .unavailable: throw PlayerPauseError(paused: [])
         case .player(let identity, true):
-            guard !identity.isEmpty, gate.operationIsActive(), client.subscribe(intent),
-                client.snapshot() == first
+            guard !identity.isEmpty, gate.operationIsActive(),
+                intent.begin(ifCurrent: { client.subscribe(intent) && client.snapshot() == first })
             else { throw PlayerPauseError(paused: []) }
-            intent.begin()
             guard gate.ifActive({ client.send(play: false) }), observed(identity, playing: false)
             else {
-                intent.cancel()
+                relinquish()
                 throw PlayerPauseError(paused: [])
             }
             intent.playbackChanged(false)
+            owner = identity
             report(.paused)
             return identity
         }
     }
 
     func resume(_ players: [String]) -> [String] {
-        guard !players.isEmpty else { return [] }
+        guard owner == players else { return [] }
         guard gate.operationIsStopped() else { return players }
         guard intent.isValid(), client.snapshot() == .player(identity: players, playing: false)
         else {
             report(.relinquished)
-            intent.cancel()
+            relinquish()
             return []
         }
         let sent = intent.finish {
@@ -160,12 +183,12 @@ final class RemotePlayback: MediaControlling {
         }
         if !sent && !gate.operationIsStopped() && intent.isValid() { return players }
         report(sent && observed(players, playing: true) ? .resumed : .unconfirmed)
-        intent.cancel()
+        relinquish()
         return []
     }
 
     func releaseObservers() {
-        intent.cancel()
+        relinquish()
         client.detach()
     }
 }
