@@ -13,26 +13,38 @@ extension Array: MicrophoneSink where Element == Float {
 /// Reuse the scratch buffer and drain the resampler's delayed frames exactly once.
 final class MicrophoneStream {
     private let format: AVAudioFormat
-    private var direct: Bool
-    private let converter: AVAudioConverter
-    private var output: AVAudioPCMBuffer
+    private struct Conversion {
+        let converter: AVAudioConverter
+        var output: AVAudioPCMBuffer
+        init?(_ format: AVAudioFormat) {
+            guard
+                let target = AVAudioFormat(
+                    commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1,
+                    interleaved: false),
+                let converter = AVAudioConverter(from: format, to: target),
+                let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: 2048)
+            else { return nil }
+            self.converter = converter
+            self.output = output
+        }
+    }
+    private var conversion: Conversion?
     private var received = false
     private var finished = false
     private(set) var failed = false
 
     init?(_ format: AVAudioFormat) {
-        guard format.sampleRate.isFinite, format.sampleRate > 0, format.channelCount > 0,
-            let target = AVAudioFormat(
-                commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false),
-            let converter = AVAudioConverter(from: format, to: target),
-            let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: 2048)
+        guard format.sampleRate.isFinite, format.sampleRate > 0, format.channelCount > 0
         else { return nil }
         self.format = format
-        direct =
-            format.commonFormat == .pcmFormatFloat32 && format.sampleRate == 16000
-            && format.channelCount == 1 && !format.isInterleaved
-        self.converter = converter
-        self.output = output
+        // 16 kHz mono inputs need no converter or scratch buffer unless
+        // a large packet requires the converter's staging behavior.
+        if format.commonFormat != .pcmFormatFloat32 || format.sampleRate != 16000
+            || format.channelCount != 1 || format.isInterleaved
+        {
+            guard let initial = Conversion(format) else { return nil }
+            conversion = initial
+        }
     }
 
     func receive<Sink: MicrophoneSink>(_ buffer: AVAudioPCMBuffer, into samples: inout Sink)
@@ -46,30 +58,37 @@ final class MicrophoneStream {
         // Even a nominally identical converter may stage a large callback
         // across two meter updates. Once buffering starts, stay on that path
         // through Stop so later callbacks can never overtake delayed audio.
-        if buffer.frameLength > 1024 { direct = false }
         received = true
-        if direct, let data = buffer.floatChannelData?[0] {
-            return append(data, count: Int(buffer.frameLength), into: &samples)
+        if conversion == nil {
+            if buffer.frameLength <= 1024, let data = buffer.floatChannelData?[0] {
+                return append(data, count: Int(buffer.frameLength), into: &samples)
+            }
+            conversion = Conversion(format)
         }
-        direct = false
+        guard var pipeline = conversion else {
+            failed = true
+            return nil
+        }
         let capacity = ceil(Double(buffer.frameLength) * 16000 / format.sampleRate) + 128
-        if capacity > Double(output.frameCapacity) {
+        if capacity > Double(pipeline.output.frameCapacity) {
             guard capacity < Double(UInt32.max),
                 let larger = AVAudioPCMBuffer(
-                    pcmFormat: converter.outputFormat, frameCapacity: AVAudioFrameCount(capacity))
+                    pcmFormat: pipeline.converter.outputFormat,
+                    frameCapacity: AVAudioFrameCount(capacity))
             else {
                 failed = true
                 return nil
             }
-            output = larger
+            pipeline.output = larger
+            conversion = pipeline
         }
-        return convert(buffer, into: &samples)
+        return convert(buffer, using: pipeline, into: &samples)
     }
 
     func finish<Sink: MicrophoneSink>(into samples: inout Sink) {
         guard !finished, !failed, received else { return }
         finished = true
-        if !direct { _ = convert(nil, into: &samples) }
+        if let conversion { _ = convert(nil, using: conversion, into: &samples) }
     }
 
     static func meter(_ data: UnsafePointer<Float>, count: Int) -> Float {
@@ -93,13 +112,16 @@ final class MicrophoneStream {
         return min(1, rms * 8)
     }
 
-    private func convert<Sink: MicrophoneSink>(_ input: AVAudioPCMBuffer?, into samples: inout Sink)
+    private func convert<Sink: MicrophoneSink>(
+        _ input: AVAudioPCMBuffer?, using pipeline: Conversion, into samples: inout Sink
+    )
         -> Float?
     {
         var supplied = false
         var error: NSError?
+        let output = pipeline.output
         output.frameLength = 0
-        let status = converter.convert(to: output, error: &error) { _, state in
+        let status = pipeline.converter.convert(to: output, error: &error) { _, state in
             guard let input else {
                 state.pointee = .endOfStream
                 return nil
