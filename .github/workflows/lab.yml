@@ -65,3 +65,15 @@ jobs:
       - run: scripts/lab/peer.sh
       - if: always()
         run: python3 scripts/lab/model.py
+  scheduler:
+    if: contains(github.event.head_commit.message, '[scheduling]')
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/ci-model.sh && python3 scripts/lab/model.py
+      - run: scripts/lab/scheduling.sh
+      - if: always()
+        run: scripts/ci-model.sh && python3 scripts/lab/model.py
