@@ -104,9 +104,62 @@ struct Study {
         )
     }
 
-    static func main() throws {
+    @MainActor
+    static func startup() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(
+            UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("history.json")
+        let archive = HistoryArchive()
+        let original = entry(0, repeats: 3)
+        let first = entry(1, repeats: 4)
+        let second = entry(2, repeats: 5)
+        archive.beginLoading(from: file) { _ in [original] }
+        var writes = 0
+        func save(_ items: [HistoryEntry]) {
+            archive.save(items, to: file, fallback: nil) { result in
+                precondition(result.error == nil && !result.fellBack)
+                writes += 1
+            }
+        }
+        save([first])
+        save([second, first])
+        save([second])
+        await archive.flush()
+        precondition(writes == 3)
+        try verify(Data(contentsOf: file), [second, original])
+        let initial = await archive.loaded()
+        precondition(initial.entries == [original])
+        archive.installed()
+        save([second])
+        await archive.flush()
+        precondition(writes == 4)
+        try verify(Data(contentsOf: file), [second])
+        let bad = HistoryArchive()
+        let originalData = Data([54, 33, 1, 0])
+        try originalData.write(to: file)
+        bad.beginLoading(from: file) { _ in throw CocoaError(.fileReadCorruptFile) }
+        let broken = await bad.loaded()
+        precondition(broken.unreadable)
+        bad.installed()
+        bad.save([second], to: file, fallback: nil) { precondition($0.error == nil) }
+        await bad.flush()
+        try verify(Data(contentsOf: file), [second])
+        let saved = try FileManager.default.contentsOfDirectory(
+            at: folder, includingPropertiesForKeys: nil
+        ).filter { $0.lastPathComponent.hasPrefix("history-unreadable-") }
+        let recovered = try Data(contentsOf: saved[0])
+        precondition(saved.count == 1 && recovered == originalData)
+        print("PASS early save, early deletion, startup read barrier and damaged file preservation")
+    }
+
+    static func main() async throws {
         let args = CommandLine.arguments
-        guard args.count != 1 else { return try regressions() }
+        guard args.count != 1 else {
+            try regressions()
+            try await startup()
+            return
+        }
         let count = Int(args[2])!
         let repeats = Int(args[3])!
         let trials = Int(args[4])!

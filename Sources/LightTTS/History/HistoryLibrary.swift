@@ -74,7 +74,27 @@ final class HistoryLibrary {
         return folder.appendingPathComponent("history.json")
     }
 
-    nonisolated static func load(from historyURL: URL) -> [HistoryEntry] {
+    private var loading = false
+
+    func beginLoading() {
+        loading = true
+        archive.beginLoading(from: url, read: Self.read)
+    }
+
+    func finishLoading() async {
+        let initial = await archive.loaded()
+        archive.installed()
+        loading = false
+        guard !closed else { return }
+        if initial.unreadable {
+            Diagnostics.shared.record(.historyFailed)
+            warning =
+                "Could not read Library. The original index will be preserved before saving new recordings."
+        }
+        install(initial.entries)
+    }
+
+    nonisolated private static func read(from historyURL: URL) throws -> [HistoryEntry] {
         if CommandLine.arguments.contains("--ui-fixture") {
             var sample = HistoryEntry(
                 text: "A short sample transcription for the settings preview.", date: Date())
@@ -115,20 +135,16 @@ final class HistoryLibrary {
             ]
 
         }
-        let history =
-            (try? Data(contentsOf: historyURL)).flatMap {
-                try? JSONDecoder().decode([HistoryEntry].self, from: $0)
-            } ?? []
+        let history = try JSONDecoder().decode(
+            [HistoryEntry].self, from: Data(contentsOf: historyURL, options: .mappedIfSafe))
         return Array(history.prefix(500))
     }
 
     func install(_ loaded: [HistoryEntry]) {
         guard !closed else { return }
-        var seen = Set(entries.map(\.id))
-        let merged = entries + loaded.filter { seen.insert($0.id).inserted }
         entries =
             CommandLine.arguments.contains("--ui-fixture") && loaded.count >= 5000
-            ? loaded : Array(merged.prefix(500))
+            ? loaded : HistoryArchive.Initial(entries: loaded, unreadable: false).merging(entries)
         if !CommandLine.arguments.contains("--ui-fixture") { prune() }
     }
 
@@ -168,7 +184,9 @@ final class HistoryLibrary {
         let source = url.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath()
         let destination = destination.standardizedFileURL.resolvingSymlinksInPath()
         guard source != destination else { return }
-        guard !closed, !recording(), migration == nil, pending == 0, reprocessingID == nil else {
+        guard !closed, !loading, !recording(), migration == nil, pending == 0,
+            reprocessingID == nil, !retrying, !needsRetry
+        else {
             throw NSError(
                 domain: "LightTTS", code: 2,
                 userInfo: [

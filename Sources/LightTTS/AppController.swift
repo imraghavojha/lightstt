@@ -95,17 +95,18 @@ import Darwin
         library.onChange = { [weak self] in self?.objectWillChange.send() }
         library.onMessage = { [weak self] in self?.message = $0 }
         modelSession.update(phase: .idle)
-        let historyURL = self.historyURL
+        recordings.beginLoading()
         Task {
-            let data = await Task.detached(priority: .utility) { () -> ([Model], [HistoryEntry]) in
+            let catalog = await Task.detached(priority: .utility) { () -> [Model] in
                 let catalog = (try? ModelCatalog.load()) ?? []
                 let custom = UserDefaults.standard.data(forKey: "customModels").flatMap { try? JSONDecoder().decode([Model].self, from: $0) } ?? []
-                return (catalog + custom, HistoryLibrary.load(from: historyURL))
+                return catalog + custom
             }.value
 
             guard !self.quitting else { return }
-            self.library.installCatalog(data.0)
-            self.recordings.install(data.1)
+            self.library.installCatalog(catalog)
+            await self.recordings.finishLoading()
+            guard !self.quitting else { return }
             if CommandLine.arguments.contains("--history-detail") { self.selectedHistory = self.history.first }
             LaunchTrace.mark("catalog-ready"); self.onCatalogReady?()
             if !CommandLine.arguments.contains("--ui-fixture") { self.modelSession.warmOnAC() }

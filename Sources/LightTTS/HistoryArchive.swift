@@ -42,6 +42,47 @@ final class HistoryArchive: @unchecked Sendable {
     private let persistence = HistoryPersistence()
     private var pending: [UUID: Metadata] = [:]
 
+    struct Initial {
+        let entries: [HistoryEntry]
+        let unreadable: Bool
+
+        func merging(_ new: [HistoryEntry]) -> [HistoryEntry] {
+            var seen = Set(new.map(\.id))
+            return Array((new + entries.filter { seen.insert($0.id).inserted }).prefix(500))
+        }
+    }
+
+    // Start the read on the same queue as all writes, before the application
+    // can accept its first recording. Saves queued before the UI receives the
+    // library include those original rows, even during immediate termination.
+    private var initial: Initial?
+
+    func beginLoading(from url: URL, read: @escaping (URL) throws -> [HistoryEntry]) {
+        queue.async { [self] in
+            do {
+                initial = Initial(entries: try read(url), unreadable: false)
+            } catch CocoaError.fileReadNoSuchFile {
+                initial = Initial(entries: [], unreadable: false)
+            } catch {
+                index.preserveBeforeWriting(url)
+                initial = Initial(entries: [], unreadable: true)
+            }
+        }
+    }
+
+    func loaded() async -> Initial {
+        await withCheckedContinuation { continuation in
+            queue.async { [self] in
+                guard let initial else { preconditionFailure("Missing initial Library read") }
+                continuation.resume(returning: initial)
+            }
+        }
+    }
+
+    func installed() {
+        queue.async { [self] in initial = nil }
+    }
+
     func flush() async {
         await withCheckedContinuation { continuation in
             // Observe the main-actor completions as well as the I/O barrier.
@@ -80,7 +121,7 @@ final class HistoryArchive: @unchecked Sendable {
                 }
             }
 
-            var entries = snapshot
+            var entries = initial?.merging(snapshot) ?? snapshot
             if !pending.isEmpty {
                 for index in entries.indices {
                     let id = entries[index].id

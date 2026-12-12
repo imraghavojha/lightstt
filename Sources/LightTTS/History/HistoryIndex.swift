@@ -22,7 +22,14 @@ final class HistoryIndex {
             // transcription may differ in the exact UTF-8 the user received.
             func exact(_ lhs: String?, _ rhs: String?) -> Bool {
                 guard let lhs, let rhs else { return lhs == nil && rhs == nil }
-                return lhs.utf8.elementsEqual(rhs.utf8)
+                let contiguous = lhs.utf8.withContiguousStorageIfAvailable { left in
+                    rhs.utf8.withContiguousStorageIfAvailable { right in
+                        left.count == right.count
+                            && (left.isEmpty || left.baseAddress == right.baseAddress
+                                || memcmp(left.baseAddress!, right.baseAddress!, left.count) == 0)
+                    } ?? lhs.utf8.elementsEqual(rhs.utf8)
+                }
+                return contiguous ?? lhs.utf8.elementsEqual(rhs.utf8)
             }
             return entry == value && exact(entry.text, value.text)
                 && exact(entry.modelName, value.modelName)
@@ -74,7 +81,24 @@ final class HistoryIndex {
         }
     }
 
+    private var original: URL?
+
+    func preserveBeforeWriting(_ file: URL) {
+        original = file
+    }
+
+    private func protectUnreadableFile(at file: URL) throws {
+        guard original == file else { return }
+        let backup = file.deletingLastPathComponent().appendingPathComponent(
+            "history-unreadable-\(UUID().uuidString).json")
+        // A failed copy must fail the save. The only known version of the
+        // existing index must never be truncated or overwritten in place.
+        try FileManager.default.copyItem(at: file, to: backup)
+        original = nil
+    }
+
     func save(_ entries: [HistoryEntry], to file: URL) throws {
+        try protectUnreadableFile(at: file)
         let encoder = JSONEncoder()
         var reader = Reader(url: file, enabled: !rows.isEmpty)
         defer { if reader.fd >= 0 { close(reader.fd) } }
