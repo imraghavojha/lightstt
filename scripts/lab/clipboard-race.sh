@@ -13,6 +13,9 @@ src=Path('Sources/LightTTS/Platform/macOS/Insertion/ClipboardSession.swift')
 code=src.read_text()
 anchor='let count = board.changeCount\n        guard count == cleared, let actual'
 assert code.count(anchor)==1
+read='let actual = board.string(forType: .string)'
+assert code.count(read)==1
+code=code.replace(read, 'let actual = ClipboardRace.read(board)')
 (Path(sys.argv[1])/src.name).write_text(code.replace(anchor,'ClipboardRace.interrupt(board)\n        '+anchor))
 PY
 swiftc -O -parse-as-library -L "$tmp" -I "$tmp" -lLightTTSRuntime -Xlinker -rpath -Xlinker "$tmp" \
