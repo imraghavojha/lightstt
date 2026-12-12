@@ -120,6 +120,46 @@ private final class TwoPlayers: PlayerControlling {
         return onTime
     }
 
+    // A stalled request spans many generations. An expired wait must
+    // neither authorize a pause nor initiate more requests for that app.
+    static func restart() {
+        let barrier = Barrier(hold: true)
+        let players = TwoPlayers(barrier)
+        let probe = players.permissionProbe!
+        let gate = MediaGate()
+        let response = DispatchSemaphore(value: 0)
+        let first = DispatchQueue(label: "test.settings")
+        first.async {
+            let value = probe.check("first", until: .now() + 2)
+            precondition(value == .allowed)
+            response.signal()
+        }
+        precondition(barrier.entered.wait(timeout: .now() + 1) == .success)
+        let count = 100
+        for _ in 0..<count {
+            gate.setOperation(gate.start())
+            var replies = 0
+            probe.visit(players.runningPlayers(), gate: gate) { player, answer in
+                precondition(player.hasPrefix("second|") && answer == .allowed)
+                replies += 1
+                gate.stop()
+            }
+            precondition(replies == 1 && barrier.count == 1)
+        }
+        // The active request is already waiting when the stale reply
+        // arrives. Only a new OS request can authorize it.
+        gate.setOperation(gate.start())
+        var answers = [String: PlayerPermission]()
+        probe.visit(["first|1|a", "second|2|b", "first|3|c"], gate: gate) { player, answer in
+            precondition(answers.updateValue(answer, forKey: player) == nil)
+            if player == "second|2|b" { barrier.release.signal() }
+        }
+        precondition(
+            answers == ["first|1|a": .denied, "first|3|c": .denied, "second|2|b": .allowed])
+        precondition(response.wait(timeout: .now() + 1) == .success && barrier.count == 2)
+        print("LAB preflight.blocked", [count, barrier.count, answers.count])
+    }
+
     static func main() {
         var missed = 0
         var total = 0
@@ -155,5 +195,6 @@ private final class TwoPlayers: PlayerControlling {
         if missed != 0 { exit(43) }
         let status = [cancel(true), cancel(false)]
         if status != [true, true] { exit(44) }
+        restart()
     }
 }

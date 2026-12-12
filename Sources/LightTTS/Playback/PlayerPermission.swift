@@ -4,101 +4,125 @@ enum PlayerPermission: Equatable, Sendable {
     case allowed, denied, notRequested, unavailable
 }
 
-/// Noninteractive Automation preflight can block inside the OS even after
-/// our deadline. Permit one such call per player. The next session gets
-/// its own fresh check, never an earlier session's delayed permission.
+/// The OS preflight may block indefinitely. Limit each app to one in-flight
+/// query. A new session must get a fresh decision, even if a previous session
+/// is waiting for the same permission.
 final class PlayerPermissionProbe: Sendable {
-    private final class Result: @unchecked Sendable {
-        private let completed = DispatchSemaphore(value: 0)
-        private let lock = NSLock()
-        private var value: PlayerPermission = .unavailable
-
-        func finish(_ permission: PlayerPermission) {
-            lock.withLock { value = permission }
-            completed.signal()
-        }
-
-        func wait(until deadline: DispatchTime) -> PlayerPermission {
-            guard completed.wait(timeout: deadline) == .success else { return .unavailable }
-            return lock.withLock { value }
-        }
-    }
-    /// Each batch has its own mailbox. A timed-out OS reply has no reference
-    /// to the session, the transport, or a later batch.
     private final class Replies: @unchecked Sendable {
-        private let ready = DispatchSemaphore(value: 0)
-        private let lock = NSLock()
-        private var values: [(String, Bool)] = []
+        enum Event {
+            case available(String)
+            case decision(String, PlayerPermission)
+        }
 
-        func publish(_ key: String, allowed: Bool) {
-            lock.withLock { values.append((key, allowed)) }
+        let ready = DispatchSemaphore(value: 0)
+        private let lock = NSLock()
+        private var events: [Event] = []
+
+        func publish(_ event: Event) {
+            lock.withLock { events.append(event) }
             ready.signal()
         }
 
-        func next(until deadline: DispatchTime) -> (String, Bool)? {
+        func next(until deadline: DispatchTime) -> Event? {
             guard ready.wait(timeout: deadline) == .success else { return nil }
-            return lock.withLock { values.removeFirst() }
+            // Retirement also wakes this waiter, without a permission reply.
+            return lock.withLock { events.isEmpty ? nil : events.removeFirst() }
         }
     }
 
-    private let lanes: [String: DispatchSemaphore]
+    private final class Lane: @unchecked Sendable {
+        private let lock = NSLock()
+        private var busy = false
+        private var waiting: [ObjectIdentifier: Replies] = [:]
+
+        func reserve(_ replies: Replies) -> Bool {
+            lock.withLock {
+                if busy {
+                    waiting[ObjectIdentifier(replies)] = replies
+                    return false
+                }
+                busy = true
+                return true
+            }
+        }
+
+        func cancel(_ replies: Replies) {
+            lock.withLock { waiting[ObjectIdentifier(replies)] = nil }
+        }
+
+        func release(_ key: String) {
+            let notify = lock.withLock {
+                busy = false
+                defer { waiting.removeAll() }
+                return waiting.values
+            }
+            // Waiting clients may now make their own requests. Never send
+            // them the completed request's permission.
+            for replies in notify { replies.publish(.available(key)) }
+        }
+    }
+
+    private let lanes: [String: Lane]
     private let preflight: @Sendable (String) -> PlayerPermission
 
     init(players: [String], preflight: @escaping @Sendable (String) -> PlayerPermission) {
-        lanes = Dictionary(uniqueKeysWithValues: players.map { ($0, DispatchSemaphore(value: 1)) })
+        lanes = Dictionary(uniqueKeysWithValues: players.map { ($0, Lane()) })
         self.preflight = preflight
     }
 
-    // Called off the main thread. Do not cache positive or negative answers.
+    /// Settings and final authorization before Play are single checks.
+    /// Called off the main thread, with no cached positive or negative answers.
     func check(_ player: String, until deadline: DispatchTime = .now() + 1) -> PlayerPermission {
-        guard let permit = lanes[player], permit.wait(timeout: deadline) == .success else {
-            return .unavailable
-        }
-        let reply = Result()
-        DispatchQueue.global(qos: .utility).async { [preflight] in
-            let status = preflight(player)
-            permit.signal()
-            reply.finish(status)
-        }
-        return reply.wait(until: deadline)
+        var result = PlayerPermission.unavailable
+        visit([player], gate: nil, until: deadline) { _, decision in result = decision }
+        return result
     }
 
-    /// Start both noninteractive probes together. Deliver replies, state
-    /// queries and commands on the caller's serial audio queue. A blocked
-    /// authorization for one app must not delay pausing an authorized peer.
+    /// Deliver decisions in arrival order on the caller's queue. Only the
+    /// noninteractive permission reads run concurrently. A late reply holds
+    /// no reference to the session, transport, player, or a later request.
     func visit(
-        _ players: [String], until deadline: DispatchTime = .now() + 1,
-        active: () -> Bool, receive: (String, Bool) -> Void
+        _ players: [String], gate: MediaGate?, until deadline: DispatchTime = .now() + 1,
+        receive: (String, PlayerPermission) -> Void
     ) {
-        var pending = Dictionary(grouping: players) {
-            String($0.prefix(while: { $0 != "|" }))
-        }
         let replies = Replies()
-        for key in pending.keys {
+        if let gate, !gate.watchForStop(replies.ready) { return }
+        var pending = Dictionary(grouping: players) { String($0.prefix(while: { $0 != "|" })) }
+        defer {
+            gate?.forget(replies.ready)
+            for key in pending.keys { lanes[key]?.cancel(replies) }
+        }
+
+        func active() -> Bool { gate?.operationIsActive() ?? true }
+        func request(_ key: String) {
             guard let lane = lanes[key] else {
-                replies.publish(key, allowed: false)
-                continue
+                replies.publish(.decision(key, .unavailable))
+                return
             }
-            DispatchQueue.global(qos: .userInitiated).async { [preflight] in
-                // At most one OS request per supported player, including a
-                // previous request that outlived its own session deadline.
-                guard lane.wait(timeout: deadline) == .success else { return }
-                defer { lane.signal() }
+            guard active(), DispatchTime.now() < deadline, lane.reserve(replies) else { return }
+            DispatchQueue.global(qos: gate == nil ? .utility : .userInitiated).async {
+                [preflight] in
+                defer { lane.release(key) }
                 guard DispatchTime.now() < deadline else { return }
-                let allowed = preflight(key) == .allowed
-                guard DispatchTime.now() < deadline else { return }
-                replies.publish(key, allowed: allowed)
+                let status = preflight(key)
+                if DispatchTime.now() < deadline { replies.publish(.decision(key, status)) }
             }
         }
-        while active(), !pending.isEmpty, let (key, allowed) = replies.next(until: deadline) {
-            for id in pending.removeValue(forKey: key) ?? [] {
-                guard active() else { return }
-                receive(id, allowed)
+        for key in pending.keys { request(key) }
+        while !pending.isEmpty, active(), let event = replies.next(until: deadline) {
+            switch event {
+            case .available(let key):
+                request(key)
+            case .decision(let key, let status):
+                for player in pending.removeValue(forKey: key) ?? [] {
+                    guard active() else { return }
+                    receive(player, status)
+                }
             }
         }
-        for id in pending.values.joined() {
+        for player in pending.values.joined() {
             guard active() else { return }
-            receive(id, false)
+            receive(player, .unavailable)
         }
     }
 }

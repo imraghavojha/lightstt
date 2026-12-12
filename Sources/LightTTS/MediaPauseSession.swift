@@ -88,17 +88,18 @@ protocol PlayerControlling {
 extension PlayerControlling {
     var permissionProbe: PlayerPermissionProbe? { nil }
 
-    func permissions(_ ids: [String], active: () -> Bool, receive: (String, Bool) -> Void) {
-        guard ids.count > 1, let permissionProbe else {
+    func permissions(_ ids: [String], gate: MediaGate, receive: (String, Bool) -> Void) {
+        guard !ids.isEmpty else { return }
+        guard let permissionProbe else {
             for id in ids {
-                guard active() else { return }
+                guard gate.operationIsActive() else { return }
                 let allowed = authorized(id)
-                guard active() else { return }
+                guard gate.operationIsActive() else { return }
                 receive(id, allowed)
             }
             return
         }
-        permissionProbe.visit(ids, active: active, receive: receive)
+        permissionProbe.visit(ids, gate: gate) { receive($0, $1 == .allowed) }
     }
 
     func preparePause(_ player: String) {}
@@ -152,7 +153,7 @@ final class PlayerMediaController: MediaControlling {
         var paused: [String] = []
         var failed = false
         var commanded = false
-        players.permissions(running, active: gate.operationIsActive) { player, allowed in
+        players.permissions(running, gate: gate) { player, allowed in
             guard allowed, let state = readState(player) else {
                 resumable.remove(player)
                 failed = true
@@ -174,12 +175,12 @@ final class PlayerMediaController: MediaControlling {
                 guard fresh == "playing" else { return }
                 if gate.ifActive({ commanded = true; return players.pause(player) }),
                    observe("paused", for: player) {
+                    // An in-flight pause still needs a matching Stop.
                     players.observedPause(player)
                     resumable.insert(player)
                     onObservedPause?()
                     paused.append(player)
                 } else { failed = true }
-                // Retain ownership even if the recording ended while pause was in flight.
             }
         }
         if failed { throw PlayerPauseError(paused: paused, commanded: commanded) }
@@ -244,8 +245,39 @@ final class MediaGate: @unchecked Sendable {
     private var active = false
     private var operation = 0
     func setOperation(_ token: Int) { lock.lock(); operation = token; lock.unlock() }
-    func start() -> Int { lock.lock(); defer { lock.unlock() }; generation += 1; active = true; return generation }
-    @discardableResult func stop() -> Int { lock.lock(); defer { lock.unlock() }; let token = active ? generation : generation - 1; if active { generation += 1; active = false }; return token }
+    // Only one preflight can be waiting on the serial session queue. Wake
+    // it on retirement without waiting for an unrelated OS permission reply.
+    private var preflight: DispatchSemaphore?
+    func watchForStop(_ signal: DispatchSemaphore) -> Bool {
+        lock.withLock {
+            guard active, generation == operation, preflight == nil else { return false }
+            preflight = signal
+            return true
+        }
+    }
+    func forget(_ signal: DispatchSemaphore) {
+        lock.withLock { if preflight === signal { preflight = nil } }
+    }
+    func start() -> Int {
+        lock.withLock {
+            generation += 1
+            active = true
+            preflight?.signal()
+            preflight = nil
+            return generation
+        }
+    }
+    @discardableResult func stop() -> Int {
+        lock.withLock {
+            guard active else { return generation - 1 }
+            let token = generation
+            generation += 1
+            active = false
+            preflight?.signal()
+            preflight = nil
+            return token
+        }
+    }
     func isCurrent(_ token: Int) -> Bool { lock.lock(); defer { lock.unlock() }; return active && generation == token }
     func operationIsActive() -> Bool {
         lock.lock(); defer { lock.unlock() }
