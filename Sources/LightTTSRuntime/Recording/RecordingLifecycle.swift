@@ -22,6 +22,24 @@ public final class RecordingLifecycle {
         }
     }
 
+    /// Frozen at Stop, before the converter or a focus lookup can finish.
+    /// Wall time is a Library label. It cannot tell how long a take lasted.
+    public struct Capture: Sendable {
+        public let trigger: RecordingTrigger
+        public let autoPaste: Bool
+        public let started: Date
+        public let elapsed: TimeInterval
+    }
+
+    private var intent: (trigger: RecordingTrigger, autoPaste: Bool) = (.toggle, true)
+    private var openedAt: (wall: Date, uptime: TimeInterval)?
+    public var capture: Capture? {
+        guard session.stage == .recording, let openedAt else { return nil }
+        return Capture(
+            trigger: intent.trigger, autoPaste: intent.autoPaste,
+            started: openedAt.wall, elapsed: max(0, clock.monotonicTime - openedAt.uptime))
+    }
+
     private var session = RecordingSession()
     private let clock: any RuntimeScheduling
     private let changed: @MainActor (RecordingPhase) -> Void
@@ -36,7 +54,12 @@ public final class RecordingLifecycle {
     public var delivering: Bool { session.stage == .processing && session.claimed }
     public var stage: RecordingSession.Stage { session.stage }
     public var phase: RecordingPhase { session.phase }
-    public var snapshot: RecordingSnapshot { session.snapshot }
+    public var snapshot: RecordingSnapshot {
+        let snapshot = session.snapshot
+        return RecordingSnapshot(
+            phase: snapshot.phase, sessionID: snapshot.sessionID,
+            startDate: openedAt?.wall, message: snapshot.message)
+    }
 
     public init(
         clock: any RuntimeScheduling,
@@ -63,8 +86,10 @@ public final class RecordingLifecycle {
         }
     }
 
-    public func begin() -> Int? {
+    public func begin(trigger: RecordingTrigger = .toggle, autoPaste: Bool = true) -> Int? {
         guard let id = session.begin() else { return nil }
+        intent = (trigger, autoPaste)
+        openedAt = nil
         replace(.opening)
         changed(phase)
         return id
@@ -72,6 +97,7 @@ public final class RecordingLifecycle {
 
     public func opened(_ id: Int) -> Bool {
         guard session.advance(.recording, for: id) else { return false }
+        openedAt = (clock.wallTime, clock.monotonicTime)
         replace(nil)
         changed(phase)
         return true
@@ -123,12 +149,14 @@ public final class RecordingLifecycle {
 
     public func invalidate(failed: Bool = false) {
         let previous = stage
+        openedAt = nil
         session.invalidate(failed: failed)
         replace(failed ? .error : nil)
         if previous != stage { changed(phase) }
     }
 
     public func preview(_ next: RecordingSession.Stage) {
+        openedAt = nil
         session = .preview(next, generation: generation)
         replace(next == .processing ? .transcribing : nil)
         changed(phase)

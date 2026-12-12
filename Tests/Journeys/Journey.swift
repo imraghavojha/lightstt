@@ -51,7 +51,10 @@ final class Journey: RecordingActions {
     }
     func start(trigger: RecordingTrigger) {
         Check.require(trigger == plan.trigger, "wrong shortcut")
-        guard let id = lifecycle.begin() else {
+        guard
+            let id = lifecycle.begin(
+                trigger: trigger, autoPaste: plan.method != 0 || plan.fault == .cancelFocus)
+        else {
             Check.require(false, "start blocked")
             return
         }
@@ -103,6 +106,10 @@ final class Journey: RecordingActions {
         playback = nil
     }
     func stop() {
+        let context = lifecycle.capture!
+        Check.require(
+            context.trigger == plan.trigger && abs(context.elapsed - plan.duration) < 0.00001,
+            "wrong take duration or shortcut")
         input.seal()
         let id = lifecycle.generation
         Check.require(lifecycle.drain(id), "stop lost")
@@ -121,8 +128,8 @@ final class Journey: RecordingActions {
             Check.require(
                 captured.deviceUID == self.plan.selection && samples == self.plan.audio, "bad take")
             if AudioProcessing.recordingError(
-                samples: samples, duration: self.plan.duration,
-                pushToTalk: self.plan.trigger == .pushToTalk) != nil
+                samples: samples, duration: context.elapsed,
+                pushToTalk: context.trigger == .pushToTalk) != nil
             {
                 self.retire(failed: true)
                 return
@@ -132,8 +139,8 @@ final class Journey: RecordingActions {
                 model: .init(name: configuration.modelID), configuration: configuration)
             self.stopped = StoppedTake(
                 request: request, focus: focus,
-                autoPaste: self.plan.method != 0 || self.plan.fault == .cancelFocus,
-                inputName: "fixture", started: self.clock.wallTime,
+                autoPaste: context.autoPaste,
+                inputName: "fixture", started: context.started,
                 processingStart: ProcessInfo.processInfo.systemUptime,
                 samples: captured.pcm, archiveAudio: captured.pcm
             ) { [weak self] item, raw in self?.history.append((item, raw?.samples)) }

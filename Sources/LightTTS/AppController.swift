@@ -22,7 +22,6 @@ import Darwin
     private lazy var router = RecordingTriggerRouter(recording: self, scheduler: NativeTranscriptionScheduler(), diagnostics: .shared)
     @Published var settingsSelection = "Sound"
     private var previousSettingsSelection = "Sound"
-    private var started = Date()
     var message = "" {
         willSet { if message != newValue { objectWillChange.send() } }
         didSet { if oldValue != message { refreshHUD() } }
@@ -63,10 +62,8 @@ import Darwin
     private let hotkey = HotkeyMonitor()
     private var processing: Task<Void, Never>?
     private var stoppedTake: StoppedTake?
-    private var sessionAutoPaste = true
     private var testAudio: [Float]?
     private var defaultsObserver: NSObjectProtocol?
-    private var recordingUsesPushToTalk = false
     private(set) lazy var recordings = HistoryLibrary(
         models: modelSession,
         recording: { [weak self] in self.map { CancelRegistrationState.isActiveSession($0.state) } ?? true },
@@ -182,8 +179,7 @@ import Darwin
         if down { if state == "recording" { LaunchTrace.mark("hotkey-stop") }; toggleRecording() }
     }
     func toggleRecording() { router.handle(.toggle) }
-    func start(trigger: RecordingTrigger) { start(pushToTalk: trigger == .pushToTalk) }
-    func start(pushToTalk: Bool = false) {
+    func start(trigger: RecordingTrigger = .toggle) {
         guard !quitting, state == "idle" || state == "done", historyMigration == nil else { return }
         guard recordings.canAcceptRecording else {
             if recordings.needsRetry {
@@ -195,14 +191,13 @@ import Darwin
             return
         }
         copiedToClipboard = false
-        recordingUsesPushToTalk = pushToTalk
-        guard let current = session.begin() else { return }
+        let autoPaste = UserDefaults.standard.object(forKey: "autoPaste") as? Bool ?? true
+        guard let current = session.begin(trigger: trigger, autoPaste: autoPaste) else { return }
         recordings.playback.stop()
         Diagnostics.shared.record(.start)
         LaunchTrace.mark("recording-start-request")
         showPanel()
         modelSession.selectionChanged()
-        sessionAutoPaste = UserDefaults.standard.object(forKey: "autoPaste") as? Bool ?? true
         if isTestAudio {
             if ProcessInfo.processInfo.environment["LIGHTTTS_TEST_PASTE"] == "1" {
                 Task { [weak self] in self?.startFixture(current) }
@@ -242,7 +237,6 @@ import Darwin
     }
 
     private func recordingOpened(_ current: Int) {
-        started = Date()
         if session.opened(current) {
             Diagnostics.shared.record(.captureLive)
             showPanel()
@@ -275,11 +269,11 @@ import Darwin
             fail("Could not verify the selected microphone. Check the input and try again.")
         case .failure(let fault):
             let reason = fault == .stalled ? "Microphone stopped delivering samples." : "Microphone disconnected or changed."
-            guard let name = input.route?.name, state == "recording" else { fail(reason); return }
+            guard let name = input.route?.name, let context = session.capture else { fail(reason); return }
             guard session.drain(current, fault: fault) else { return }
             input.finish { [weak self] take in
                 guard let self, current == self.generation else { return }
-                self.interrupted(take, from: name, reason: reason)
+                self.interrupted(take, from: name, started: context.started, reason: reason)
             }
             endDucking()
         }
@@ -287,7 +281,7 @@ import Darwin
 
     // Never deliver partial text. Keep only verified, nonempty audio from an
     // interrupted recording under the same retention policy as other Library entries.
-    private func interrupted(_ take: CapturedAudio?, from name: String, reason: String) {
+    private func interrupted(_ take: CapturedAudio?, from name: String, started: Date, reason: String) {
         Diagnostics.shared.record(.incomplete)
         guard let samples = take?.pcm, samples.withSamples({ $0.contains(where: { $0.isFinite && $0 != 0 }) }) else {
             fail(reason + " Check the input and retry.")
@@ -321,23 +315,20 @@ import Darwin
     }
 
     func stop() {
-        guard !quitting, state == "recording" else { return }
+        guard !quitting, let context = session.capture else { return }
         Diagnostics.shared.record(.stop)
         LaunchTrace.mark("stop-enter")
         input.seal()
         Diagnostics.shared.record(.draining)
 
-        let stopFocus = sessionAutoPaste ? insertionService.captureAtStop() : NativeFocusCapture.copyTicket()
+        let stopFocus = context.autoPaste ? insertionService.captureAtStop() : NativeFocusCapture.copyTicket()
         LaunchTrace.mark("recording-stopped")
         let inputName = input.route?.name ?? "Audio file"
-        let elapsed = Date().timeIntervalSince(started)
         let processingStart = ProcessInfo.processInfo.systemUptime
         LaunchTrace.mark("stop-setup-start")
         let current = generation
         let file = testAudio
         testAudio = nil
-        let usedPushToTalk = recordingUsesPushToTalk
-        recordingUsesPushToTalk = false
         guard session.drain(current) else { return }
         if isTestAudio { UserDefaults.standard.set("processing", forKey: "testRecordingState") }
         if inputStatus != nil { inputStatus = nil }
@@ -348,16 +339,16 @@ import Darwin
             guard let self, current == self.generation else { return }
             LaunchTrace.mark("capture-stopped")
             if finishedCapture?.interrupted == true {
-                self.interrupted(finishedCapture, from: inputName, reason: "The audio stream was interrupted.")
+                self.interrupted(finishedCapture, from: inputName, started: context.started, reason: "The audio stream was interrupted.")
                 return
             }
             let rawSamples = file.map(PCM16k.init(samples:)) ?? finishedCapture?.pcm ?? PCM16k(samples: [])
-            if elapsed < 0.5 { self.dismissSilently(); return }
-            if let error = rawSamples.withSamples({ AudioProcessing.recordingError(samples: $0, duration: elapsed, pushToTalk: usedPushToTalk) }) {
+            if context.elapsed < 0.5 { self.dismissSilently(); return }
+            if let error = rawSamples.withSamples({ AudioProcessing.recordingError(samples: $0, duration: context.elapsed, pushToTalk: context.trigger == .pushToTalk) }) {
                 self.fail(error)
                 return
             }
-            self.process(current, request: request, focus: stopFocus, inputName: inputName,
+            self.process(current, context: context, request: request, focus: stopFocus, inputName: inputName,
                 processingStart: processingStart, rawSamples: rawSamples, retaining: finishedCapture)
         }
         endDucking()
@@ -365,12 +356,12 @@ import Darwin
         LaunchTrace.mark("stop-setup-end")
     }
 
-    private func process(_ current: Int, request: ModelSession.Request?, focus stopFocus: FocusTicket,
+    private func process(_ current: Int, context: RecordingLifecycle.Capture, request: ModelSession.Request?, focus stopFocus: FocusTicket,
         inputName: String, processingStart: TimeInterval, rawSamples: PCM16k, retaining finishedCapture: CapturedAudio?) {
         guard session.transcribe(current) else { return }
         let take = StoppedTake(
-            request: request, focus: stopFocus, autoPaste: sessionAutoPaste, inputName: inputName,
-            started: started, processingStart: processingStart, samples: rawSamples,
+            request: request, focus: stopFocus, autoPaste: context.autoPaste, inputName: inputName,
+            started: context.started, processingStart: processingStart, samples: rawSamples,
             archiveAudio: self.isTestAudio ? nil : rawSamples
         ) { [weak self] in self?.recordings.commit($0, audio: $1) }
         stoppedTake = take
@@ -450,7 +441,6 @@ import Darwin
         processing = nil
         if inputStatus != nil { inputStatus = nil }
         testAudio = nil
-        recordingUsesPushToTalk = false
         message = failure ?? ""
         if failure != nil { showPanel() } else { hide() }
         recordings.resumeIfReady()

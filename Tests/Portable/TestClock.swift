@@ -17,7 +17,8 @@ final class TestClock: RuntimeScheduling {
 
     private(set) var monotonicTime = 0.0
     private(set) var jobs: [Job] = []
-    var wallTime: Date { Date(timeIntervalSince1970: monotonicTime) }
+    var wallOffset: TimeInterval = 0
+    var wallTime: Date { Date(timeIntervalSince1970: monotonicTime + wallOffset) }
 
     func schedule(after delay: TimeInterval, _ action: @escaping @MainActor () -> Void)
         -> any ScheduledCancellation
