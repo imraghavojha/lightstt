@@ -5,8 +5,6 @@ import AVFoundation
 import ApplicationServices
 import LightTTSCore
 
-import ServiceManagement
-
 import Darwin
 
 
@@ -35,7 +33,7 @@ import Darwin
     @Published var selectedHistory: HistoryEntry?
     @Published var showAdvanced = false
     @Published var historySegmented = false
-    @Published var loginEnabled = false
+    private(set) lazy var login = LoginSetting { [weak self] in self?.message = $0 }
     let library = ModelLibrary()
     var models: [Model] { library.models }
     var onCatalogReady: (() -> Void)?
@@ -153,8 +151,13 @@ import Darwin
     #endif
     func selectSettings(_ selection: String) {
         if selection == "Library" && settingsSelection != "Library" { previousSettingsSelection = settingsSelection }
-        if selection != "Library" { recordings.playback.stop(); selectedHistory = nil; historySearchVisible = false; historySearch = "" }
-        settingsSelection = selection
+        if selection != "Library" {
+            recordings.playback.stop()
+            if selectedHistory != nil { selectedHistory = nil }
+            if historySearchVisible { historySearchVisible = false }
+            if !historySearch.isEmpty { historySearch = "" }
+        }
+        if selection != settingsSelection { settingsSelection = selection }
     }
     func leaveLibrary() { historySearchVisible = false; historySearch = ""; selectSettings(previousSettingsSelection) }
     func selectModel(_ id: String) { modelSession.select(id) }
@@ -496,12 +499,6 @@ import Darwin
     private func showPanel() {
         popup.show(state: state, message: message, copiedToClipboard: copiedToClipboard)
         if let signal = input.signal { popup.setSignal(signal) }
-    }
-    func refreshLoginStatus() { loginEnabled = SMAppService.mainApp.status == .enabled }
-    func setLoginEnabled(_ enabled: Bool) {
-        do { if enabled { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } }
-        catch { message = error.localizedDescription }
-        refreshLoginStatus()
     }
     func beginQuit() {
         guard !quitting else { return }
