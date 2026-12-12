@@ -7,7 +7,7 @@ import sys
 from resources import rounded, delta, sample, report, summary
 
 rows = defaultdict(list)
-policies = ['stock','marks','defer','both','lean','all']
+policies = ['stock','both','host','path','hostpath','mirror','hostmirror','still','direct']
 for i in range(4):
     for name in (policies,policies[::-1],policies[3:]+policies[:3],(policies[3:]+policies[:3])[::-1])[i]:
         settings = dict(os.environ,LIGHTTTS_TEST_AUDIO=str(Path('long.wav').resolve()),

@@ -1,9 +1,12 @@
 
 @MainActor enum MeterVariant {
     static let name = ProcessInfo.processInfo.environment["STUDY"]!
-    static let mark = ["marks","both","all"].contains(name)
-    static let lazyViews = ["defer","both","all"].contains(name)
-    static let lean = ["lean","all"].contains(name)
+    static let mark = name != "stock"
+    static let lazyViews = name != "stock"
+    static let lean = !["stock", "both"].contains(name)
+    static let host = ["host","hostpath","hostmirror"].contains(name)
+    static let path = ["path","hostpath"].contains(name)
+    static let mirror = ["mirror","hostmirror"].contains(name)
     static var samples = 0
 
     static func glyph(_ name: String, _ size: CGFloat, _ color: NSColor, _ template: Bool) -> NSImage {
