@@ -76,6 +76,10 @@ try:
             assert select.select([child.stdout], [], [], max(0, limit-time.monotonic()))[0], stage
             line = child.stdout.readline()
             assert line, 'unexpected termination before ' + stage
+            if re.fullmatch(rb'(FAULT|OBSERVE) [0-9]{1,4}\n',line):
+                label, number = line.split()
+                report('exercise.'+label.decode().lower(),int(number))
+                assert label != b'FAULT', 'hosted assertion failed'
             if line.startswith(b'CHECK '):
                 assert line.strip() == b'CHECK '+stage.encode(), 'unexpected transition'
                 break
