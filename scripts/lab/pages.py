@@ -64,10 +64,10 @@ else:
             heap = list(map(int, line.split()[1:]))
             report("pages.snapshot", info + heap + rounded(sample(child.pid)))
             seq.append(info)
-            if info[1] in (20, 60):
+            if info[1] in (5, 25):
                 scan(child.pid, info)
                 Path("sampled").touch()
-            if len(seq) == 42:
+            if len(seq) == 120:
                 stop = time.monotonic() + 30
     assert child.wait(timeout=30) == 0
-    assert seq == [[mode, i] for mode in [13, 14, 15, 16, 14, 13, 0] for i in range(10, 61, 10)]
+    assert seq == [[mode, i] for mode in [13, *range(15, 32), 13, 0] for i in range(5, 31, 5)]

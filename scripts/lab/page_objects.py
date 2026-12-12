@@ -1,6 +1,31 @@
 """Only emit aggregate counters, fixed classes and anonymous in-process groups."""
 
-from pathlib import Path
+import ctypes as c
+from functools import lru_cache
+
+# Resolve names only against framework classes in this separate Python
+# observer. The app's object descriptions, values and addresses never leave.
+c.CDLL("/System/Library/Frameworks/AppKit.framework/AppKit")
+c.CDLL("/System/Library/Frameworks/SwiftUI.framework/SwiftUI")
+objc = c.CDLL("/usr/lib/libobjc.A.dylib")
+objc.objc_lookUpClass.argtypes = [c.c_char_p]
+objc.objc_lookUpClass.restype = c.c_void_p
+objc.class_getImageName.argtypes = [c.c_void_p]
+objc.class_getImageName.restype = c.c_char_p
+
+
+@lru_cache(maxsize=10000)
+def category(source):
+    word = source.split()[0]
+    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{1,74}", word):
+        cls = objc.objc_lookUpClass(word.encode())
+        if cls:
+            image = objc.class_getImageName(cls)
+            if image and image.startswith(b"/System/Library/Frameworks/"):
+                return word
+    return next((v for v in labels if v in source), "unknown")
+
+
 import subprocess, re
 from resources import report
 
@@ -14,6 +39,9 @@ LightTTS Malloc malloc Small Tiny MALLOC_TINY MALLOC_SMALL MALLOC_NANO CFBasicHa
 __NSCFType __NSCFString __NSDictionaryM __NSDictionaryI __NSArrayI __NSArrayM NSKeyValueObservance
 NSValue NSKeyValueProperty NSAccessibilityObject NSObjectAccessibilityAccessibilitySuperclass
 SwiftObject NSWeakPointerArray NSConcreteMapTable NSConcreteHashTable NSConcretePointerArray
+Tracking Area Cursor Notification Observer Observe UserDefaults Attribute ViewElement Modifier
+Style Color Font Named Dynamic Appearance Provider Environment Effect Gesture Animation Help Focus
+Scroll Menu Target Command Event Hint Accessibility AX Icon Shape Tween Section Cell Block Selector
 NSAutoresizingMaskLayoutConstraint NSStackView __NSCFData CFRunLoopSource NSXPCConnection""".split()
 labels = sorted(words, key=len, reverse=True)
 ids, previous = {}, {}
@@ -41,9 +69,9 @@ def scan(pid, info):
         source = match[4].strip()
         if not source or len(source) > 600 or count < 4:
             continue
-        name = next((v for v in labels if v in source), "unknown")
+        name = category(source)
         # Only an anonymous index and a fixed allow-list symbol. No raw
-        # profiler text, pointer, application values, labels or class names.
+        # profiler text, pointer, application values, labels or app class names.
         key = ids.setdefault(source, len(ids))
         groups[key] = [count, size, name]
     diff = []
