@@ -26,6 +26,8 @@ private final class NativeCaptureDriver: RoutedCaptureDriver {
         return try await capture.open(deviceUID: deviceUID, disconnected: disconnected)
     }
 
+    var interrupted: Bool { capture?.interrupted == true }
+
     func stop() -> PCM16k {
         PCM16k(samples: capture?.stop() ?? [])
     }

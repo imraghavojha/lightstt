@@ -1,7 +1,7 @@
 name: Dictation verification
 on:
   push:
-    branches: [cloud/lightstt-efficiency-dec12]
+    branches: [cloud/lightstt-dictation-dec12, cloud/lightstt-efficiency-dec12]
     paths-ignore: [VERIFICATION.md]
 permissions:
   contents: read

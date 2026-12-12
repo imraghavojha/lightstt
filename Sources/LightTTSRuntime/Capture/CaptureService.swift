@@ -37,6 +37,7 @@ public final class CaptureService: CaptureServicing {
         } catch {
             driver = nil
             generation &+= 1
+            _ = newDriver.stop()
             throw error
         }
     }

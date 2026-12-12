@@ -14,10 +14,12 @@ public final class CapturedAudio {
     public let pcm: PCM16k
     public let deviceUID: String
     public let driver: any CaptureDriver
+    public let interrupted: Bool
     public init(pcm: PCM16k, deviceUID: String, driver: any CaptureDriver) {
         self.pcm = pcm
         self.deviceUID = deviceUID
         self.driver = driver
+        self.interrupted = driver.interrupted
     }
 }
 
@@ -32,6 +34,11 @@ public protocol CaptureServicing: AnyObject {
 public protocol CaptureDriver: AnyObject {
     func start(deviceUID: String, onLevel: @escaping @Sendable (Float) -> Void) throws
     func stop() -> PCM16k
+    var interrupted: Bool { get }
+}
+
+extension CaptureDriver {
+    public var interrupted: Bool { false }
 }
 
 @MainActor

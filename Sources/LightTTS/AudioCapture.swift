@@ -4,8 +4,12 @@ import LightTTSCore
 import LightTTSRuntime
 
 final class AudioCapture: @unchecked Sendable {
-    private static let io = DispatchQueue(label: "com.lighttts.microphone", qos: .userInitiated)
-    private var observer: NSObjectProtocol?
+    // An AVAudioEngine blocked inside a device driver must not block every future
+    // open. This serial lane owns precisely one engine, tap and listener group.
+    private let io = DispatchQueue(label: "com.lighttts.microphone", qos: .userInitiated)
+    private var monitor: RouteMonitor?
+    private var broken = false
+    var interrupted: Bool { lock.withLock { broken } }
     private var installed = false
     private var closed = false
     private lazy var engine = AVAudioEngine()
@@ -43,7 +47,7 @@ final class AudioCapture: @unchecked Sendable {
 
     func open(deviceUID: String, disconnected: @escaping @Sendable () -> Void) async throws -> InputRoute {
         try await withCheckedThrowingContinuation { continuation in
-            Self.io.async { [self] in
+            io.async { [self] in
                 continuation.resume(with: Result { try configure(deviceUID: deviceUID, disconnected: disconnected) })
             }
         }
@@ -52,39 +56,59 @@ final class AudioCapture: @unchecked Sendable {
     private func configure(deviceUID: String, disconnected: @escaping @Sendable () -> Void) throws -> InputRoute {
         guard !lock.withLock({ closed }) else { throw CancellationError() }
         let expected = try InputDevice.applySelection(to: engine, deviceUID: deviceUID)
-        let node = engine.inputNode; let format = node.outputFormat(forBus: 0)
-        guard let stream = MicrophoneStream(format) else { throw SpeechError.audio("No microphone input available") }
+        let node = engine.inputNode
+        let format = node.outputFormat(forBus: 0)
+        guard let stream = MicrophoneStream(format) else {
+            throw SpeechError.audio("No microphone input available")
+        }
+        monitor = RouteMonitor(engine: engine, route: expected, queue: io) { [weak self] in
+            guard let self, self.isActive else { return }
+            guard self.engine.isRunning, self.engine.inputNode.outputFormat(forBus: 0) == format,
+                  InputDevice.matches(self.engine, expected: expected) else {
+                if self.interrupt() { disconnected() }
+                return
+            }
+        }
         try lock.withLock {
             guard !closed else { throw CancellationError() }
             self.stream = stream
             active = true
         }
         installed = true
-        node.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+        // Let the input node negotiate its native format. Forcing a stale format during
+        // a Bluetooth profile change can raise an Objective-C exception in installTap.
+        node.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak self] buffer, _ in
             guard let self else { return }
             self.lock.lock()
             guard self.active else { self.lock.unlock(); return }
             let level = stream.receive(buffer, into: &self.samples)
             let failed = stream.failed
-            if failed { self.active = false }
+            if failed {
+                self.broken = true
+                self.active = false
+            }
             self.lock.unlock()
             if failed { disconnected() }
             else if let level { self.onLevel(level) }
         }
+        guard isActive else { throw CancellationError() }
         try engine.start()
-        guard InputDevice.matches(engine, expected: expected) else {
+        guard isActive, engine.isRunning, node.outputFormat(forBus: 0) == format,
+              InputDevice.matches(engine, expected: expected) else {
             throw SpeechError.audio("The active microphone does not match the selection.")
         }
-        observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in
-            Self.io.async { [weak self] in
-                guard let self, self.isActive else { return }
-                if !self.engine.isRunning || !InputDevice.matches(self.engine, expected: expected) {
-                    disconnected()
-                }
-            }
-        }
-        return InputRoute(device: expected, name: InputDevice.name(of: expected))
+        return InputRoute(device: expected.device, name: InputDevice.name(of: expected.device))
     }
+
+    private func interrupt() -> Bool {
+        lock.withLock {
+            guard active else { return false }
+            broken = true
+            active = false
+            return true
+        }
+    }
+
     private func append(_ chunk: UnsafeBufferPointer<Float>) {
         guard !chunk.isEmpty else { return }
         lock.lock()
@@ -98,16 +122,18 @@ final class AudioCapture: @unchecked Sendable {
     func stop() -> [Float] {
         LaunchTrace.mark("capture-stop-start")
         lock.lock()
+        guard !closed else { lock.unlock(); return [] }
         active = false
         closed = true
         stream?.finish(into: &samples)
-        let result = stream?.failed == true ? [] : samples
+        if stream?.failed == true { broken = true }
+        let result = samples
         stream = nil
         samples = []
         lock.unlock()
         if !usesTestFile {
-            Self.io.async { [self] in
-                if let observer { NotificationCenter.default.removeObserver(observer) }
+            io.async { [self] in
+                monitor = nil
                 guard installed else { return }
                 engine.inputNode.removeTap(onBus: 0)
                 engine.stop()

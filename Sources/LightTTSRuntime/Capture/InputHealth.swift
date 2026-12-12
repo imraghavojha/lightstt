@@ -22,5 +22,6 @@ public struct InputHealth: Sendable {
         signal = lastSound.map { now - $0 < 0.5 } == true ? .receiving : .silent
     }
 
-    public func stalled(now: TimeInterval) -> Bool { now - lastArrival >= 2 }
+    func timeUntilStall(now: TimeInterval) -> TimeInterval { lastArrival + 2 - now }
+    public func stalled(now: TimeInterval) -> Bool { timeUntilStall(now: now) <= 0 }
 }

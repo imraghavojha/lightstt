@@ -123,7 +123,7 @@ struct LibraryPageView: View {
                     controller.stopHistoryPlayback(); controller.historySegmented = false
                     selected = expanded ? nil : item
                 } label: {
-                    Text(item.text).lineLimit(expanded ? nil : 2).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                    Text(item.text.isEmpty ? "Interrupted recording · Process again to transcribe" : item.text).lineLimit(expanded ? nil : 2).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }.buttonStyle(.responsive)
                 if !expanded && hoveredID == item.id {
                     Menu {

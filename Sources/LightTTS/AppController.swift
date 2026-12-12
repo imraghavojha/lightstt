@@ -57,10 +57,7 @@ import IOKit.ps
     })
 
     @Published private(set) var inputStatus: String?
-    private var inputHealth: InputHealth?
-    private var inputRoute: InputRoute?
-    private var inputWatch: Task<Void, Never>?
-    private let captureService = CaptureService(factory: NativeCaptureDriverFactory())
+    private let input = InputSession(factory: NativeCaptureDriverFactory(), scheduler: NativeTranscriptionScheduler())
     private let audioDucking = AudioDuckingService(driver: NativeAudioDuckingDriver())
     private let insertionService = makeNativeInsertionService()
     private let isTestAudio = !(ProcessInfo.processInfo.environment["LIGHTTTS_TEST_AUDIO"] ?? "").isEmpty
@@ -256,111 +253,89 @@ import IOKit.ps
         showPanel()
         warmSelected()
         sessionAutoPaste = UserDefaults.standard.object(forKey: "autoPaste") as? Bool ?? true
-        if ProcessInfo.processInfo.environment["LIGHTTTS_TEST_AUDIO"] != nil && ProcessInfo.processInfo.environment["LIGHTTTS_TEST_PASTE"] != "1" {
+        if isTestAudio {
+            if ProcessInfo.processInfo.environment["LIGHTTTS_TEST_PASTE"] == "1" {
+                Task { [weak self] in self?.startFixture(current) }
+            } else {
+                startFixture(current)
+            }
+            return
+        }
+        #if DEBUG
+        if let path = ProcessInfo.processInfo.environment["LIGHTTTS_TEST_WAV"] {
             do {
-                try startCapture()
-                started = Date()
-                panelDeadline?.cancel(); session.advance(.recording, for: current)
-                showPanel()
+                testAudio = try AudioFileReader.read(URL(fileURLWithPath: path))
+                recordingOpened(current)
             } catch { fail(error.localizedDescription) }
             return
         }
-        Task {
-            guard current == generation, state == "starting" else { return }
-            if ProcessInfo.processInfo.environment["LIGHTTTS_TEST_AUDIO"] != nil {
-                do {
-                    try startCapture()
-                    started = Date()
-                    panelDeadline?.cancel(); session.advance(.recording, for: current)
-                    showPanel()
-                } catch { fail(error.localizedDescription) }
-                return
-            }
-            #if DEBUG
-            if let path = ProcessInfo.processInfo.environment["LIGHTTTS_TEST_AUDIO"] ?? ProcessInfo.processInfo.environment["LIGHTTTS_TEST_WAV"] {
-                do { testAudio = try AudioFileReader.read(URL(fileURLWithPath: path)); started = Date(); panelDeadline?.cancel(); session.advance(.recording, for: current); showPanel() } catch { fail(error.localizedDescription) }
-                return
-            }
-            #endif
-            let allowed = await AVCaptureDevice.requestAccess(for: .audio)
-            guard current == generation, state == "starting" else { return }
-            guard allowed else {
-                Diagnostics.shared.record(.permissionDenied)
-                fail("Microphone access is required. Enable it in System Settings.")
-                return
-            }
-            let uid = UserDefaults.standard.string(forKey: "inputDeviceUID") ?? ""
-            Diagnostics.shared.record(uid.isEmpty ? .followingDefault : .pinned)
-            do {
-                let route = try await captureService.open(deviceUID: uid, onLevel: { [weak self] level in
-                    self?.observeInput(level)
-                }, disconnected: { [weak self] in
-                    Diagnostics.shared.record(.disconnected)
-                    self?.fail("Microphone disconnected or changed. Check the input and try again.")
-                })
-                guard current == generation, state == "starting" else { return }
-                Diagnostics.shared.record(.routeVerified)
-                inputRoute = route
-                inputHealth = InputHealth(now: ProcessInfo.processInfo.systemUptime)
-                inputStatus = route.name + " · Waiting for samples"
-                Diagnostics.shared.record(.waiting)
-                LaunchTrace.mark("capture-started")
-                started = Date()
-                panelDeadline?.cancel()
-                session.advance(.recording, for: current)
-                watchInput(current)
-                showPanel()
-                audioDucking.begin(session: SessionID(generation: UInt64(current)), options: duckingOptions()) { [weak self] warning in
-                    guard let self, self.generation == current, self.state == "recording" else { return }
-                    self.message = warning ?? ""
-                }
-                AudioSettings.cue(start: true)
-            } catch {
-                guard current == generation else { return }
-                Diagnostics.shared.record(.routeFailed)
-                fail(error.localizedDescription)
-            }
+        #endif
+        input.start(deviceUID: InputSelection.current, permission: {
+            await AVCaptureDevice.requestAccess(for: .audio)
+        }) { [weak self] event in
+            guard let self, self.generation == current else { return }
+            self.handleInput(event, current: current)
         }
     }
 
-    private func observeInput(_ level: Float) {
-        guard let route = inputRoute, let previous = inputHealth?.signal else { return }
-        inputHealth?.receive(level: level, now: ProcessInfo.processInfo.systemUptime)
-        popup.setLevel(level)
-        guard let signal = inputHealth?.signal, previous != signal else { return }
-        popup.setSignal(signal)
-        let silent = signal == .silent
-        inputStatus = route.name + (silent ? " · Silent samples" : " · Receiving audio")
-        Diagnostics.shared.record(silent ? .silent : .receiving)
+    private func startFixture(_ current: Int) {
+        guard current == generation, state == "starting" else { return }
+        do {
+            try input.startFile(deviceUID: InputSelection.current) { [weak self] in self?.popup.setLevel($0) }
+            recordingOpened(current)
+        } catch { fail(error.localizedDescription) }
     }
 
-    private func watchInput(_ token: Int) {
-        inputWatch = Task { [weak self] in
-            while !Task.isCancelled {
-                do { try await Task.sleep(nanoseconds: 1_000_000_000) } catch { return }
-                guard let self, self.generation == token, self.state == "recording" else { return }
-                if self.inputHealth?.stalled(now: ProcessInfo.processInfo.systemUptime) == true {
-                    Diagnostics.shared.record(.inputStalled)
-                    self.fail("Microphone stopped delivering samples. Check the input and retry.")
-                    return
-                }
+    private func recordingOpened(_ current: Int) {
+        started = Date()
+        panelDeadline?.cancel()
+        if session.advance(.recording, for: current) { showPanel() }
+    }
+
+    private func handleInput(_ event: InputSession.Event, current: Int) {
+        switch event {
+        case .opened:
+            LaunchTrace.mark("capture-started")
+            recordingOpened(current)
+            audioDucking.begin(session: SessionID(generation: UInt64(current)), options: duckingOptions()) { [weak self] warning in
+                guard let self, self.generation == current, self.state == "recording" else { return }
+                self.message = warning ?? ""
             }
+            AudioSettings.cue(start: true)
+        case .signal(let signal):
+            guard let route = input.route else { return }
+            popup.setSignal(signal)
+            switch signal {
+            case .waiting: inputStatus = route.name + " · Waiting for samples"
+            case .silent: inputStatus = route.name + " · Silent samples"
+            case .receiving: inputStatus = route.name + " · Receiving audio"
+            }
+        case .level(let level):
+            popup.setLevel(level)
+        case .failure(.denied):
+            fail("Microphone access is required. Enable it in System Settings.")
+        case .failure(.unavailable):
+            fail("Could not verify the selected microphone. Check the input and try again.")
+        case .failure(let fault):
+            let reason = fault == .stalled ? "Microphone stopped delivering samples." : "Microphone disconnected or changed."
+            guard let name = input.route?.name, state == "recording" else { fail(reason); return }
+            interrupted(input.stop(), from: name, reason: reason)
         }
     }
 
-    private func stopWatchingInput() {
-        inputWatch?.cancel()
-        inputWatch = nil
-        inputHealth = nil
-        inputRoute = nil
-        if inputStatus != nil { inputStatus = nil }
-    }
-    private func startCapture() throws {
-        let deviceUID = UserDefaults.standard.string(forKey: "inputDeviceUID") ?? ""
-        Diagnostics.shared.record(.fileInput)
-        try captureService.start(deviceUID: deviceUID) { [weak self] value in
-            self?.popup.setLevel(value)
+    // Never deliver partial text. Keep only verified, nonempty audio from an
+    // interrupted recording under the same retention policy as other Library entries.
+    private func interrupted(_ take: CapturedAudio?, from name: String, reason: String) {
+        guard let samples = take?.pcm.samples, samples.contains(where: { $0.isFinite && $0 != 0 }) else {
+            fail(reason + " Check the input and retry.")
+            return
         }
+        var item = HistoryEntry(text: "", date: started)
+        item.inputName = name
+        item.recordingDuration = Double(samples.count) / 16000
+        item.mode = "Interrupted recording"
+        recordHistory(item, samples: samples)
+        fail(reason + " Check Library to recover the recording.")
     }
 
     private func duckingOptions() -> DuckingOptions {
@@ -374,7 +349,7 @@ import IOKit.ps
         }
         return DuckingOptions(
             mode: mode,
-            increaseMicrophoneVolume: defaults.bool(forKey: "increaseMicVolume"), inputDevice: inputRoute?.device
+            increaseMicrophoneVolume: defaults.bool(forKey: "increaseMicVolume"), inputDevice: input.route?.device
         )
     }
 
@@ -389,13 +364,17 @@ import IOKit.ps
 
         let stopFocus = sessionAutoPaste ? insertionService.captureAtStop() : NativeFocusCapture.copyTicket()
         LaunchTrace.mark("recording-stopped")
-        let finishedCapture = captureService.stop()
+        let inputName = input.route?.name ?? "Audio file"
+        let finishedCapture = input.stop()
         let rawSamples = testAudio ?? finishedCapture?.pcm.samples ?? []
         LaunchTrace.mark("capture-stopped")
         let elapsed = Date().timeIntervalSince(started)
         let recordingDate = started, recordDuration = Double(rawSamples.count) / 16000
-        let inputName = inputRoute?.name ?? "Audio file"
-        stopWatchingInput()
+        if inputStatus != nil { inputStatus = nil }
+        if finishedCapture?.interrupted == true {
+            interrupted(finishedCapture, from: inputName, reason: "The audio stream was interrupted.")
+            return
+        }
         let processingStart = Date()
         // AVAudioEngine teardown can block the main thread; retain the stopped capture
         // until after text insertion instead of releasing it on the stop path.
@@ -547,8 +526,8 @@ import IOKit.ps
         session.invalidate(failed: failure != nil)
         processing?.cancel()
         processing = nil
-        stopWatchingInput()
-        captureService.cancel()
+        input.cancel()
+        if inputStatus != nil { inputStatus = nil }
         testAudio = nil
         recordingUsesPushToTalk = false
         if abortInference { unloadEngine() }
@@ -600,7 +579,7 @@ import IOKit.ps
 
     private func showPanel() {
         popup.show(state: state, message: message, copiedToClipboard: copiedToClipboard)
-        if let signal = inputHealth?.signal { popup.setSignal(signal) }
+        if let signal = input.signal { popup.setSignal(signal) }
     }
     func pruneHistory() { guard historyMigration == nil else { return }; let days = UserDefaults.standard.integer(forKey: "historyRetentionDays"); if days > 0, let cutoff = Calendar.current.date(byAdding: .day, value: -days, to: Date()) { let removed = history.filter { $0.date < cutoff }; deleteRecordings(removed); history.removeAll { $0.date < cutoff }; if !removed.isEmpty { saveHistory() } } }
     func refreshLoginStatus() { loginEnabled = SMAppService.mainApp.status == .enabled }

@@ -12,7 +12,7 @@ struct SettingsView: View {
     @StateObject private var dialog = SettingsDialogState()
     @ObservedObject var devices = InputCatalogue.shared
     @AppStorage("theme") private var theme = "Auto"
-    @AppStorage("inputDeviceUID", store: SettingsDefaults.store) var selectedInput = ""
+    @AppStorage(InputSelection.key, store: SettingsDefaults.store) var selectedInput = ""
     @Environment(\.colorScheme) private var scheme
     private var effectiveTheme: String { ProcessInfo.processInfo.environment["LIGHTTTS_SCREENSHOT_APPEARANCE"] ?? theme }
     var dark: Bool { effectiveTheme == "Dark" || (effectiveTheme == "Auto" && scheme == .dark) }

@@ -107,7 +107,7 @@ enum SettingsWindowSizing {
     }
 
     private func microphoneItem() -> NSMenuItem {
-        let selected = UserDefaults.standard.string(forKey: "inputDeviceUID") ?? ""
+        let selected = InputSelection.current
         let choices = inputs.choices(for: selected)
         let current = choices.first { $0.id == selected }
         let parent = item("Microphone", detail: current?.name ?? "Unavailable", action: nil)
@@ -158,7 +158,11 @@ enum SettingsWindowSizing {
     @objc private func openSettingsFromMenu() { openSettingsWindow() }
     // Goes through applicationShouldTerminate, which cancels any session, restores audio,
     // flushes history and stops the speech engine before exiting.
-    @objc private func quitApp() { NSApp.terminate(nil) }
+    @objc private func quitApp() {
+        // terminateLater must let the delegate's MainActor cleanup task run. Entering
+        // AppKit's modal termination loop from a dispatch callback can starve it.
+        RunLoop.main.perform { MainActor.assumeIsolated { NSApp.terminate(nil) } }
+    }
     @objc private func openModelsSettings() {
         app.selectSettings("Models")
         openSettingsWindow()
@@ -170,7 +174,7 @@ enum SettingsWindowSizing {
     }
     @objc private func selectMicrophone(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String else { return }
-        UserDefaults.standard.set(id, forKey: "inputDeviceUID")
+        InputSelection.current = id
     }
 
     // MARK: Settings window
