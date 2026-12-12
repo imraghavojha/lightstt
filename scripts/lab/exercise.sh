@@ -26,6 +26,8 @@ LAB_ROTATIONS=0 python3 -u "$root/scripts/lab/exercise.py" "$root"
 if [[ ${LAB_ROTATIONS:-} == 1 ]]; then
     defaults write "$domain" selectedModel -string parakeet-v3
     python3 -u "$root/scripts/lab/rotations.py"
+    defaults write "$domain" selectedModel -string parakeet-v3
+    python3 -u "$root/scripts/lab/rotations.py" --reprocess
 fi
 defaults write "$domain" autoPaste -bool true
 defaults write "$domain" selectedModel -string parakeet-v3
