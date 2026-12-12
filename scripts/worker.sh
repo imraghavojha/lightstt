@@ -6,6 +6,9 @@ trap 'rm -rf "$tmp"' EXIT
 swiftc -parse-as-library Tests/Worker/Allocation.swift Sources/LightTTS/Platform/macOS/Transcription/HelperAllocation.swift -o "$tmp/Environment"
 [[ $(MallocLargeCache=1 "$tmp/Environment") == inherited ]]
 [[ $(env -u MallocLargeCache -u MallocSpaceEfficient "$tmp/Environment") == uncached ]]
+swiftc -O -parse-as-library Tests/Worker/Replies.swift \
+    Sources/LightTTS/Platform/macOS/Transcription/HelperReplies.swift -o "$tmp/Replies"
+"$tmp/Replies"
 cc -O2 Tests/Worker/Child.c -o "$tmp/LightTTSEngine"
 if [[ $(uname -s) == Darwin ]]; then
     launcher=Sources/LightTTS/Platform/macOS/Transcription

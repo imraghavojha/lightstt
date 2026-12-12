@@ -20,6 +20,8 @@ for file, before, after, invariant in [
     ('VolumeOwnership.swift', '!changed.contains(channel) && ', '', 'overwrote user volume'),
     ('RemotePlayback.swift', 'generation == token, state == .checking', 'generation == token', 'overrode a player change during lookup'),
     ('RemotePlayback.swift', 'guard owner == players else', 'guard owner != nil else', 'another player took the remote pause'),
+    ('RemotePlayback.swift', 'intent.isValid(), client.snapshot() == expected,', '', 'played from a stale snapshot'),
+    ('RemotePlayback.swift', 'return true\n        }\n        guard attempted', 'return sent\n        }\n        guard attempted', 'repeated a remote Play after a lost reply'),
     ('RemotePlayback.swift', 'hash.combine(opaque)', 'hash.combine(0)', 'remote item replacement ignored'),
     ('RemotePlayback.swift', 'sent && observed(players, playing: true)', 'sent', 'resume reported without readback'),
     ('InputSession.swift', 'case 2 where attached:', 'case 2 where !attached:', 'headset profile rejected too early'),
@@ -28,10 +30,13 @@ for file, before, after, invariant in [
     ('InsertionService.swift', 'guard focus.receipt.mayPublish()', 'guard true', 'overwrote newer clipboard'),
     ('RecordingSession.swift', ', !claimed else', ' else', 'duplicate claim'),
     ('RecordingTriggerRouter.swift', 'recording.snapshot.sessionID == session', 'true', 'release stopped another take'),
+    ('MediaPauseSession.swift', 'confirmed == "paused", players.ownershipValid(player)', 'confirmed == "paused"', 'changed item while awaiting paused reply'),
     ('MediaPauseSession.swift', 'state == "paused", players.ownershipValid(player)', 'state == "paused"', 'unintended or missing resume'),
     ('MediaPauseSession.swift', 'guard fresh == "playing" else', 'guard fresh != "dummy" else', 'claimed a manual pause'),
-    ('MediaPauseSession.swift', 'guard confirmed == "paused" else', 'guard confirmed != "dummy" else', 'played after a manual change'),
+    ('MediaPauseSession.swift', 'guard confirmed == "paused",', 'guard confirmed != "dummy",', 'played after a manual change'),
     ('MediaPauseSession.swift', 'observe("paused", for: player)', 'true', 'unobserved pause'),
+    ('MediaPauseSession.swift', '(state != "paused" || !players.ownershipValid(player))', 'false', 'reused a superseded pause after rapid restart'),
+    ('MediaPauseSession.swift', 'guard let reply else { postpone(); continue }', 'guard let reply, reply else { postpone(); continue }', 'issued a second Play after a lost reply'),
 ]:
     source = next(f for f in files if f.name == file)
     code = source.read_text()
@@ -39,7 +44,7 @@ for file, before, after, invariant in [
     mutant = tmp/file
     mutant.write_text(code.replace(before, after))
     binary = tmp/'mutated'
-    subprocess.run(['swiftc', '-parse-as-library', *[mutant if f == source else f for f in files],
+    subprocess.run(['swiftc', '-whole-module-optimization', '-Onone', '-parse-as-library', *[mutant if f == source else f for f in files],
                     '-o', binary], check=True, timeout=120)
     run = subprocess.run([binary], timeout=20, capture_output=True)
     if not run.returncode or invariant.encode() not in run.stderr:

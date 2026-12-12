@@ -13,7 +13,7 @@ import tempfile
 import threading
 import time
 
-from measurements import manifest, schedule
+from measurements import COMPLETIONS, manifest, require_completion, schedule
 from resources import columns, delta, probe, report, rounded, sample, summary, timebase
 
 probe.displayText.restype = c.c_uint64
@@ -218,7 +218,7 @@ class App:
             except Exception:
                 report(self.name+'.receiver_failure',[t for t,_ in self.trace(offset)])
                 raise
-            self.until(lambda: 'text-inserted' in dict(self.trace(offset)), 'post-delivery', 20)
+            self.until(lambda: any(t in COMPLETIONS for t, _ in self.trace(offset)), 'post-delivery', 20)
         else:
             self.until(display, 'delivery', 150, .001)
             first_display = clock()
@@ -233,7 +233,8 @@ class App:
         trace = self.trace(offset)
         tags = [k for k, _ in trace]
         assert tags.count('fixture-command') == (0 if distributed else 2)
-        for stage in ('recording-start-request', 'fixture-eof', 'stop-enter', 'text-inserted',
+        require_completion(tags, self.name, receiver is not None)
+        for stage in ('recording-start-request', 'fixture-eof', 'stop-enter',
                       'helper-inference-start', 'helper-inference-end', 'pcm-verified'):
             assert tags.count(stage) == 1, 'missing or duplicate ' + stage
         assert 'pcm-mismatch' not in tags
@@ -245,7 +246,9 @@ class App:
         inference = (t['helper-inference-end'] - t['helper-inference-start']) * timebase / 1e6
         visible = (rendered - t['stop-enter']) * timebase / 1e6
         service = (t['inference-finished'] - t['inference-start']) * timebase / 1e6
-        popup = (t['panel-ordered-front'] - t['recording-start-request']) * timebase / 1e6
+        assert 'panel-ordered-front' in t and tags.count('fixture-start-panel') == 1
+        assert t['recording-start-request'] <= t['fixture-start-panel'] <= t['fixture-source-start']
+        popup = (t['fixture-start-panel'] - t['recording-start-request']) * timebase / 1e6
         row = [inference, service - inference, visible - service, visible - inference,
                visible, (first_display - stop_requested) * 1000, popup]
         if receiver:
@@ -328,7 +331,7 @@ def interval(apps, label, seconds, loaded):
 def experiment():
     cold_count = 24 if receiver else 12 if 'candidate' in names else 6
     stages = ['helper', 'service_overhead', 'app_and_observer', 'outside_inference',
-              'stop_to_visible', 'pipe_to_visible', 'start_to_popup']
+              'stop_to_visible', 'pipe_to_visible', 'start_to_initial_panel']
     if receiver:
         stages += ['reply_to_post','post_to_display']
     report('times_ms', stages + ['ready_cold', 'launch_to_visible_cold'])

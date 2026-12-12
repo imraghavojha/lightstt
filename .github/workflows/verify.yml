@@ -106,3 +106,12 @@ jobs:
           status=$!
           wait "$plain"
           wait "$status"
+  memory:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/verify-memory.sh
+      - run: scripts/runtime-tests.sh --sanitize thread

@@ -120,7 +120,7 @@ enum Observe {
         var errors = 0
         for code: Character in [
             "a", "d", "p", "u", "t", "s", "r", "e", "i", "j", "n", "v", "z", "m", "k", "b", "c",
-            "w", "o", "h", "g", "y", "a",
+            "w", "o", "h", "g", "y", "x", "a",
         ] {
             var paused = 0
             var resumed = 0
@@ -150,7 +150,7 @@ enum Observe {
             let changed = !expectedFailure && !["p", "o", "h"].contains(code)
             let shouldResume =
                 changed
-                && !["u", "t", "s", "v", "z", "m", "k", "b", "c", "w", "g", "y"].contains(code)
+                && !["u", "t", "s", "v", "z", "m", "k", "b", "c", "w", "g", "y", "x"].contains(code)
             let paired = code == "a" ? processes - 1 : 0
             let requested = shouldResume ? 1 : 0
             let restored = shouldResume && code != "j" ? 1 : 0
@@ -168,6 +168,36 @@ enum Observe {
             ok = ok && otherEnd[0] == paired && otherEnd[2] == paired && otherEnd[4] == 0
             let counts = [ok ? 1 : 0, failed ? 1 : 0, paused, resumed, unconfirmed]
             report(name, counts + active + end + other + otherEnd)
+            if !ok { errors += 1 }
+        }
+        // The first Stop is still queued when the next Start arrives.
+        // Simulate a Play between takes, then a manual pause during
+        // track lookup. The player sends no notifications on either edge.
+        for replacement in [false, true] {
+            first.command("n")
+            second.command("p")
+            gate.setOperation(gate.start())
+            try session.begin()
+            let held = first.command("?")
+            let stopped = gate.stop()
+            let next = gate.start()
+            gate.setOperation(stopped)
+            session.end()
+            let deferred = first.command("?")
+            first.command("o")
+            if replacement { first.command("v") }
+            gate.setOperation(next)
+            try session.begin()
+            let user = first.command("?")
+            gate.setOperation(gate.stop())
+            session.end()
+            session.end()
+            let end = first.command("?")
+            let ok =
+                held[0] == 0 && held[1] == 1 && deferred[2] == 0
+                && user[0] == 0 && user[1] == 0 && end[0] == 0
+                && end[1] == 0 && end[2] == 0 && end[4] == 0
+            report("handoff", [ok ? 1 : 0, replacement ? 1 : 0] + held + deferred + user + end)
             if !ok { errors += 1 }
         }
         return errors == 0 ? 0 : 43

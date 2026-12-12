@@ -19,7 +19,6 @@ children = set()
 blocks = {"yes": 72, "extended": 150, None: 1}[os.getenv("LIGHTTTS_SOAK")]
 limit = 500
 progress = 0
-heap_audit = os.getenv("SOAK_HEAP") == "1"
 packet_audit = os.getenv("SOAK_SOURCE") == "1"
 unmatched = []
 verified_packets = 0
@@ -187,7 +186,7 @@ def exercise(receiver):
             and not any(samples[lead + len(expected_samples) :])
         )
         if not complete:
-            assert packet_audit or heap_audit, "input data changed"
+            assert packet_audit, "input data changed"
             # The audit job records all corrupt takes and still fails. Check
             # later deliveries and compare against the independent decoder too.
             unmatched.append(round)
@@ -242,10 +241,6 @@ def exercise(receiver):
                     timings,
                 ],
             )
-            if heap_audit and (round % 100 == 0 or round == 10):
-                from page_objects import scan
-
-                scan(client.pid, [1, round])
             timings = []
     assert expected == len(observed) == 8 * blocks
     assert len(entries()) == min(expected, limit)
@@ -356,7 +351,5 @@ compare(accepted)
 if packet_audit:
     print("PACKET summary", [len(accepted), verified_packets, len(unmatched)], flush=True)
     assert verified_packets > len(accepted)
-if heap_audit:
-    print("CENSUS verified", [len(accepted), len(unmatched), len(children)], flush=True)
 assert not unmatched, ("input data changed", unmatched)
 report("mic.totals", [10 * blocks, len(accepted), 2 * blocks, len(children), 0])

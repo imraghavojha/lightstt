@@ -193,7 +193,8 @@ class App:
         self.rows.append(row)
         section = self.log.read_bytes()[pos:]
         assert section.count(b'LightTTS trace: fixture-command ') == (0 if distributed else 2)
-        for stage in [b'recording-start-request', b'fixture-eof', b'stop-enter', b'text-inserted']:
+        required = b'legacy-finished' if self.name == 'main' else b'clipboard-verified'
+        for stage in [b'recording-start-request', b'fixture-eof', b'stop-enter', required]:
             assert section.count(b'LightTTS trace: ' + stage + b' ') == 1
         return text.value
 

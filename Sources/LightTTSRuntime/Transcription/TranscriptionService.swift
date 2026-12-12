@@ -80,6 +80,10 @@ public final class TranscriptionService: TranscriptionServicing {
         }
         if phase == .starting || phase == .recording {
             warm(configuration)
+        } else if borrowed == configuration {
+            // History can return the same client after an idle power event
+            // or popup dismissal. A real Start above still gets a free slot.
+            return
         } else if !policy.onACPower {
             if loaded != configuration && warming != configuration { clearLive() }
         } else if warming != nil || replacement != nil {
@@ -191,11 +195,20 @@ public final class TranscriptionService: TranscriptionServicing {
         guard !closed else { throw CancellationError() }
         switch purpose {
         case .history:
+            // A speculative load already in progress belongs to dictation.
+            // Observe its completion without acquiring cancellation rights.
+            // Cancellation of a stream iterator is independent of the loader.
+            if canBorrow, warming == configuration {
+                let token = generation
+                for await state in snapshots() {
+                    if generation != token || state.warming != configuration { break }
+                }
+                try Task.checkCancellation()
+                guard !closed else { throw CancellationError() }
+            }
             // Reuse an idle resident helper. A concurrent live request must keep
             // independent cancellation and must never wait behind history work.
-            if liveUses == 0, loaded == configuration, let engine = client,
-                phase == .idle || phase == .done
-            {
+            if canBorrow, loaded == configuration, let engine = client {
                 return try await borrowForHistory(
                     audio, using: engine, configuration: configuration)
             }
@@ -231,6 +244,8 @@ public final class TranscriptionService: TranscriptionServicing {
             }
         }
     }
+
+    private var canBorrow: Bool { liveUses == 0 && (phase == .idle || phase == .done) }
 
     /// A resident engine can work on history until a new recording needs the
     /// live slot. Never queue that recording behind an unbounded history request.
