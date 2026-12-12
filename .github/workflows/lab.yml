@@ -563,3 +563,12 @@ jobs:
         with:
           persist-credentials: false
       - run: scripts/lab/pages.sh
+  phase-retention:
+    if: contains(github.event.head_commit.message, '[phase-retention]')
+    runs-on: macos-26
+    timeout-minutes: 27
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/lab/phase.sh
