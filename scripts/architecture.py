@@ -20,7 +20,7 @@ def forbid(path, patterns):
             raise SystemExit(f'{path}: unexpected ownership of {pattern}')
 
 forbid(app/'AppController.swift', [
-    'AVAudioEngine\\(', 'NSPanel\\(', 'RecordingPanel\\(', 'NSPasteboard',
+    'SMAppService', 'AVAudioEngine\\(', 'NSPanel\\(', 'RecordingPanel\\(', 'NSPasteboard',
     r'ModelStore\.(download|delete|import)', r'URLSession\.', r'CloudKeychain\.save',
     'HistoryPersistence\\(', 'nonisolated\\(unsafe\\)', 'pushOwnsRecording', 'mouseOwnsRecording',
     r'\b(AVAudioPlayer|HistoryArchive|RecordingWAV)\b', r'\b(archive|historyPlayer|segmentStop)\b',
@@ -41,7 +41,7 @@ for path in ('Recording/StoppedTake.swift', 'AudioCapture.swift', 'AppController
              'History/HistoryLibrary.swift'):
     forbid(app/path, [r'\.samples\b'])
 for path in (app/'Views').rglob('*.swift'):
-    forbid(path, [r'InputDevice\.(available|systemDefault)', r'AudioUnit(Set|Get)Property',
+    forbid(path, [r'SMAppService', r'InputDevice\.(available|systemDefault)', r'AudioUnit(Set|Get)Property',
                   r'\bHelperEngine\(', r'\bHistoryPersistence\('])
 forbid(runtime/'Support/Diagnostics.swift', [
     r'\brecord\([^)]*\b(String|Data|Error|URL|Any)\b', 'UserDefaults', 'ProcessInfo',

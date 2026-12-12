@@ -1,7 +1,7 @@
 name: Apple Silicon experiments
 on:
   push:
-    branches: [cloud/lightstt-lab-dec12, cloud/lightstt-encoder-dec12, cloud/lightstt-native-dec12, cloud/lightstt-dictation-dec12, cloud/lightstt-media-dec12]
+    branches: [cloud/lightstt-config-dec12, cloud/lightstt-lab-dec12, cloud/lightstt-encoder-dec12, cloud/lightstt-native-dec12, cloud/lightstt-dictation-dec12, cloud/lightstt-media-dec12]
 permissions:
   contents: read
 jobs:
@@ -265,3 +265,24 @@ jobs:
       - run: scripts/virtual/oracle.sh
       - run: scripts/virtual/fixture.sh
       - run: scripts/virtual/run.sh
+
+  settings-cost:
+    if: contains(github.event.head_commit.message, '[settings-cost]')
+    runs-on: macos-26
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: scripts/config/run.sh
+  settings-tests:
+    if: contains(github.event.head_commit.message, '[settings-cost]')
+    runs-on: macos-26
+    timeout-minutes: 26
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: swift test --filter 'LoginSettingTests|PermissionStatusTests'
+      - run: scripts/check-format.sh

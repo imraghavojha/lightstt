@@ -33,7 +33,6 @@ struct ConfigurationPageView: View {
     @AppStorage("clipboardHistory") var clipboardHistory = true
     var body: some View {
         Group { if controller.showAdvanced { advancedPage } else { configurationPage } }
-            .onAppear { controller.refreshLoginStatus() }
-            .onDisappear { controller.showAdvanced = false }
+            .onDisappear { if controller.showAdvanced { controller.showAdvanced = false } }
     }
 }
