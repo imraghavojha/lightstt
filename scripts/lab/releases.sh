@@ -7,6 +7,7 @@ base=6090f82c45e584e778ac696627fb43e2e1238eeb
 verification=886c66ec04aaa6634c20a275f1dae2ed187683f4
 previous=b2012aa8b7b4486831ee4e6dcfe49cc6db526b74
 case "$1" in
+    schedule) names=(candidate); revisions=(HEAD); export LAB_VISIBLE=1 SCHEDULER_LAB=yes ;;
     flip) names=(candidate main); revisions=(HEAD "$base"); export LAB_VISIBLE=1 ;;
     watchdog) names=(candidate); revisions=(HEAD); export LAB_ORIGINAL_PACING=1 ;;
     verification) names=(verification candidate); revisions=("$verification" HEAD); export LAB_VISIBLE=1 ;;
@@ -41,6 +42,7 @@ for i in "${!names[@]}"; do
     fi
     find "$src/Sources" -type f -exec touch {} +
     python3 scripts/lab/observe.py "$src"
+    if [[ $1 == schedule ]]; then python3 scripts/lab/activity.py "$src"; fi
     app="$tmp/$name.app"
     LIGHTTTS_APP_OUTPUT="$app" LIGHTTTS_TEST_ADHOC=1 "$src/scripts/build-app.sh"
     domain="com.lighttts.measure.$name"
@@ -60,7 +62,7 @@ done
 cd "$tmp"
 python3 "$root/scripts/lab/fixtures.py"
 python3 -u "$root/scripts/lab/releases.py" "${names[@]}" | tee "$tmp/aggregate.log"
-if [[ ${LAB_VISIBLE:-} == 1 ]]; then
+if [[ ${LAB_VISIBLE:-} == 1 && $1 != schedule ]]; then
     python3 "$root/scripts/lab/report_test.py" "$tmp/aggregate.log"
     python3 "$root/scripts/lab/report.py" "$tmp/aggregate.log" >> "$GITHUB_STEP_SUMMARY"
 fi
