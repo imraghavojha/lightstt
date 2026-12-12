@@ -82,3 +82,23 @@ extension HotkeyMonitorEventsTests {
         XCTAssertEqual(events, [true, true, false])
     }
 }
+
+extension HotkeyMonitorEventsTests {
+    func testInvalidStoredShortcutsNeverTrapOrRegisterADifferentKey() {
+        let code = "test.invalid.shortcut.Code"
+        let mask = "test.invalid.shortcut.Flags"
+        let store = SettingsDefaults.store
+        defer {
+            store.removeObject(forKey: code)
+            store.removeObject(forKey: mask)
+        }
+        for (key, raw) in [(-1, 0), (Int.max, 0), (64, -1)] {
+            store.set(key, forKey: code)
+            store.set(raw, forKey: mask)
+            XCTAssertEqual(Shortcut.load(code, mask, 49, .option).code, -1)
+        }
+        store.set(49, forKey: code)
+        store.set(Int(NSEvent.ModifierFlags.option.rawValue), forKey: mask)
+        XCTAssertEqual(Shortcut.load(code, mask, 49, .option).code, 49)
+    }
+}

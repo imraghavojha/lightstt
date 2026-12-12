@@ -4,7 +4,8 @@ import Foundation
 public final class Diagnostics: @unchecked Sendable {
     public static let shared = Diagnostics()
     public enum Event: String, Codable, Sendable {
-        case togglePressed, pushPressed, pushReleased, mousePressed, mouseReleased, cancelPressed
+        case togglePressed, pushPressed, pushReleased, mousePressed, mouseReleased, cancelPressed,
+            contactReleased
         case modelChanged, modelDeferred, inputChanged, spaceChanged
         case captureLive, draining, modelWait, modelAvailable, deliveryClaimed
         case submitted, historyOnly, dismissed, incomplete, noSpeech, closing
