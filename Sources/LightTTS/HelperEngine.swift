@@ -4,14 +4,10 @@ import LightTTSCore
 import LightTTSRuntime
 
 private struct HelperCommand: Codable { let id: String; let action: String; var model: Model? = nil; var sharedFrames: Int? = nil; var language: String? = nil }
-private struct HelperReply: Codable { let id: String; let text: String?; let error: String? }
-private struct ReplyProtocolError: LocalizedError { let message: String; var errorDescription: String? { message } }
 
 final class HelperEngine: TranscriptionEngine, @unchecked Sendable {
     private let process: HelperProcess
-    private var replyBuffer = Data()
-    private var scannedReplyBytes = 0
-    private var discardingOversizedReply = false
+    private var replies = HelperReplies()
     private let input = Pipe()
     private let output = Pipe()
     private let requests = DispatchQueue(label: "com.lighttts.helper.requests", qos: .userInitiated)
@@ -56,7 +52,10 @@ final class HelperEngine: TranscriptionEngine, @unchecked Sendable {
     }
     func transcribe(_ samples: PCM16k) async throws -> String {
         guard !samples.isEmpty else { throw SpeechError.audio("Missing audio") }
-        return try await request(action: "transcribe", samples: samples) ?? ""
+        guard let text = try await request(action: "transcribe", samples: samples) else {
+            throw ReplyProtocolError.missingText
+        }
+        return text
     }
     func request(action: String, model: Model? = nil, samples: PCM16k? = nil, language: String? = nil) async throws -> String? {
         do { return try await performRequest(action: action, model: model, samples: samples, language: language) }
@@ -118,30 +117,10 @@ final class HelperEngine: TranscriptionEngine, @unchecked Sendable {
                             guard ProcessInfo.processInfo.systemUptime < deadline else {
                                 throw SpeechError.model("Speech engine \(action) timed out. Try recording again.")
                             }
-                            let scanStart = replyBuffer.index(replyBuffer.startIndex, offsetBy: scannedReplyBytes)
-                            if let newline = replyBuffer[scanStart...].firstIndex(of: 10) {
-                                let line = Data(replyBuffer[..<newline])
-                                replyBuffer.removeSubrange(...newline)
-                                scannedReplyBytes = 0
-                                if discardingOversizedReply || line.count > 16 * 1024 * 1024 {
-                                    discardingOversizedReply = false
-                                    throw ReplyProtocolError(message: "Speech engine reply is too large.")
-                                }
-                                guard String(data: line, encoding: .utf8) != nil else {
-                                    throw ReplyProtocolError(message: "Speech engine reply is not valid UTF-8.")
-                                }
-                                guard let reply = try? JSONDecoder().decode(HelperReply.self, from: line) else {
-                                    NSLog("Ignoring malformed speech engine reply")
-                                    continue
-                                }
-                                guard reply.id == id else { NSLog("Ignoring speech engine reply with unknown id"); continue }
+                            if let reply = try replies.next(id: id, expectsText: action == "transcribe") {
                                 LaunchTrace.mark("helper-reply-received")
                                 continuation.resume(returning: reply)
                                 break
-                            }
-                            scannedReplyBytes = replyBuffer.count
-                            if replyBuffer.count > 16 * 1024 * 1024 || discardingOversizedReply {
-                                replyBuffer.removeAll(keepingCapacity: false); scannedReplyBytes = 0; discardingOversizedReply = true
                             }
                             let remaining = deadline - ProcessInfo.processInfo.systemUptime
                             guard remaining > 0 else { throw SpeechError.model("Speech engine \(action) timed out. Try recording again.") }
@@ -152,7 +131,7 @@ final class HelperEngine: TranscriptionEngine, @unchecked Sendable {
                             let count = read(fd, &bytes, bytes.count)
                             if count < 0 && errno == EINTR { continue }
                             guard count > 0 else { throw SpeechError.model("Speech engine exited unexpectedly. Try recording again.") }
-                            replyBuffer.append(contentsOf: bytes.prefix(count))
+                            replies.append(bytes.prefix(count))
                         }
                     } catch { continuation.resume(throwing: error) }
                 }
