@@ -39,6 +39,8 @@ try:
             assert sender.expect("handoff", bytes([144 + mode])) == mode
             ack(b, 7)
             Path("switched").touch()
+            warning = sender.expect("warned")
+            print("LAB recipient.warning", [trial,mode,warning])
             publication = sender.expect("posted")
             assert sender.expect("ack") == 144 + mode
             time.sleep(0.15)

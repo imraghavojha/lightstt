@@ -81,7 +81,7 @@ import LightTTSRuntime
         var commandCount = 0
         override func performKeyEquivalent(with event: NSEvent) -> Bool {
             if event.keyCode == 9 { occurrences += 1 }
-            return super.performKeyEquivalent(with:event)
+            return super.performKeyEquivalent(with: event)
         }
         override func keyDown(with event: NSEvent) {
             if event.keyCode == 9 { keyPress += 1 }
@@ -145,7 +145,7 @@ import LightTTSRuntime
                 if let self, event.keyCode == 9 {
                     self.editor.local += 1
                     if event.modifierFlags.contains(.command) { self.editor.commandCount += 1 }
-                    if edit.item(at:0)?.isEnabled == true { self.editor.enabled += 1 }
+                    if edit.item(at: 0)?.isEnabled == true { self.editor.enabled += 1 }
                 }
                 return event
             }
@@ -197,9 +197,13 @@ import LightTTSRuntime
                 let inserted = editor.string.utf8.elementsEqual(token.utf8)
                 require(editor.string.isEmpty || inserted)
                 require(board.string(forType: .string) == sentinel)
-                let hostFlags = (panel.isKeyWindow ? 1 : 0) + (panel.firstResponder === editor ? 2 : 0)
-                let components = [editor.local,editor.commandCount,editor.enabled,editor.occurrences,editor.keyPress]
-                let vCounts = components.reduce(0) { $0*10+$1 }
+                let hostFlags =
+                    (panel.isKeyWindow ? 1 : 0) + (panel.firstResponder === editor ? 2 : 0)
+                let components = [
+                    editor.local, editor.commandCount, editor.enabled, editor.occurrences,
+                    editor.keyPress,
+                ]
+                let vCounts = components.reduce(0) { $0 * 10 + $1 }
                 signal("route", hostFlags * 100000 + vCounts)
                 signal("receipt", 100 * editor.returns + 10 * editor.received + (inserted ? 1 : 0))
             case 3:
@@ -261,6 +265,7 @@ import LightTTSRuntime
                 await ClipboardSession.shared.finish()
                 let posted = outcome.delivery == .posted
                 require(posted == saved.receipt.submitted)
+                signal("warned", outcome.warning == nil ? 0 : 1)
                 signal("posted", (posted ? 10 : 0) + (observed ? 1 : 0))
                 swapping = -1
                 captured = nil
