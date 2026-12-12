@@ -12,6 +12,7 @@ for file, before, after, invariant in [
     ('Diagnostics.swift', 'if signals == 3 {', 'if false {', 'signal storm evicted recent history'),
     ('PasteReadback.swift', 'return content.utf16.elementsEqual(text.utf16)', 'return true', 'false paste confirmation'),
     ('VolumeOwnership.swift', '!changed.contains(channel) && ', '', 'overwrote user volume'),
+    ('RemotePlayback.swift', 'hash.combine(opaque)', 'hash.combine(0)', 'remote item replacement ignored'),
     ('RemotePlayback.swift', 'sent && observed(players, playing: true)', 'sent', 'resume reported without readback'),
     ('RouteIdentity.swift', ' && self.uid == uid', '', 'wrong microphone accepted'),
     ('InsertionContracts.swift', 'guard !submitted, !attempting', 'guard !attempting', 'duplicate publication'),

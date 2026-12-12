@@ -5,9 +5,11 @@ import LightTTSRuntime
 final class SystemNowPlaying: NowPlayingClient {
     func snapshot() -> PlayerSnapshot {
         guard let bundle = target(), let identity = processIdentity(bundle),
-            let playing = isPlaying(), target() == bundle, processIdentity(bundle) == identity
+            let playing = isPlaying()
         else { return .unavailable }
-        return .player(identity: identity, playing: playing)
+        let result = item(process: identity, playing: playing)
+        guard target() == bundle, processIdentity(bundle) == identity else { return .unavailable }
+        return result
     }
 
     private var observers: [NSObjectProtocol] = []
@@ -85,6 +87,26 @@ final class SystemNowPlaying: NowPlayingClient {
         defer { lock.unlock() }
         return identity
     }
+    private typealias Information = @convention(block) (NSDictionary?) -> Void
+    private typealias GetInfo = @convention(c) (DispatchQueue, @escaping Information) -> Void
+    private func item(process: [String], playing: Bool) -> PlayerSnapshot {
+        guard let handle = Self.framework,
+            let symbol = dlsym(handle, "MRMediaRemoteGetNowPlayingInfo")
+        else { return .unavailable }
+        let query = unsafeBitCast(symbol, to: GetInfo.self)
+        let semaphore = DispatchSemaphore(value: 0)
+        let lock = NSLock()
+        var result = PlayerSnapshot.unavailable
+        query(DispatchQueue.global()) { info in
+            let snapshot = PlayerSnapshot.readback(
+                process: process, playing: playing, metadata: info)
+            lock.withLock { result = snapshot }
+            semaphore.signal()
+        }
+        guard semaphore.wait(timeout: .now() + 0.18) == .success else { return .unavailable }
+        return lock.withLock { result }
+    }
+
     private func isPlaying() -> Bool? {
         guard let handle = Self.framework,
             let symbol = dlsym(handle, "MRMediaRemoteGetNowPlayingApplicationIsPlaying")

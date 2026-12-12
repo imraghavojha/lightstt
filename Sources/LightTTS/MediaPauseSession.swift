@@ -80,10 +80,12 @@ protocol PlayerControlling {
     func pause(_ player: String) -> Bool
     func resume(_ player: String) -> Bool
     func ownershipValid(_ player: String) -> Bool
+    func preparePause(_ player: String)
     func observedPause(_ player: String)
 }
 
 extension PlayerControlling {
+    func preparePause(_ player: String) {}
     func observedPause(_ player: String) {}
 }
 
@@ -136,6 +138,9 @@ final class PlayerMediaController: MediaControlling {
                 continue
             }
             if state == "playing" {
+                // Reading a player can block. Check the generation again before sending.
+                guard gate.operationIsActive() else { break }
+                players.preparePause(player)
                 if gate.ifActive({ commanded = true; return players.pause(player) }),
                    observe("paused", for: player) {
                     players.observedPause(player)

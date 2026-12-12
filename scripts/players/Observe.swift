@@ -119,7 +119,8 @@ enum Observe {
         guard authorization == [Int](repeating: 1, count: processes) else { return 42 }
         var errors = 0
         for code: Character in [
-            "a", "d", "p", "u", "t", "s", "r", "e", "i", "j", "n", "v", "z", "m", "k", "a",
+            "a", "d", "p", "u", "t", "s", "r", "e", "i", "j", "n", "v", "z", "m", "k", "b", "c",
+            "w", "a",
         ] {
             var paused = 0
             var resumed = 0
@@ -146,7 +147,8 @@ enum Observe {
             let otherEnd = second.command("?")
             let expectedFailure = code == "e" || code == "i"
             let changed = !expectedFailure && code != "p"
-            let shouldResume = changed && !["u", "t", "s", "v", "z", "m", "k"].contains(code)
+            let shouldResume =
+                changed && !["u", "t", "s", "v", "z", "m", "k", "b", "c", "w"].contains(code)
             let paired = code == "a" ? processes - 1 : 0
             let requested = shouldResume ? 1 : 0
             let restored = shouldResume && code != "j" ? 1 : 0

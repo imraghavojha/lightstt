@@ -50,6 +50,34 @@ final class MediaIntentTracker: @unchecked Sendable {
 enum PlayerSnapshot: Equatable {
     case unavailable, idle
     case player(identity: [String], playing: Bool)
+
+    /// Bind a system-wide command to an item *and* a process. Read only
+    /// opaque IDs into a randomized, in-memory comparison token. Never use
+    /// artwork, titles or descriptions to infer identity. An unknown playing
+    /// item follows the normal unconfirmed pause path (owned attenuation).
+    static func readback(process: [String], playing: Bool, metadata: NSDictionary?) -> Self {
+        guard !process.isEmpty else { return .unavailable }
+        for key in [
+            "kMRMediaRemoteNowPlayingInfoContentItemIdentifier",
+            "kMRMediaRemoteNowPlayingInfoUniqueIdentifier",
+        ] {
+            let value = metadata?[key]
+            let opaque: String
+            if let text = value as? String {
+                opaque = text
+            } else if let number = value as? NSNumber, number.uint64Value > 0 {
+                opaque = number.stringValue
+            } else {
+                continue
+            }
+            guard !opaque.isEmpty, opaque != "0" else { continue }
+            var hash = Hasher()
+            hash.combine(key)
+            hash.combine(opaque)
+            return .player(identity: process + [String(hash.finalize())], playing: playing)
+        }
+        return playing ? .unavailable : .idle
+    }
 }
 
 protocol NowPlayingClient: AnyObject {

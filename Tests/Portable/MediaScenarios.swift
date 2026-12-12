@@ -2,6 +2,7 @@ import Foundation
 
 private final class PlaybackFixture: NowPlayingClient {
     var identity = ["one", "1", "launch"]
+    var item: Int? = 1
     var playing = true
     var available = true
     var observer: MediaIntentTracker?
@@ -15,7 +16,9 @@ private final class PlaybackFixture: NowPlayingClient {
     func snapshot() -> PlayerSnapshot {
         onProbe?()
         guard available else { return .unavailable }
-        return .player(identity: identity, playing: playing)
+        return .readback(
+            process: identity, playing: playing,
+            metadata: item.map { ["kMRMediaRemoteNowPlayingInfoUniqueIdentifier": $0] })
     }
 
     func subscribe(_ ownership: MediaIntentTracker) -> Bool {
@@ -58,7 +61,24 @@ private final class MixerFixture: OutputVolumeControlling {
 }
 
 func checkMediaScenarios() throws {
-    for scenario in 0...12 {
+    for value: Any in ["", "0", NSNumber(value: 0), NSNull(), ["ignored"]] {
+        let metadata: NSDictionary = [
+            "kMRMediaRemoteNowPlayingInfoUniqueIdentifier": value, "title": "test",
+        ]
+        precondition(
+            PlayerSnapshot.readback(process: ["one"], playing: true, metadata: metadata)
+                == .unavailable,
+            "invalid item allowed")
+    }
+    let a = PlayerSnapshot.readback(
+        process: ["one"], playing: true,
+        metadata: ["kMRMediaRemoteNowPlayingInfoContentItemIdentifier": "a"])
+    let b = PlayerSnapshot.readback(
+        process: ["one"], playing: true,
+        metadata: ["kMRMediaRemoteNowPlayingInfoContentItemIdentifier": "b"])
+    precondition(
+        a != b && a != .unavailable && b != .unavailable, "remote item replacement ignored")
+    for scenario in 0...16 {
         let gate = MediaGate()
         let player = PlaybackFixture()
         var outcomes: [RemotePlayback.Outcome] = []
@@ -79,6 +99,11 @@ func checkMediaScenarios() throws {
         case 4: player.available = false
         case 5: player.actualPlay = false
         case 6: player.acceptsObserver = false
+        case 14: player.item = nil
+        case 16:
+            player.onProbe = {
+                if !player.commands.isEmpty { player.item = 2 }
+            }
         case 11:
             player.onProbe = {
                 if !player.commands.isEmpty {
@@ -90,9 +115,10 @@ func checkMediaScenarios() throws {
         }
         do {
             try session.begin()
-            precondition(![2, 4, 6].contains(scenario), "unconfirmed media action accepted")
+            precondition(
+                ![2, 4, 6, 14, 16].contains(scenario), "unconfirmed media action accepted")
         } catch is PlayerPauseError {
-            precondition([2, 4, 6].contains(scenario), "unexpected playback failure")
+            precondition([2, 4, 6, 14, 16].contains(scenario), "unexpected playback failure")
         }
         switch scenario {
         case 7: player.identity[2] = "relaunched"
@@ -101,6 +127,8 @@ func checkMediaScenarios() throws {
             player.observer?.playbackChanged(false)
         case 10: player.observer?.playerChanged()
         case 12: player.observer?.playbackChanged(false)
+        case 13: player.item = 2
+        case 15: player.item = nil
         default: break
         }
         gate.stop()

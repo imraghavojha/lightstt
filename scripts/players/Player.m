@@ -9,7 +9,7 @@
     BOOL playing;
     BOOL stopped;
     unsigned char pauses, resumes, reads, errors, scenario, track;
-    unsigned int generation;
+    unsigned int generation, trackReads;
 }
 - (void)announce {
     if (scenario == 'n') return;
@@ -45,7 +45,7 @@
         stopped = YES; playing = NO; [self announce];
     } else {
         generation++;
-        pauses = resumes = reads = errors = 0;
+        pauses = resumes = reads = errors = trackReads = 0;
         playing = command != 'p'; stopped = NO; track = 1;
         scenario = command;
     }
@@ -63,7 +63,10 @@
                 errors++;
                 return;
             }
-            if (scenario == 'm' && reads >= 4) return;
+            trackReads++;
+            if ((scenario == 'm' && trackReads >= 3) ||
+                (scenario == 'c' && trackReads == 1) ||
+                (scenario == 'w' && trackReads == 2)) return;
             if (scenario == 'k') {
                 [reply setParamDescriptor:[NSAppleEventDescriptor descriptorWithTypeCode:'msng'] forKeyword:keyDirectObject];
                 return;
@@ -95,6 +98,8 @@
     unsigned int expected = generation;
     void (^apply)(void) = ^{
         if (expected == self->generation) {
+            // Change the item silently while the pause reply is outstanding.
+            if (!start && self->scenario == 'b') self->track++;
             self->playing = start;
             [self announce];
         }
