@@ -302,6 +302,8 @@ struct Study {
         precondition(readLine() == "begin")
         var times = [Double]()
         for i in 0..<trials {
+            // Include any copy-on-write costs imposed on the next edit.
+            let t = DispatchTime.now().uptimeNanoseconds
             records.insert(entry(count + i, repeats: repeats), at: 0)
             records.removeLast()
             if i % 7 == 3 {
@@ -309,7 +311,6 @@ struct Study {
                 records[1].text = "e\u{301}"
                 records[count - 1].mode = nil
             }
-            let t = DispatchTime.now().uptimeNanoseconds
             if args[1] == "stock" {
                 try JSONEncoder().encode(records).write(to: file, options: .atomic)
             } else {

@@ -1,7 +1,7 @@
 import json, select, subprocess, statistics
 from resources import sample, report
 modes = ['stock', 'row', 'verified', 'verified', 'row']
-for size,repeats,trials in [(10,3,60),(100,4,40),(500,4,40),(500,100,12),(500,-100,12)]:
+for size,repeats,trials in [(3,3,600),(10,3,480),(32,3,300),(100,4,200),(500,4,110),(500,100,32),(500,-100,32),(10,1200,16)]:
     for n,mode in enumerate(modes + modes[::-1]):
         p=subprocess.Popen(['./study-row' if mode=='row' else './study',mode,str(size),str(repeats),str(trials)],stdin=subprocess.PIPE,stdout=subprocess.PIPE)
         try:
