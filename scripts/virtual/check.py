@@ -72,7 +72,7 @@ if len(sys.argv) == 2:
         tag
         + """
         if let source, !interrupted {
-            SignalWitness.shared.drained(result,frames:source.testFrames,gap:source.testGap)
+            SignalWitness.shared.drained(result,source:source,frames:source.testFrames,gap:source.testGap)
         }""",
     )
     if profile:
@@ -187,7 +187,9 @@ for line in rows:
 if os.getenv("DUAL") == "1":
     refused = [line for line in rows if line == b"LAB signals.refused [1]"]
     assert len(refused) == (40 if os.environ["INJECT"] == "failure" else 0)
-    rows = [line for line in rows if line not in refused]
+    drained = [line for line in rows if line == b"LAB signals.empty [1]"]
+    assert len(drained) == len(refused)
+    rows = [line for line in rows if line not in refused and line not in drained]
 if profile:
     assert result.returncode == 0 and rows[-1] == b"LAB signals.profile [6, 0]", result.returncode
     assert len([line for line in rows if line.startswith(b"LAB signals.recovered ")]) == 4
