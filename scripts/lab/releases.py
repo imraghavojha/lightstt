@@ -22,7 +22,8 @@ names = sys.argv[1:]
 original = os.getenv('LAB_ORIGINAL_PACING') == '1'
 external = os.getenv('LAB_VISIBLE') == '1'
 receiver = None
-assert (len(names) >= 2 or original) and set(names) <= {'main', 'previous', 'verification', 'candidate', 'twin'}
+sweep = os.getenv('PARENT_BUDGET')=='yes'
+assert (len(names) >= 2 or original or sweep) and set(names) <= {'main', 'previous', 'verification', 'candidate', 'twin'}
 clips = ['brief', 'short', 'medium', 'long']
 duration = {key: Path(key + '.pcm').stat().st_size / 64000 for key in clips}
 model = dict(id='parakeet-v3', name='Parakeet TDT 0.6B v3', engine='parakeet', version='v3')
@@ -119,6 +120,10 @@ class App:
                    LIGHTTTS_LAUNCH_MARKER=str(self.marker), LIGHTTTS_TRACE='1')
         if receiver:
             env['LAB_RECEIVER_PID'] = str(receiver.pid)
+        if sweep:
+            mode=env["PARENT_MODE"]
+            if mode=="compact":env["MallocSpaceEfficient"]="1"
+            if mode=="uncached":env["MallocLargeCache"]="0"
         self.launch = clock()
         with self.log.open('xb') as file:
             self.process = subprocess.Popen([f'./{name}.app/Contents/MacOS/LightTTS',
@@ -431,8 +436,13 @@ if external:
     initial=sample(receiver.pid)
     report('endpoint', 'Command-V into separate AppKit receiver')
     try:
-        experiment()
-        assert receiver.count==(24+50+1)*len(names)
+        if sweep:
+            import rotation
+            receipts=rotation.experiment(App,report,summary,reference,duration,usage)
+            assert receiver.count==receipts
+        else:
+            experiment()
+            assert receiver.count==(24+50+1)*len(names)
         report('receiver.totals',[receiver.count,delta(initial,sample(receiver.pid))])
         receiver.close()
     finally:

@@ -8,6 +8,7 @@ verification=886c66ec04aaa6634c20a275f1dae2ed187683f4
 previous=b2012aa8b7b4486831ee4e6dcfe49cc6db526b74
 export LAB_CLOSE=true
 case "$1" in
+    schedule) names=(candidate); revisions=(HEAD); export LAB_VISIBLE=1 PARENT_BUDGET=yes ;;
     confirmation) names=(main candidate); revisions=("$base" HEAD); export LAB_VISIBLE=1 LAB_CLOSE=false ;;
     series) names=(main candidate); revisions=("$base" HEAD); export LAB_VISIBLE=1 LAB_SERIES=2 ;;
     flip) names=(candidate main); revisions=(HEAD "$base"); export LAB_VISIBLE=1 ;;
@@ -90,6 +91,7 @@ Path("source-revisions.json").write_text(json.dumps(dict(rows)))
 PY
 python3 "$root/scripts/lab/fixtures.py"
 python3 -u "$root/scripts/lab/releases.py" "${names[@]}" | tee "$tmp/aggregate.log"
+if [[ $1 == schedule ]]; then exit 0; fi
 files=("$tmp/aggregate.log")
 if [[ $1 == series ]]; then
     # Reuse the signed binaries, model, controls and exact input bytes.

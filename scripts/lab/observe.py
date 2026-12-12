@@ -9,6 +9,17 @@ import sys
 root = Path(sys.argv[1])
 subprocess.run([sys.executable, Path(__file__).parent.parent / 'measure/observe.py', root], check=True)
 # Read back the child policy from inside each real helper, including controls.
+if os.getenv("PARENT_BUDGET") == "yes":
+    launcher = root / "Sources/LightTTS/Platform/macOS/Transcription/HelperLauncher.swift"
+    tag = "        HelperAllocation.configure(&environment)"
+    source=launcher.read_text()
+    assert source.count(tag)==1
+    launcher.write_text(source.replace(tag, '''
+        LaunchTrace.mark(environment["MallocSpaceEfficient"] == "1" ? "parent-compact" :
+                         environment["MallocLargeCache"] == "0" ? "parent-uncached" : "parent-stock")
+        environment["MallocSpaceEfficient"]=nil
+        environment["MallocLargeCache"]=nil
+'''+tag))
 worker = root / "Sources/LightTTSEngine/Helper.swift"
 anchor = 'trace("helper-pcm-read-start")'
 code = worker.read_text()
