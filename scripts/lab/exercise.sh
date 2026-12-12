@@ -24,8 +24,23 @@ cd "$tmp"
 LAB_ROTATIONS=0 python3 -u "$root/scripts/lab/exercise.py" "$root"
 "$root/scripts/portable.sh" --report switch.json failure.json
 if [[ ${LAB_ROTATIONS:-} == 1 ]]; then
-    defaults write "$domain" selectedModel -string parakeet-v3
-    python3 -u "$root/scripts/lab/rotations.py"
+    path=Sources/LightTTSRuntime/Transcription/TranscriptionService.swift
+    cd "$root"
+    base=7174378eef21af276c3df26b795638f9b1282cc8
+    [[ $(git diff --name-only "$base" HEAD -- Sources) == "$path" ]]
+    git show "$base:$path" > "$src/$path"
+    control="$tmp/control.app"
+    LIGHTTTS_APP_OUTPUT="$control" LIGHTTTS_TEST_ADHOC=1 "$src/scripts/build-app.sh"
+    /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $domain" "$control/Contents/Info.plist"
+    codesign --force --deep --sign - "$control"
+    codesign --verify --deep --strict "$control"
+    cd "$tmp"
+    iteration=0
+    for arm in control exercise exercise control; do
+        defaults write "$domain" selectedModel -string parakeet-v3
+        LAB_ARM=$arm LAB_ROUND=$iteration python3 -u "$root/scripts/lab/rotations.py"
+        iteration=$((iteration+1))
+    done
 fi
 defaults write "$domain" autoPaste -bool true
 defaults write "$domain" selectedModel -string parakeet-v3

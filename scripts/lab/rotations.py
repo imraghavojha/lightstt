@@ -13,7 +13,11 @@ from resources import report, rounded, sample, cpu_unit
 
 assert os.environ["RUNNER_ENVIRONMENT"] == "github-hosted"
 children = ctypes.CDLL("./children.dylib")
-root = Path("rotation-history").resolve()
+arm = os.environ['LAB_ARM']
+iteration = int(os.environ['LAB_ROUND'])
+assert arm == ["control","exercise","exercise","control"][iteration]
+report("rotation.begin", [iteration, int(arm == "exercise")])
+root = Path(f"rotation-history-{iteration}").resolve()
 expected = json.loads(Path("expected.json").read_bytes())
 assert len(expected) == 2 and not root.exists()
 env = dict(
@@ -28,7 +32,7 @@ env = dict(
 )
 env.pop("LIGHTTTS_TEST_MODEL", None)
 app = subprocess.Popen(
-    ["exercise.app/Contents/MacOS/LightTTS"],
+    [f"{arm}.app/Contents/MacOS/LightTTS"],
     env=env,
     bufsize=0,
     stdout=subprocess.PIPE,

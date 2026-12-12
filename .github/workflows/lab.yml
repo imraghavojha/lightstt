@@ -380,10 +380,11 @@ jobs:
   model-rotations:
     if: contains(github.event.head_commit.message, '[rotations]')
     runs-on: macos-26
-    timeout-minutes: 35
+    timeout-minutes: 52
     steps:
       - uses: actions/checkout@v6
         with:
+          fetch-depth: 0
           persist-credentials: false
       - run: scripts/ci-model.sh && python3 scripts/lab/model.py
       - run: LAB_ROTATIONS=1 scripts/lab/exercise.sh
