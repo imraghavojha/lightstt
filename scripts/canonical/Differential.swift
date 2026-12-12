@@ -148,5 +148,24 @@ enum Differential {
         print("LAB convert.verified", [variant, cases, failed, native, lower])
         fflush(stdout)
         if failed > 0 { exit(5) }
+
+        var reopened = 0
+        for hz in [8000, 16000, 24000, 44100, 48000] {
+            let format = AVAudioFormat(standardFormatWithSampleRate: Double(hz), channels: 1)!
+            for count in [64, 512, 4096] {
+                let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4096)!
+                buffer.frameLength = AVAudioFrameCount(count)
+                buffer.floatChannelData![0].update(repeating: 0.25, count: count)
+                let stream = MicrophoneStream(format)!
+                var pcm: [Float] = []
+                stream.finish(into: &pcm)
+                let meter = stream.receive(buffer, into: &pcm)
+                stream.finish(into: &pcm)
+                if meter != nil || !pcm.isEmpty { reopened += 1 }
+            }
+        }
+        print("LAB convert.late", [15, reopened])
+        fflush(stdout)
+        if reopened > 0 { exit(6) }
     }
 }
