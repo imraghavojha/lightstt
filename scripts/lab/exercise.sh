@@ -22,3 +22,6 @@ defaults write "$domain" recordingSound -string None
 cd "$tmp"
 python3 -u "$root/scripts/lab/exercise.py" "$root"
 "$root/scripts/portable.sh" --report switch.json failure.json
+defaults write "$domain" autoPaste -bool true
+defaults write "$domain" selectedModel -string parakeet-v3
+python3 -u "$root/scripts/lab/stalled-delivery.py"
