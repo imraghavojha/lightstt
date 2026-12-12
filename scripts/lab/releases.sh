@@ -6,7 +6,10 @@ tmp=$(mktemp -d)
 base=6090f82c45e584e778ac696627fb43e2e1238eeb
 verification=886c66ec04aaa6634c20a275f1dae2ed187683f4
 previous=b2012aa8b7b4486831ee4e6dcfe49cc6db526b74
+export LAB_CLOSE=true
 case "$1" in
+    confirmation) names=(main candidate); revisions=("$base" HEAD); export LAB_VISIBLE=1 LAB_CLOSE=false ;;
+    series) names=(main candidate); revisions=("$base" HEAD); export LAB_VISIBLE=1 LAB_SERIES=2 ;;
     flip) names=(candidate main); revisions=(HEAD "$base"); export LAB_VISIBLE=1 ;;
     watchdog) names=(candidate); revisions=(HEAD); export LAB_ORIGINAL_PACING=1 ;;
     verification) names=(verification candidate); revisions=("$verification" HEAD); export LAB_VISIBLE=1 ;;
@@ -29,20 +32,34 @@ clang -O2 -fobjc-arc -dynamiclib -framework AppKit -framework QuartzCore \
 for i in "${!names[@]}"; do
     name=${names[i]}
     revision=${revisions[i]}
-    echo "$name $(git rev-parse "$revision")"
+    sha=$(git rev-parse "$revision")
+    echo "$name $sha"
+    echo "$name $sha" >> "$tmp/sources.txt"
     # Reuse the identical dependency build, never the previous revision's app sources.
     for path in Package.swift Package.resolved; do
         git show "$revision:$path" | cmp "$src/$path" -
     done
     mv "$src/Sources" "$tmp/old-$name"
-    git archive "$revision" Sources | tar -x -C "$src"
+    git archive "$revision" Sources scripts/build-app.sh | tar -x -C "$src"
     if [[ -f "$src/Sources/LightTTSEngine/main.swift" ]]; then
         mv "$src/Sources/LightTTSEngine/main.swift" "$src/Sources/LightTTSEngine/Helper.swift"
     fi
     find "$src/Sources" -type f -exec touch {} +
+    policy="$src/Sources/LightTTS/Platform/macOS/Transcription/HelperAllocation.swift"
+    if [[ -f "$policy" ]]; then
+        swiftc -parse-as-library "$policy" Tests/Worker/Allocation.swift -o "$tmp/policy"
+        "$tmp/policy" > "$tmp/$name.policy"
+        grep -qx uncached "$tmp/$name.policy"
+    else
+        echo inherited > "$tmp/$name.policy"
+    fi
     python3 scripts/lab/observe.py "$src"
     app="$tmp/$name.app"
     LIGHTTTS_APP_OUTPUT="$app" LIGHTTTS_TEST_ADHOC=1 "$src/scripts/build-app.sh"
+    if /usr/libexec/PlistBuddy -c 'Print :LightTTSRevision' "$app/Contents/Info.plist" &>/dev/null; then
+        # The scratch checkout contributes dependencies only, not the packaged revision.
+        /usr/libexec/PlistBuddy -c "Set :LightTTSRevision ${sha:0:12}" "$app/Contents/Info.plist"
+    fi
     domain="com.lighttts.measure.$name"
     /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $domain" "$app/Contents/Info.plist"
     codesign --force --deep --sign - "$app"
@@ -54,15 +71,37 @@ for i in "${!names[@]}"; do
     else
         defaults write "$domain" autoPaste -bool false
     fi
-    defaults write "$domain" closeAfterTranscription -bool true
+    defaults write "$domain" closeAfterTranscription -bool "$LAB_CLOSE"
+    defaults write "$domain" recordingWindow -string Mini
+    defaults write "$domain" soundEffects -string Off
     defaults write "$domain" keepModelLoaded -bool true
+    [[ $(defaults read "$domain" keepModelLoaded) == 1 ]]
+    [[ $(defaults read "$domain" soundEffects) == Off ]]
+    [[ $(defaults read "$domain" recordingWindow) == Mini ]]
+    if [[ $LAB_CLOSE == true ]]; then close=1; else close=0; fi
+    [[ $(defaults read "$domain" closeAfterTranscription) == "$close" ]]
 done
 cd "$tmp"
+python3 - <<'PY'
+from pathlib import Path
+import json
+rows = [line.split() for line in Path("sources.txt").read_text().splitlines()]
+Path("source-revisions.json").write_text(json.dumps(dict(rows)))
+PY
 python3 "$root/scripts/lab/fixtures.py"
 python3 -u "$root/scripts/lab/releases.py" "${names[@]}" | tee "$tmp/aggregate.log"
+files=("$tmp/aggregate.log")
+if [[ $1 == series ]]; then
+    # Reuse the signed binaries, model, controls and exact input bytes.
+    # Each half has its own new receiver, apps, histories and helpers.
+    LAB_INDEX=1 python3 -u "$root/scripts/lab/releases.py" candidate main | tee "$tmp/reverse.log"
+    files+=("$tmp/reverse.log")
+fi
 if [[ ${LAB_VISIBLE:-} == 1 ]]; then
-    python3 "$root/scripts/lab/report_test.py" "$tmp/aggregate.log"
-    python3 "$root/scripts/lab/report.py" "$tmp/aggregate.log" >> "$GITHUB_STEP_SUMMARY"
+    for file in "${files[@]}"; do
+        python3 "$root/scripts/lab/report_test.py" "$file"
+    done
+    python3 "$root/scripts/lab/report.py" --require-manifest "${files[@]}" >> "$GITHUB_STEP_SUMMARY"
 fi
 if [[ "$1" == legacy ]]; then
     # Independent original pacing regression, intentionally fails on an aborted recording.

@@ -94,23 +94,38 @@ final class HistoryIndex {
     }
 
     private var original: URL?
+    private var absentOnLoad: URL?
+
+    func expectMissing(_ file: URL) {
+        absentOnLoad = file
+    }
 
     func preserveBeforeWriting(_ file: URL) {
         original = file
     }
 
-    private func protectUnreadableFile(at file: URL) throws {
-        guard original == file else { return }
+    /// A reconnect or a switch to Application Support can expose an
+    /// existing Library this launch has never read. Never silently replace
+    /// that index and never resurrect a stale or intentionally deleted row.
+    private func preserveExisting(_ file: URL, switching: Bool) throws -> Bool {
+        let damaged = file == original
+        guard damaged || switching || file == absentOnLoad else { return false }
+        var info = stat()
+        if lstat(file.path, &info) != 0 {
+            if errno == ENOENT && !damaged { return false }
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        guard info.st_mode & S_IFMT == S_IFREG else { throw CocoaError(.fileWriteInvalidFileName) }
+        let prefix = damaged ? "history-unreadable-" : "history-previous-"
         let backup = file.deletingLastPathComponent().appendingPathComponent(
-            "history-unreadable-\(UUID().uuidString).json")
-        // A failed copy must fail the save. The only known version of the
-        // existing index must never be truncated or overwritten in place.
+            prefix + UUID().uuidString + ".json")
         try FileManager.default.copyItem(at: file, to: backup)
-        original = nil
+        return !damaged
     }
 
-    func save(_ entries: [HistoryEntry], to file: URL) throws {
-        try protectUnreadableFile(at: file)
+    @discardableResult
+    func save(_ entries: [HistoryEntry], to file: URL, switching: Bool = false) throws -> Bool {
+        var previous = false
         let encoder = JSONEncoder()
         var reader = Reader(url: file, enabled: !rows.isEmpty)
         defer { if reader.fd >= 0 { close(reader.fd) } }
@@ -162,9 +177,13 @@ final class HistoryIndex {
             }
             staging.append(0x5d)
             try flush()
+            previous = try preserveExisting(file, switching: switching)
         }
+        if file == absentOnLoad { absentOnLoad = nil }
+        if file == original { original = nil }
         replaced = true
         snapshot = entries
         rows = next
+        return previous
     }
 }

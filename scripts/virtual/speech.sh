@@ -7,9 +7,11 @@ set -euo pipefail
 base="$PWD"
 tmp="$RUNNER_TEMP/utterance"
 test -s "$tmp/signal.pcm"
+swiftc Tests/VirtualInput/ReadFixture.swift -o "$tmp/driver-report"
+"$tmp/driver-report"
 scripts/lab/receiver.sh "$tmp" --live
 VIRTUAL_RUNNER=yes "$tmp/Receipt.app/Contents/MacOS/Receipt" --preflight
-clang -O2 -fobjc-arc -dynamiclib -framework Foundation scripts/lab/resources.m -o "$tmp/resources.dylib"
+clang -O2 -fobjc-arc -dynamiclib -framework Foundation scripts/lab/resources.m scripts/virtual/lifetime.c -o "$tmp/resources.dylib"
 app="$tmp/LightTTS.app"
 LIGHTTTS_APP_OUTPUT="$app" LIGHTTTS_TEST_ADHOC=1 scripts/build-app.sh
 codesign --verify --deep --strict "$app"
@@ -27,4 +29,12 @@ defaults write "$domain" recordingSound -string None
 defaults write "$domain" increaseMicVolume -bool false
 defaults write "$domain" inputDeviceUID -string org.lighttts.ci.signal.5
 cd "$tmp"
-PYTHONPATH="$base/scripts/lab" python3 -u "$base/scripts/virtual/speech.py"
+case "${LIGHTTTS_SOAK:-}" in
+    "") count=10 ;;
+    yes) count=720 ;;
+    extended) count=1500 ;;
+    *) exit 64 ;;
+esac
+PYTHONPATH="$base/scripts/lab" python3 -u "$base/scripts/virtual/speech.py" | tee "$tmp/measurements.log"
+python3 "$base/scripts/lab/soak_test.py" "$tmp/measurements.log" "$count"
+python3 "$base/scripts/lab/soak.py" --count "$count" "$tmp/measurements.log" >> "$GITHUB_STEP_SUMMARY"

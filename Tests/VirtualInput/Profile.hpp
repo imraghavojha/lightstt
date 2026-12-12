@@ -10,8 +10,20 @@ public:
         return renamed.load() ? "Updated profile" : aspl::Device::GetName();
     }
 
+#if LIGHTTTS_RATE
+    std::vector<AudioValueRange> GetAvailableSampleRates() const override {
+        if (GetNominalSampleRate() == 44100 || GetNominalSampleRate() == 48000)
+            return {{44100,44100}, {48000,48000}};
+        return aspl::Device::GetAvailableSampleRates();
+    }
+#endif
+
     void switchTo(CFStringRef value) {
         if (!value || CFGetTypeID(value) != CFStringGetTypeID()) return;
+#if LIGHTTTS_RATE
+        if (CFEqual(value, CFSTR("fast"))) SetNominalSampleRateAsync(48000);
+        if (CFEqual(value, CFSTR("restore"))) SetNominalSampleRateAsync(44100);
+#endif
         const auto input = aspl::Direction::Input;
         if (CFEqual(value, CFSTR("remove"))) {
             if (auto stream = GetStreamByIndex(input, 0)) RemoveStreamAsync(stream);
