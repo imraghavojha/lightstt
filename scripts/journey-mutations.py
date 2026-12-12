@@ -8,6 +8,8 @@ files = [Path(name) for name in sys.argv[2:]]
 changes = [
     ('StoppedTake.swift', 'guard !retired, !saved else', 'guard !retired else',
      'lost or duplicate history'),
+    ('TakeProcessor.swift', 'let saved = take.retire(recover: recover)',
+     'let saved = take.retire(recover: false)', 'unexpected processing failure'),
     ('CaptureService.swift', 'self.draining = nil\n            completion(CapturedAudio',
      'completion(CapturedAudio', 'second or late drain'),
     ('TranscriptionService.swift', 'deferredSelection = Selection(configuration: configuration)',

@@ -28,15 +28,21 @@ forbid(app/'AppController.swift', [
     r'\bengine\.transcribe\(', r'\bAudioProcessing\.apply\(', r'\binsertionService\.deliver\(',
     r'\b(panelDeadline|RecordingSession\(|Timer\(|Task\.sleep\()',
     r'\binput\.stop\(', r'\b(CapturePackets|AudioOutputUnit\w*|HALInput|MicrophoneStream)\b',
+    r'\b(stoppedTake|abortInference|withExtendedLifetime)\b',
+    r'\bsession\.(transcribe|claimDelivery|modelStage)\(', r'\bprocessing\s*[:=]',
     r'\bgeneration\s*\+=', r'\bstate\s*=\s*"',
 ])
 forbid(app/'Recording/StoppedTake.swift', [
     r'\b(HistoryArchive|HistoryPersistence|NSPasteboard|NSPanel|HelperEngine|AppController)\b',
     r'\b(session|modelSession)\.',
 ])
+forbid(app/'Recording/TakeProcessor.swift', [
+    r'\b(HistoryArchive|HistoryPersistence|NSPasteboard|NSPanel|HelperEngine|AppController)\b',
+    r'\b(UserDefaults|NotificationCenter|Timer|ProcessInfo|AudioCapture|CapturedAudio)\b',
+])
 # The public PCM16k.samples compatibility view can copy the whole take.
 # Live consumers share a bounded read-only borrow through withSamples.
-for path in ('Recording/StoppedTake.swift', 'AudioCapture.swift', 'AppController.swift',
+for path in ('Recording/TakeProcessor.swift', 'Recording/StoppedTake.swift', 'AudioCapture.swift', 'AppController.swift',
              'Platform/macOS/Transcription/HelperEngineClient.swift', 'HelperEngine.swift',
              'History/HistoryLibrary.swift'):
     forbid(app/path, [r'\.samples\b'])
