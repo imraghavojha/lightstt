@@ -367,3 +367,13 @@ jobs:
       - run: LIGHTTTS_SOAK=yes scripts/virtual/speech.sh
       - if: always()
         run: python3 scripts/lab/model.py
+  virtual-rate:
+    if: contains(github.event.head_commit.message, '[rate]')
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/virtual/fixture.sh rate
+      - run: PROFILE=1 RATE=1 scripts/virtual/run.sh

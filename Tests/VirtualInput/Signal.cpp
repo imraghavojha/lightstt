@@ -75,6 +75,9 @@ public:
 
 #if LIGHTTTS_PROFILE
 #include "Profile.hpp"
+#if LIGHTTTS_RATE
+#include "Rate.hpp"
+#endif
 #endif
 
 std::shared_ptr<aspl::Driver> makeFixture() {
@@ -94,7 +97,16 @@ std::shared_ptr<aspl::Driver> makeFixture() {
 #else
         auto device = std::make_shared<aspl::Device>(context, params);
 #endif
-        device->AddStreamAsync(aspl::Direction::Input);
+#if LIGHTTTS_RATE
+        if (index == 3) {
+            aspl::StreamParameters spec;
+            spec.Direction = aspl::Direction::Input;
+            device->AddStreamAsync(std::make_shared<RateStream>(context, device, spec));
+        } else
+#endif
+        {
+            device->AddStreamAsync(aspl::Direction::Input);
+        }
 #if LIGHTTTS_LEVELS
         // Input-only, non-default and unattached to sample processing.
         // HAL performs the same quantization and notifications as a device.

@@ -130,7 +130,10 @@ final class HALInput: @unchecked Sendable {
                 // An AUHAL property query racing AudioOutputUnitStop may have to
                 // wait for the entire device teardown. Take the final reading
                 // on the teardown lane, before stopping, and publish it once.
-                finalDevice = device
+                // An unchanged UID can still publish a new sample rate or
+                // channel count. The listener may be in flight when Stop
+                // seals the producer. Recheck the negotiated format too.
+                finalDevice = running && !healthy ? nil : device
                 readback.leave()
                 if running {
                     let result = stopDevice()
@@ -167,7 +170,22 @@ final class HALInput: @unchecked Sendable {
         }
     }
 
+    // A running AUHAL can still answer with its negotiated format just
+    // after a device changes profiles. Read the device clock separately
+    // on the control lane, including at Stop, never on the render thread.
+    private func clockMatches() -> Bool {
+        guard let device else { return false }
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyNominalSampleRate,
+            mScope: kAudioDevicePropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var rate: Float64 = 0
+        var size = UInt32(MemoryLayout.size(ofValue: rate))
+        return AudioObjectGetPropertyData(device, &address, 0, nil, &size, &rate) == noErr
+            && size == MemoryLayout.size(ofValue: rate) && rate == format.sampleRate
+    }
+
     var healthy: Bool {
+        guard clockMatches() else { return false }
         switch source {
         case .device(let client): return client.matches(format)
         case .unit(let unit):
