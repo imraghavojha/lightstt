@@ -13,7 +13,8 @@ extension Array: MicrophoneSink where Element == Float {
 /// Reuse the scratch buffer and drain the resampler's delayed frames exactly once.
 final class MicrophoneStream {
     private let format: AVAudioFormat
-    private struct Conversion {
+    private final class Conversion {
+        var longest: AVAudioFrameCount = 0
         let converter: AVAudioConverter
         var output: AVAudioPCMBuffer
         init?(_ format: AVAudioFormat) {
@@ -50,8 +51,10 @@ final class MicrophoneStream {
     func receive<Sink: MicrophoneSink>(_ buffer: AVAudioPCMBuffer, into samples: inout Sink)
         -> Float?
     {
-        guard !finished, !failed, buffer.frameLength > 0 else { return nil }
-        guard buffer.format == format else {
+        let frames = buffer.frameLength
+        guard !finished, !failed, frames > 0 else { return nil }
+        let actual = buffer.format
+        guard actual === format || actual == format else {
             failed = true
             return nil
         }
@@ -60,27 +63,31 @@ final class MicrophoneStream {
         // through Stop so later callbacks can never overtake delayed audio.
         received = true
         if conversion == nil {
-            if buffer.frameLength <= 1024, let data = buffer.floatChannelData?[0] {
-                return append(data, count: Int(buffer.frameLength), into: &samples)
+            if frames <= 1024, let data = buffer.floatChannelData?[0] {
+                return append(data, count: Int(frames), into: &samples)
             }
             conversion = Conversion(format)
         }
-        guard var pipeline = conversion else {
+        guard let pipeline = conversion else {
             failed = true
             return nil
         }
-        let capacity = ceil(Double(buffer.frameLength) * 16000 / format.sampleRate) + 128
-        if capacity > Double(pipeline.output.frameCapacity) {
-            guard capacity < Double(UInt32.max),
-                let larger = AVAudioPCMBuffer(
-                    pcmFormat: pipeline.converter.outputFormat,
-                    frameCapacity: AVAudioFrameCount(capacity))
-            else {
-                failed = true
-                return nil
+        // The required output capacity is monotonic in the input frame
+        // count. Recalculate it only when a longer packet arrives.
+        if frames > pipeline.longest {
+            let capacity = ceil(Double(frames) * 16000 / format.sampleRate) + 128
+            if capacity > Double(pipeline.output.frameCapacity) {
+                guard capacity < Double(UInt32.max),
+                    let larger = AVAudioPCMBuffer(
+                        pcmFormat: pipeline.converter.outputFormat,
+                        frameCapacity: AVAudioFrameCount(capacity))
+                else {
+                    failed = true
+                    return nil
+                }
+                pipeline.output = larger
             }
-            pipeline.output = larger
-            conversion = pipeline
+            pipeline.longest = frames
         }
         return convert(buffer, using: pipeline, into: &samples)
     }
