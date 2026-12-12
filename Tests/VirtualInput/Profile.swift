@@ -2,6 +2,7 @@ import AppKit
 import AVFoundation
 import CoreAudio
 import LightTTSRuntime
+import LightTTSCore
 
 @MainActor enum Profile {
     private static let key = "org.lighttts.ci.signal.3"
@@ -163,17 +164,94 @@ import LightTTSRuntime
                 && visible.first?.representedObject as? String == key
             let settings = SettingsView(controller: app).header
             let settingsOK = settings.selectedInput == key && inventory() == expected
+            let hardware = direct(key)
+            let state = readback(hardware ?? id!)
+            if index == 4 {
+                // Both the internal driver and the public device inventory
+                // must report the disappearance. The pin remains selected.
+                check(state[0] == 0 && hardware == nil)
+            } else {
+                check(state == [1, 0, 1])
+                check(index == 5 ? hardware != nil : hardware == id)
+            }
             record(
                 "change",
                 [
                     index, delay, ms(), observed ? 1 : 0, menuOK ? 1 : 0, settingsOK ? 1 : 0,
                     direct(key) == id ? 1 : 0,
-                ] + readback(id!))
+                ] + state)
             check(InputDevice.systemDefault?.id == original && InputSelection.current == key)
             if !(observed && settingsOK && menuOK) { failures += 1 }
         }
+        record("inventory", [actions.count, failures])
+        check(failures == 0)
+        await interrupted(app, menu: menu)
         record("profile", [actions.count, failures])
         check(failures == 0)
         RunLoop.main.perform { MainActor.assumeIsolated { NSApp.terminate(nil) } }
+    }
+
+    private static func interrupted(_ app: AppController, menu: MenuBarController) async {
+        let baseline = app.history.count
+        let clipboard = NSPasteboard.general.changeCount
+        let witness = SignalWitness.shared
+        let catalogue = InputCatalogue.shared
+        func listed(_ name: String) -> Bool {
+            catalogue.choices(for: "").contains { $0.id == name }
+        }
+        func begin(_ index: Int) async {
+            let uid = "org.lighttts.ci.signal." + String(index)
+            await SignalExercise.wait { listed(uid) }
+            let options = menu.signalMenu()
+            let i = options.items.firstIndex { $0.representedObject as? String == uid }
+            check(i != nil)
+            options.performActionForItem(at: i!)
+            check(
+                InputSelection.current == uid
+                    && SettingsView(controller: app).header.selectedInput == uid)
+            witness.arm(index)
+            app.start()
+            await SignalExercise.wait { app.observedSignal == .receiving || app.state == "error" }
+            check(app.state == "recording" && app.recordingPanelVisible)
+            check(app.observedDevice == direct(uid) && witness.device == direct(uid))
+            try! await Task.sleep(nanoseconds: 955_000_000)
+        }
+        func cancel() async {
+            app.cancel()
+            await SignalExercise.wait { !witness.measurements.isEmpty }
+            check(witness.measurements[8] == 1 && app.state == "idle" && !app.recordingPanelVisible)
+        }
+        for (step, operation) in ["remove", "sleep", "remove", "sleep"].enumerated() {
+            await begin(3)
+            let t = ProcessInfo.processInfo.systemUptime
+            change(operation)
+            await SignalExercise.wait { app.state == "error" }
+            let delay = Int((ProcessInfo.processInfo.systemUptime - t) * 1_000)
+            await SignalExercise.wait { !listed(key) && !witness.measurements.isEmpty }
+            check(
+                app.observedDevice == nil && app.observedSignal == nil
+                    && InputSelection.current == key)
+            check(witness.measurements[8] == 1)
+            check(app.history.count == baseline + step + 1)
+            let entry = app.history[0]
+            check(entry.mode == "Interrupted recording" && entry.text.isEmpty)
+            await SignalExercise.wait { app.historyAudioURL(entry) != nil }
+            let saved = try! AudioFileReader.read(app.historyAudioURL(entry)!)
+            check(
+                saved.withUnsafeBufferPointer {
+                    Signature.measure($0, expected: 3, frames: witness.measurements[1])
+                } == Array(witness.measurements.prefix(9)))
+            check(saved.withUnsafeBufferPointer { Data(buffer: $0) } == witness.captured)
+            app.cancel()
+            await begin(0)
+            await cancel()
+            change(operation == "remove" ? "add" : "wake")
+            await begin(3)
+            await cancel()
+            check(
+                NSPasteboard.general.changeCount == clipboard
+                    && app.history.count == baseline + step + 1)
+            record("recovered", [step, delay, saved.count])
+        }
     }
 }

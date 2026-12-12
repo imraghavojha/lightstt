@@ -20,6 +20,21 @@ if len(sys.argv) == 2:
         assert data.count(tag) == 1
         p.write_text(data.replace(tag, new))
 
+    if profile:
+        patch(
+            "Exercise.swift",
+            "private var reported: AudioObjectID?",
+            """private var bytes = Data()
+    var captured:Data { lock.withLock { bytes } }
+    private var reported: AudioObjectID?""",
+        )
+        patch(
+            "Exercise.swift",
+            "result = row + [gap ? 1 : 0]",
+            """bytes = audio.withSamples { Data(buffer:$0) }
+            result = row + [gap ? 1 : 0]""",
+        )
+
     tag = "delegate?.catalogDidLoad()"
     patch(
         "LightTTSApp.swift",
@@ -60,6 +75,8 @@ if len(sys.argv) == 2:
             SignalWitness.shared.drained(result,frames:source.testFrames,gap:source.testGap)
         }""",
     )
+    if profile:
+        patch("AudioCapture.swift", "if let source, !interrupted {", "if let source {")
     hal = "Platform/macOS/Capture/HALInput.swift"
     patch(
         hal,
@@ -137,6 +154,7 @@ for line in rows:
     print(line.decode())
 if profile:
     assert result.returncode == 0 and rows[-1] == b"LAB signals.profile [6, 0]", result.returncode
+    assert len([line for line in rows if line.startswith(b"LAB signals.recovered ")]) == 4
     sys.exit(0)
 assert result.returncode == 0 and len(rows) == 41 and rows[-1] == b"LAB signals.totals [40, 0]", (
     result.returncode

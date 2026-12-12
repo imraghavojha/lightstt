@@ -98,16 +98,23 @@ std::shared_ptr<aspl::Driver> makeFixture() {
     auto profile = add(3, 875, 44100, 2);
     add(4, 0, 32000, 1);
 #if LIGHTTTS_PROFILE
+    std::weak_ptr<aspl::Plugin> publisher = plugin;
     control->RegisterCustomProperty(0x6c747370,
         [profile]() { return CFStringCreateCopy(kCFAllocatorDefault, profile->GetIsAlive() ? CFSTR("alive") : CFSTR("gone")); },
-        [profile](CFStringRef value) {
+        [profile, publisher](CFStringRef value) {
             if (!value || CFGetTypeID(value) != CFStringGetTypeID()) return;
             auto owner = profile;
+            auto service = publisher.lock();
+            if (!service) return;
             auto command = CFStringCreateCopy(kCFAllocatorDefault, value);
             // The HAL setter must return before notifying clients of an
             // independent device change. Avoid reentering the host in SetProperty.
             dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+                // IsAlive is a driver property. The host still reports the
+                // device as alive until the plugin also withdraws it.
                 owner->switchTo(command);
+                if (CFEqual(command, CFSTR("sleep"))) service->RemoveDevice(owner);
+                if (CFEqual(command, CFSTR("wake"))) service->AddDevice(owner);
                 CFRelease(command);
             });
         });
