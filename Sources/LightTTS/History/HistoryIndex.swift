@@ -1,5 +1,5 @@
-#if canImport(CryptoKit)
-    import CryptoKit
+#if canImport(CommonCrypto)
+    import CommonCrypto
 #elseif os(Linux)
     import SystemSHA
 #endif
@@ -11,11 +11,7 @@ import LightTTSCore
 /// and a digest of the actual bytes in the old file match. No second copy of
 /// the encoded library is kept in memory.
 final class HistoryIndex {
-    #if canImport(CryptoKit)
-        private typealias Digest = SHA256.Digest
-    #else
-        private typealias Digest = Data
-    #endif
+    private typealias Digest = SIMD32<UInt8>
 
     private struct Row {
         let index: Int
@@ -52,15 +48,19 @@ final class HistoryIndex {
     private static let block = 64 * 1024
 
     private static func digest(_ bytes: Data) -> Digest {
-        #if canImport(CryptoKit)
-            return SHA256.hash(data: bytes)
-        #elseif os(Linux)
-            var hash = [UInt8](repeating: 0, count: Int(SHA256_DIGEST_LENGTH))
-            _ = bytes.withUnsafeBytes {
-                SHA256($0.baseAddress?.assumingMemoryBound(to: UInt8.self), bytes.count, &hash)
+        precondition(bytes.count <= block)
+        var value = Digest()
+        bytes.withUnsafeBytes { input in
+            withUnsafeMutableBytes(of: &value) { target in
+                let output = target.bindMemory(to: UInt8.self).baseAddress!
+                #if canImport(CommonCrypto)
+                    _ = CC_SHA256(input.baseAddress, CC_LONG(input.count), output)
+                #elseif os(Linux)
+                    _ = SHA256(input.bindMemory(to: UInt8.self).baseAddress, input.count, output)
+                #endif
             }
-            return Data(hash)
-        #endif
+        }
+        return value
     }
 
     /// One bounded read-ahead buffer for adjacent rows. Short reads, a
