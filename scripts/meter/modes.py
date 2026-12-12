@@ -21,48 +21,39 @@ if len(sys.argv) == 2:
     menu = root / "Views/MenuBar/MenuBarController.swift"
     menu.write_text(menu.read_text() + "\n" + Path("scripts/meter/Trial.swift").read_text())
     hud = "Views/Popup/RecordingHUDView.swift"
-    edit(
-        hud,
-        "    private var level: CGFloat = 0",
-        "    private var lastDrawn: CGFloat = 0\n    private var level: CGFloat = 0",
-    )
-    tag = "        let target = CGFloat(min(1, max(0, value)))"
+    tag = "        let changed = motion.update(value, scale: stroke.contentsScale, island: isIsland)"
     edit(
         hud,
         tag,
-        tag
-        + """
-        defer { Trial.observe(target,lastDrawn,stroke.contentsScale) }""",
-    )
-    tag = "        level = target > level ? target : level * 0.6 + target * 0.4"
-    edit(
-        hud,
-        tag,
-        tag
-        + """
-        let bound=Trial.pixels/(7*stroke.contentsScale)
-        if Trial.mode != "stock" && abs(target-level)<0.000001 { level=target }
-        if bound > 0 && lastLevelTime>0 && abs(level-lastDrawn)<bound {
-            if target==0 && lastDrawn>0 && level<bound { level=0 }
-            else if target==1 && lastDrawn<1 { level=1 }
-            else { lastLevelTime=CACurrentMediaTime(); return }
+        """        let target = CGFloat(min(1, max(0, value)))
+        precondition(isIsland == Trial.island)
+        defer { Trial.observe(target,level,stroke.contentsScale) }
+        let changed: Bool
+        if Trial.mode.hasPrefix("stock") {
+            changed = lastLevelTime == 0 || target != Trial.old
+            if changed {
+                Trial.old = target > Trial.old ? target : Trial.old * 0.6 + target * 0.4
+            }
+            if !changed { return }
+        } else {
+            changed = motion.update(value,scale:stroke.contentsScale,island:isIsland)
         }
-        Trial.rendered+=1""",
+        if changed { Trial.rendered += 1 }""",
     )
     edit(
         hud,
-        "        let path = CGMutablePath()",
-        "        lastDrawn=level\n        let path = CGMutablePath()",
+        "private var level: CGFloat { motion.drawn }",
+        'private var level: CGFloat { Trial.mode.hasPrefix("stock") ? Trial.old : motion.drawn }',
     )
     edit(
         hud,
-        "        CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .linear))",
-        '        CATransaction.setAnimationTimingFunction(Trial.mode == "stock" ? CAMediaTimingFunction(name: .linear) : Trial.linear)',
+        "CATransaction.setAnimationTimingFunction(Self.linear)",
+        'CATransaction.setAnimationTimingFunction(Trial.mode.hasPrefix("stock") ? CAMediaTimingFunction(name: .linear) : Self.linear)',
     )
     edit(
         hud,
-        "            step.timingFunction = CAMediaTimingFunction(name: .linear)",
-        '            step.timingFunction = Trial.mode == "stock" ? CAMediaTimingFunction(name: .linear) : Trial.linear',
+        "step.timingFunction = Self.linear",
+        'step.timingFunction = Trial.mode.hasPrefix("stock") ? CAMediaTimingFunction(name: .linear) : Self.linear',
     )
     edit(
         "AudioCapture.swift",
@@ -95,7 +86,7 @@ with wave.open("meter.wav", "wb") as out:
     out.setparams((1, 2, 16000, 0, "NONE", ""))
     out.writeframes(stream.tobytes())
 
-variants = ["stock", "exact", "tight", "coarse"]
+variants = ["stock-mini", "motion-island", "motion-mini", "stock-island"]
 order = [variants[k % 4 :] + variants[: k % 4] for k in range(4)]
 for index, block in enumerate(order + [order[2][::-1], order[0][::-1]]):
     for name in block:
@@ -110,7 +101,7 @@ for index, block in enumerate(order + [order[2][::-1], order[0][::-1]]):
                 "-increaseMicVolume",
                 "NO",
                 "-recordingWindow",
-                "Mini",
+                "Island" if name.endswith("-island") else "Mini",
             ],
             env=dict(
                 os.environ,

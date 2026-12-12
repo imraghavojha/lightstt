@@ -2,7 +2,9 @@ import QuartzCore
 
 @MainActor enum Trial {
     static let mode = ProcessInfo.processInfo.environment["TRIAL"]!
-    static let pixels: CGFloat = mode == "tight" ? 0.0625 : mode == "coarse" ? 0.125 : 0
+    static let pixels: CGFloat = mode.hasPrefix("stock") ? 0 : 0.0625
+    static var old:CGFloat = 0
+    static let island = mode.hasSuffix("-island")
     static let linear = CAMediaTimingFunction(name: .linear)
     static var received = 0
     static var rendered = 0
