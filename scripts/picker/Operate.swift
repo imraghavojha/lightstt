@@ -93,7 +93,21 @@ final class PickerDriver {
                     string($0, kAXRoleAttribute) == kAXMenuRole && children($0).count >= 3
                 }
         }
-        let items = children(menu).filter { string($0, kAXRoleAttribute) == kAXMenuItemRole }
+        let entries = children(menu).filter { string($0, kAXRoleAttribute) == kAXMenuItemRole }
+        // SwiftUI's inline Picker inserts two native separator menu items.
+        // Check both of them and every intervening entry, including enabled state.
+        func enabled(_ item: AXUIElement) -> Bool? { read(item, kAXEnabledAttribute) as? Bool }
+        emit(
+            "structure",
+            entries.map { (enabled($0).map { $0 ? 1 : 0 } ?? 2) + (text($0).isEmpty ? 4 : 0) })
+        require(entries.count == 5)
+        for item in [entries[0], entries[4]] {
+            require(
+                text(item).isEmpty && enabled(item) == false
+                    && string(item, kAXMenuItemMarkCharAttribute).isEmpty)
+        }
+        let items = Array(entries[1...3])
+        require(items.allSatisfy { enabled($0) == true })
         let labels = items.map { text($0) }
         emit(
             "choices",
@@ -103,7 +117,7 @@ final class PickerDriver {
                 items.filter { !string($0, kAXMenuItemMarkCharAttribute).isEmpty }.count,
             ])
         emit("order", labels.map { choices.firstIndex(of: $0) ?? -1 })
-        require(labels.count >= 3 && Set(labels).count == items.count)
+        require(labels.count == 3 && Set(labels).count == items.count)
         require(labels[0].hasPrefix("System Default") && labels[1].hasPrefix("Pin "))
         require(prior == labels[previous])
         let checked = items.indices.filter {
