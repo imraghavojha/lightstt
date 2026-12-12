@@ -16,7 +16,11 @@ struct LibraryPageView: View {
             VStack(spacing: 0) {
                 header
                 if let warning = controller.recordings.warning {
-                    HStack { Image(systemName: "exclamationmark.triangle"); Text(warning); Spacer(); Button { controller.recordings.warning = nil } label: { Image(systemName: "xmark") }.buttonStyle(.responsive).help("Dismiss") }
+                    HStack { Image(systemName: "exclamationmark.triangle"); Text(warning); Spacer()
+                        if controller.recordings.needsRetry {
+                            Button("Retry") { controller.recordings.retry() }
+                        }
+                        Button { controller.recordings.warning = nil } label: { Image(systemName: "xmark") }.buttonStyle(.responsive).help("Dismiss") }
                         .font(.system(size: 11)).padding(10).background(Color.orange.opacity(0.15))
                 }
                 content
@@ -123,11 +127,11 @@ struct LibraryPageView: View {
                     controller.recordings.playback.stop(); controller.historySegmented = false
                     selected = expanded ? nil : item
                 } label: {
-                    Text(item.text.isEmpty ? "Interrupted recording · Process again to transcribe" : item.text).lineLimit(expanded ? nil : 2).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                    Text(item.text.isEmpty ? "\(item.mode ?? "Interrupted recording") · Process again to transcribe" : item.text).lineLimit(expanded ? nil : 2).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }.buttonStyle(.responsive)
                 if !expanded && hoveredID == item.id {
                     Menu {
-                        Button("Copy") { copy(item) }
+                        Button("Copy") { copy(item) }.disabled(item.text.isEmpty)
                         Button("Delete", role: .destructive) { controller.deleteHistory(item.id) }
                     } label: { Image(systemName: "ellipsis").font(.system(size: 14)) }
                         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
@@ -141,7 +145,7 @@ struct LibraryPageView: View {
                         segmentButton("Segmented", selected: controller.historySegmented) { controller.recordings.playback.stop(); controller.historySegmented = true }.disabled(item.segments?.isEmpty ?? true)
                     }.padding(2).frame(width: 142, height: 28).background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
                     Spacer()
-                    action("doc.on.doc.fill", "Copy") { copy(item) }
+                    action("doc.on.doc.fill", "Copy") { copy(item) }.disabled(item.text.isEmpty)
                     Button { controller.processHistoryAgain(item) } label: { if controller.reprocessingHistoryID == item.id { ProgressView().controlSize(.small).frame(width: 24, height: 24) } else { Image(systemName: "gobackward").overlay(Image(systemName: "sparkle").font(.system(size: 6)).offset(y: -1), alignment: .center).frame(width: 24, height: 24) } }.buttonStyle(.responsive).disabled(!audioAvailable || controller.reprocessingHistoryID != nil || controller.historyMigration != nil).help(!audioAvailable ? "Recording audio is unavailable" : "Process again")
                     action("info.circle", "Recording information") { state.drawer = true }
                     action("trash", "Delete") { controller.deleteHistory(item.id); selected = nil }
@@ -159,7 +163,7 @@ struct LibraryPageView: View {
             .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.primary.opacity(0.05), lineWidth: 0.5))
             .opacity(selected == nil || expanded ? 1 : 0.55)
             .onHover { hovering in hoveredID = hovering ? item.id : nil }
-            .contextMenu { Button("Copy") { copy(item) }; Button("Delete", role: .destructive) { controller.deleteHistory(item.id); if expanded { selected = nil } } }
+            .contextMenu { Button("Copy") { copy(item) }.disabled(item.text.isEmpty); Button("Delete", role: .destructive) { controller.deleteHistory(item.id); if expanded { selected = nil } } }
     }
     private func player(_ item: HistoryEntry) -> some View {
         HStack(spacing: 10) {
@@ -235,7 +239,7 @@ struct LibraryPageView: View {
         }.frame(width: 20, height: 20)
     }
     private func duration(_ value: Double) -> String { let seconds = max(0, Int(value)); return String(format: "%d:%02d", seconds / 60, seconds % 60) }
-    private func copy(_ item: HistoryEntry) { writeTranscriptToClipboard(item.text) }
+    private func copy(_ item: HistoryEntry) { if !item.text.isEmpty { writeTranscriptToClipboard(item.text) } }
 }
 private struct HistoryGroup: Identifiable { let date: Date; let entries: [HistoryEntry]; var id: Date { date } }
 

@@ -28,6 +28,14 @@ private final class NativeCaptureDriver: RoutedCaptureDriver {
 
     var interrupted: Bool { capture?.interrupted == true }
 
+    func finish(_ completion: @escaping @MainActor @Sendable (PCM16k) -> Void) {
+        guard let capture else {
+            completion(PCM16k(samples: []))
+            return
+        }
+        capture.finish { completion(PCM16k(samples: $0)) }
+    }
+
     func stop() -> PCM16k {
         PCM16k(samples: capture?.stop() ?? [])
     }

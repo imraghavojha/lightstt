@@ -46,7 +46,7 @@ struct ArchiveComparison {
         try FileManager.default.createDirectory(
             at: output.deletingLastPathComponent(), withIntermediateDirectories: true)
         try original.write(to: output)
-        persistence.enqueueRecording(named: "test.wav") { file in
+        persistence.enqueueRecording(named: "test.wav", bytes: input.count * 4) { file in
             if fail {
                 try file.write(contentsOf: Data([1, 2, 3]))
                 throw CocoaError(.fileWriteOutOfSpace)
@@ -54,6 +54,7 @@ struct ArchiveComparison {
             try RecordingWAV.write(input, to: file)
         }
         precondition(persistence.save(json, in: root, fallback: nil).error != nil)
+        precondition(persistence.pendingCount == 1 && persistence.pendingBytes == input.count * 4)
         let previous = try Data(contentsOf: output)
         let files = try FileManager.default.contentsOfDirectory(
             atPath: output.deletingLastPathComponent().path)
@@ -61,6 +62,7 @@ struct ArchiveComparison {
         precondition(!FileManager.default.fileExists(atPath: settings.path))
         fail = false
         precondition(persistence.save(json, in: root, fallback: nil).error == nil)
+        precondition(persistence.pendingCount == 0 && persistence.pendingBytes == 0)
         let saved = try Data(contentsOf: output)
         let index = try Data(contentsOf: settings)
         precondition(saved == OriginalWAV.encode(input) && index == json)

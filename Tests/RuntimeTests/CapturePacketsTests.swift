@@ -4,6 +4,47 @@ import XCTest
 
 final class CapturePacketsTests: XCTestCase {
     final class Packet { var sample = 0 }
+    func testSealPublishesOnlyCompletedFramesFromAnUnfinishedBatch() {
+        for failure in [false, true] {
+            let queue = CapturePackets(slots: [Packet(), Packet()])
+            for i in 0..<100 {
+                XCTAssertEqual(
+                    queue.append {
+                        $0.sample = i
+                        return .buffered
+                    }, .accepted)
+                queue.drain { _ in XCTFail("unsealed data") }
+            }
+            if failure {
+                XCTAssertEqual(queue.append { _ in .failed }, .failed)
+            }
+            XCTAssertEqual(queue.seal(), !failure)
+            var items = [Int]()
+            queue.drain { items.append($0.sample) }
+            XCTAssertEqual(items, [99])
+            XCTAssertEqual(queue.append { _ in .publish }, .closed)
+            queue.drain { _ in XCTFail("double delivery") }
+        }
+    }
+
+    func testBatchWrapDoesNotDuplicateOrDropTheLastSlot() {
+        let queue = CapturePackets(slots: [Packet(), Packet(), Packet()])
+        var received = [Int]()
+        for i in 0..<10001 {
+            XCTAssertEqual(
+                queue.append {
+                    $0.sample = i
+                    return i.isMultiple(of: 3) ? .publish : .buffered
+                }, .accepted)
+            if i.isMultiple(of: 7) { queue.drain { received.append($0.sample) } }
+        }
+        XCTAssertTrue(queue.seal())
+        queue.drain { received.append($0.sample) }
+        XCTAssertEqual(received, Array(stride(from: 0, through: 9999, by: 3)) + [10000])
+        let partial = CapturePackets(slots: [Packet()])
+        XCTAssertEqual(partial.append { _ in .buffered }, .accepted)
+    }
+
     func testNoOverwriteAndFailureIsSticky() {
         let queue = CapturePackets(slots: [Packet(), Packet()])
         XCTAssertEqual(

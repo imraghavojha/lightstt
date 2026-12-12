@@ -5,6 +5,7 @@ import LightTTSRuntime
     private var panel: RecordingPanel?
     private var hud: RecordingHUDView?
     private var panelHide: DispatchWorkItem?
+    private var presentation: UInt64 = 0
     var cancel: (() -> Void)?
     var redisplay: (() -> Void)?
     var visible: Bool { panel?.isVisible == true && panelHide == nil }
@@ -27,15 +28,22 @@ import LightTTSRuntime
     func setSignal(_ signal: InputHealth.Signal) { hud?.setSignal(signal) }
 
     func hide(animated: Bool = false) {
+        presentation &+= 1
         panelHide?.cancel()
         panelHide = nil
         guard panel?.isVisible == true else { return }
         if animated, case .island = hud?.style {
-            let work = DispatchWorkItem { [weak self] in self?.hide() }
+            let current = presentation
+            hud?.apply(state: "idle", message: "", copied: false, appearing: false)
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, current == self.presentation else { return }
+                self.hide()
+            }
             panelHide = work
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
         } else {
             panel?.orderOut(nil)
+            hud?.didHide()
             Diagnostics.shared.record(.popupHidden)
         }
     }
@@ -80,7 +88,7 @@ import LightTTSRuntime
         }
     }
     func refresh(state: String, message: String, copiedToClipboard: Bool) {
-        guard let hud, panel?.isVisible == true else { return }
+        guard visible, let hud else { return }
         hud.apply(state: state, message: message, copied: copiedToClipboard, appearing: false)
     }
     func show(state: String, message: String, copiedToClipboard: Bool) {
@@ -95,6 +103,7 @@ import LightTTSRuntime
         }
         preparePanel()
         guard let p = panel, let hud else { return }
+        presentation &+= 1
         let wasHiding = panelHide != nil
         panelHide?.cancel()
         panelHide = nil

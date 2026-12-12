@@ -141,6 +141,8 @@ enum RouteExercise {
                 app.inputStatus?.contains(signal == .silent ? "Silent samples" : "Receiving audio")
                     == true)
             app.cancel()
+            check(app.state == "idle" && !app.recordingPanelVisible)
+            await wait { FrameCount.shared.value > 0 }
             let frames = FrameCount.shared.value
             check(app.state == "idle" && !app.recordingPanelVisible && frames > 0)
             check(app.observedDevice == nil && app.observedSignal == nil)

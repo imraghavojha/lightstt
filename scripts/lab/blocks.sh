@@ -11,10 +11,8 @@ if [[ ${1:-} == --synthetic ]]; then
     exit
 fi
 src="$tmp/source"
-git worktree add --detach "$src" 6147af3520401dcd64c846e6a60d72fcf23bddc6
-for file in "$capture/HALInput.swift" Sources/LightTTSRuntime/Capture/CapturePackets.swift; do
-    cp "$file" "$src/$file"
-done
+mkdir -p "$src"
+git archive HEAD Sources Tests Package.swift Package.resolved | tar -xC "$src"
 clang -O2 -fobjc-arc -dynamiclib -framework Foundation scripts/lab/resources.m -o "$tmp/resources.dylib"
 python3 scripts/lab/live-cost.py "$src"
 python3 scripts/lab/profile-blocks.py "$src"

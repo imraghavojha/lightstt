@@ -9,6 +9,7 @@ public enum CaptureServiceError: Error, Equatable {
 public final class CaptureService: CaptureServicing {
     private let factory: any CaptureDriverFactory
     private var driver: (any CaptureDriver)?
+    private var draining: (any CaptureDriver)?
     private var deviceUID = ""
     private var generation: UInt64 = 0
 
@@ -20,6 +21,7 @@ public final class CaptureService: CaptureServicing {
         deviceUID: String, onLevel: @escaping @MainActor @Sendable (Float) -> Void
     ) throws {
         guard driver == nil else { throw CaptureServiceError.alreadyRecording }
+        draining = nil
         generation &+= 1
         let currentGeneration = generation
         let newDriver = factory.makeDriver()
@@ -49,11 +51,30 @@ public final class CaptureService: CaptureServicing {
         return CapturedAudio(pcm: driver.stop(), deviceUID: deviceUID, driver: driver)
     }
 
+    /// Relinquish the live driver immediately. A stale or repeated completion
+    /// can never consume a newer take or keep the driver alive after cancel.
+    public func finish(_ completion: @escaping @MainActor (CapturedAudio?) -> Void) {
+        guard let driver else {
+            completion(nil)
+            return
+        }
+        self.driver = nil
+        generation &+= 1
+        let token = generation
+        draining = driver
+        driver.finish { [weak self] pcm in
+            guard let self, self.generation == token, let finished = self.draining else { return }
+            self.draining = nil
+            completion(CapturedAudio(pcm: pcm, deviceUID: self.deviceUID, driver: finished))
+        }
+    }
+
     public func cancel() {
+        draining = nil
         guard let driver else { return }
         self.driver = nil
         generation &+= 1
-        _ = driver.stop()
+        driver.finish { _ in }
     }
 }
 
@@ -63,6 +84,7 @@ extension CaptureService {
         disconnected: @escaping @MainActor @Sendable () -> Void
     ) async throws -> InputRoute {
         guard driver == nil else { throw CaptureServiceError.alreadyRecording }
+        draining = nil
         guard let next = factory.makeDriver() as? any RoutedCaptureDriver else {
             throw CaptureServiceError.routeUnavailable
         }

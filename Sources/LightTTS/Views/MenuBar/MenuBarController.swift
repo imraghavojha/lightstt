@@ -35,10 +35,7 @@ enum SettingsWindowSizing {
     }
 
     static var statusImage: NSImage {
-        let configuration = NSImage.SymbolConfiguration(pointSize: 15, weight: .semibold)
-        let image = NSImage(systemSymbolName: "waveform", accessibilityDescription: "LightTTS")?.withSymbolConfiguration(configuration) ?? NSImage()
-        image.isTemplate = true
-        return image
+        RecordingGlyph.waveform.image(15, .black, template: true)
     }
 
     @objc private func statusClicked() {

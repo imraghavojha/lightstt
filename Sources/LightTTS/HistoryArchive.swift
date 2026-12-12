@@ -2,7 +2,7 @@ import Foundation
 import LightTTSCore
 import LightTTSRuntime
 
-struct HistoryEntry: Codable, Identifiable {
+struct HistoryEntry: Codable, Identifiable, Equatable {
     var id = UUID()
     var text: String
     let date: Date
@@ -33,14 +33,61 @@ final class HistoryArchive: @unchecked Sendable {
         let fellBack: Bool
         let error: Error?
         let metadata: Metadata?
+        let outstanding: Int
+        let retainedBytes: Int
     }
 
     private let queue = DispatchQueue(label: "com.lighttts.history", qos: .utility)
+    private let index = HistoryIndex()
     private let persistence = HistoryPersistence()
     private var pending: [UUID: Metadata] = [:]
 
+    struct Initial {
+        let entries: [HistoryEntry]
+        let unreadable: Bool
+
+        func merging(_ new: [HistoryEntry]) -> [HistoryEntry] {
+            var seen = Set(new.map(\.id))
+            return Array((new + entries.filter { seen.insert($0.id).inserted }).prefix(500))
+        }
+    }
+
+    // Start the read on the same queue as all writes, before the application
+    // can accept its first recording. Saves queued before the UI receives the
+    // library include those original rows, even during immediate termination.
+    private var initial: Initial?
+
+    func beginLoading(from url: URL, read: @escaping (URL) throws -> [HistoryEntry]) {
+        queue.async { [self] in
+            do {
+                initial = Initial(entries: try read(url), unreadable: false)
+            } catch CocoaError.fileReadNoSuchFile {
+                initial = Initial(entries: [], unreadable: false)
+            } catch {
+                index.preserveBeforeWriting(url)
+                initial = Initial(entries: [], unreadable: true)
+            }
+        }
+    }
+
+    func loaded() async -> Initial {
+        await withCheckedContinuation { continuation in
+            queue.async { [self] in
+                guard let initial else { preconditionFailure("Missing initial Library read") }
+                continuation.resume(returning: initial)
+            }
+        }
+    }
+
+    func installed() {
+        queue.async { [self] in initial = nil }
+    }
+
     func flush() async {
-        await withCheckedContinuation { continuation in queue.async { continuation.resume() } }
+        await withCheckedContinuation { continuation in
+            // Observe the main-actor completions as well as the I/O barrier.
+            queue.async { DispatchQueue.main.async { continuation.resume() } }
+        }
     }
 
     func delete(_ names: [String], in directory: URL) {
@@ -66,12 +113,15 @@ final class HistoryArchive: @unchecked Sendable {
                 pending[recording.id] = Metadata(
                     segments: AudioProcessing.speechSegments(recording.samples),
                     waveform: AudioProcessing.waveform(recording.samples))
-                persistence.enqueueRecording(named: recording.file) { file in
+                persistence.enqueueRecording(
+                    named: recording.file,
+                    bytes: recording.samples.count * MemoryLayout<Float>.stride
+                ) { file in
                     try RecordingWAV.write(recording.samples, to: file)
                 }
             }
 
-            var entries = snapshot
+            var entries = initial?.merging(snapshot) ?? snapshot
             if !pending.isEmpty {
                 for index in entries.indices {
                     let id = entries[index].id
@@ -84,17 +134,13 @@ final class HistoryArchive: @unchecked Sendable {
                     }
                 }
             }
-            let result: SaveResult
             let metadata = recording.flatMap { pending[$0.id] }
-            do {
-                let data = try JSONEncoder().encode(entries)
-                let write = persistence.save(
-                    data, in: url.deletingLastPathComponent(), fallback: fallback)
-                result = SaveResult(
-                    url: url, fellBack: write.fellBack, error: write.error, metadata: metadata)
-            } catch {
-                result = SaveResult(url: url, fellBack: false, error: error, metadata: metadata)
+            let write = persistence.save(in: url.deletingLastPathComponent(), fallback: fallback) {
+                try index.save(entries, to: $0)
             }
+            let result = SaveResult(
+                url: url, fellBack: write.fellBack, error: write.error, metadata: metadata,
+                outstanding: persistence.pendingCount, retainedBytes: persistence.pendingBytes)
             DispatchQueue.main.async { completion(result) }
         }
     }

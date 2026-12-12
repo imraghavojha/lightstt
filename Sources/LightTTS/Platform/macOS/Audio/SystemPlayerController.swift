@@ -24,10 +24,40 @@ extension Notification.Name {
         "LightTTSAutomationPermissionChanged")
 }
 
+protocol PlayerEventTransport {
+    func authorized(_ identifier: String) -> Bool
+    func exchange(_ event: NSAppleEventDescriptor) -> NSAppleEventDescriptor?
+}
+
+private struct AppleEvents: PlayerEventTransport {
+    func authorized(_ identifier: String) -> Bool {
+        let result = PermissionResult()
+        let semaphore = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .utility).async {
+            let target = NSAppleEventDescriptor(bundleIdentifier: identifier)
+            result.set(
+                AEDeterminePermissionToAutomateTarget(
+                    target.aeDesc, typeWildCard, typeWildCard, false) == noErr)
+            semaphore.signal()
+        }
+        return semaphore.wait(timeout: .now() + 1) == .success && result.allowed
+    }
+
+    func exchange(_ event: NSAppleEventDescriptor) -> NSAppleEventDescriptor? {
+        try? event.sendEvent(
+            options: [
+                .waitForReply,
+                NSAppleEventDescriptor.SendOptions(rawValue: UInt(kAEDoNotPromptForUserConsent)),
+            ], timeout: 0.5)
+    }
+}
+
 final class SystemPlayerController: PlayerControlling {
     private let intent = PlayerIntentTracker()
     private var observers: [NSObjectProtocol] = []
-    init() {
+    private let transport: any PlayerEventTransport
+    init(transport: any PlayerEventTransport = AppleEvents()) {
+        self.transport = transport
         for (name, bundle) in [
             ("com.apple.Music.playerInfo", "com.apple.Music"),
             ("com.spotify.client.PlaybackStateChanged", "com.spotify.client"),
@@ -51,37 +81,59 @@ final class SystemPlayerController: PlayerControlling {
             DistributedNotificationCenter.default().removeObserver(observer)
         }
     }
-    func observedPause(_ player: String) { intent.observedPause(player) }
-    func ownershipValid(_ player: String) -> Bool { intent.valid(player) }
+    // A distributed player notification may be delayed, coalesced or absent.
+    // Keep only an ephemeral in-process hash for the lifetime of the claim.
+    private var tracks: [String: Int] = [:]
+
+    func observedPause(_ player: String) {
+        intent.observedPause(player)
+        tracks[player] = track(player)
+    }
+
+    func ownershipValid(_ player: String) -> Bool {
+        guard intent.valid(player) else { return false }
+        guard let paused = tracks[player], let current = track(player) else {
+            Diagnostics.shared.record(.resumeUnconfirmed)
+            return false
+        }
+        guard paused == current, intent.valid(player) else {
+            Diagnostics.shared.record(.playbackChanged)
+            intent.cancel(player)
+            return false
+        }
+        return true
+    }
+
+    private func track(_ player: String) -> Int? {
+        let key = bundle(player) == "com.spotify.client" ? "ID  " : "pPID"
+        guard
+            let result = send("core", "getd", player: player, properties: ["pTrk", key])?
+                .paramDescriptor(forKeyword: code("----")),
+            [code("utxt"), code("utf8"), code("ut16"), code("TEXT")].contains(
+                result.descriptorType),
+            let value = result.stringValue, !value.isEmpty
+        else { return nil }
+        return value.hashValue
+    }
     func runningPlayers() -> [String] {
         AutomationPlayers.supported.flatMap { _, bundle in
             NSRunningApplication.runningApplications(withBundleIdentifier: bundle).compactMap {
                 app in
-                app.launchDate.map {
-                    "\(bundle)|\(app.processIdentifier)|\($0.timeIntervalSince1970)"
+                PlayerIdentity.token(for: app).map {
+                    "\(bundle)|\(app.processIdentifier)|\($0)"
                 }
             }
         }
     }
     private func bundle(_ player: String) -> String { String(player.split(separator: "|")[0]) }
     func authorized(_ player: String) -> Bool {
-        let identifier = bundle(player)
-        let result = PermissionResult()
-        let semaphore = DispatchSemaphore(value: 0)
-        DispatchQueue.global(qos: .utility).async {
-            let target = NSAppleEventDescriptor(bundleIdentifier: identifier)
-            result.set(
-                AEDeterminePermissionToAutomateTarget(
-                    target.aeDesc, typeWildCard, typeWildCard, false) == noErr)
-            semaphore.signal()
-        }
-        return semaphore.wait(timeout: .now() + 1) == .success && result.allowed
+        transport.authorized(bundle(player))
     }
     private func code(_ value: String) -> UInt32 {
         value.utf8.reduce(0) { ($0 << 8) | UInt32($1) }
     }
     private func send(
-        _ eventClass: String, _ eventID: String, player: String, property: Bool = false
+        _ eventClass: String, _ eventID: String, player: String, properties: [String] = []
     ) -> NSAppleEventDescriptor? {
         let identity = player.split(separator: "|")
         guard identity.count == 3, let pid = Int32(identity[1]), runningPlayers().contains(player)
@@ -91,33 +143,30 @@ final class SystemPlayerController: PlayerControlling {
             eventClass: code(eventClass), eventID: code(eventID), targetDescriptor: target,
             returnID: AEReturnID(kAutoGenerateReturnID),
             transactionID: AETransactionID(kAnyTransactionID))
-        if property {
+        var object = NSAppleEventDescriptor.null()
+        for property in properties {
             let specifier = NSAppleEventDescriptor.record()
             specifier.setDescriptor(
                 NSAppleEventDescriptor(typeCode: code("prop")), forKeyword: code("want"))
             specifier.setDescriptor(
                 NSAppleEventDescriptor(enumCode: code("prop")), forKeyword: code("form"))
             specifier.setDescriptor(
-                NSAppleEventDescriptor(typeCode: code("pPlS")), forKeyword: code("seld"))
-            specifier.setDescriptor(NSAppleEventDescriptor.null(), forKeyword: code("from"))
-            guard let object = specifier.coerce(toDescriptorType: code("obj ")) else { return nil }
-            event.setParam(object, forKeyword: code("----"))
+                NSAppleEventDescriptor(typeCode: code(property)), forKeyword: code("seld"))
+            specifier.setDescriptor(object, forKeyword: code("from"))
+            guard let nested = specifier.coerce(toDescriptorType: code("obj ")) else { return nil }
+            object = nested
         }
-        guard
-            let response = try? event.sendEvent(
-                options: [
-                    .waitForReply,
-                    NSAppleEventDescriptor.SendOptions(
-                        rawValue: UInt(kAEDoNotPromptForUserConsent)),
-                ], timeout: 0.5),
+        if !properties.isEmpty { event.setParam(object, forKeyword: code("----")) }
+        guard let response = transport.exchange(event),
             (response.paramDescriptor(forKeyword: code("errn"))?.int32Value ?? 0) == 0
         else { return nil }
         return response
     }
     func state(_ player: String) -> String? {
         guard
-            let result = send("core", "getd", player: player, property: true)?.paramDescriptor(
-                forKeyword: code("----"))
+            let result = send("core", "getd", player: player, properties: ["pPlS"])?
+                .paramDescriptor(
+                    forKeyword: code("----"))
         else { return nil }
         switch result.enumCodeValue {
         case code("kPSP"): return "playing"
@@ -127,6 +176,7 @@ final class SystemPlayerController: PlayerControlling {
         }
     }
     func pause(_ player: String) -> Bool {
+        tracks.removeValue(forKey: player)
         intent.begin(player)
         let sent = send(eventClass(player), "Paus", player: player) != nil
         if !sent { intent.cancel(player) }
@@ -134,6 +184,7 @@ final class SystemPlayerController: PlayerControlling {
     }
     func resume(_ player: String) -> Bool {
         guard intent.valid(player) else { return false }
+        tracks.removeValue(forKey: player)
         intent.cancel(player)
         Diagnostics.shared.record(.resumeRequested)
         return send(eventClass(player), "Play", player: player) != nil

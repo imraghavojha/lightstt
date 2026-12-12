@@ -81,8 +81,9 @@ final class AudioCapture: @unchecked Sendable {
         return InputRoute(device: expected.device, name: InputDevice.name(of: expected.device))
     }
 
-    /// The consumer and Stop share this lock. The HAL render callback never acquires it.
-    private func drainLocked() -> Float? {
+    /// Live samples and the converter belong exclusively to the capture queue.
+    /// The short state lock never covers a render, conversion, wait or callback.
+    private func drainBuffers() -> Float? {
         guard let source, let stream else { return nil }
         var level: Float?
         source.drain { buffer in
@@ -94,17 +95,11 @@ final class AudioCapture: @unchecked Sendable {
     }
 
     private func receive(fault: Bool, disconnected: @Sendable () -> Void) {
-        lock.lock()
-        guard active else { lock.unlock(); return }
-        let level = drainLocked()
-        let failed = fault || stream?.failed == true
-        if failed {
-            broken = true
-            active = false
-        }
-        lock.unlock()
-        if failed { disconnected() }
-        else if let level { onLevel(level) }
+        guard isActive else { return }
+        let level = drainBuffers()
+        if fault || stream?.failed == true {
+            if interrupt() { disconnected() }
+        } else if let level { onLevel(level) }
     }
 
     private func interrupt() -> Bool {
@@ -126,29 +121,51 @@ final class AudioCapture: @unchecked Sendable {
         onLevel(min(1, rms * 8))
     }
     var isActive: Bool { lock.lock(); defer { lock.unlock() }; return active }
-    func stop() -> [Float] {
+    private func seal() -> Bool {
         LaunchTrace.mark("capture-stop-start")
         lock.lock()
-        guard !closed else { lock.unlock(); return [] }
+        guard !closed else { lock.unlock(); return false }
         active = false
         closed = true
-        if let source {
-            if !source.seal() { broken = true }
-            _ = drainLocked()
-        }
-        stream?.finish(into: &samples)
-        if stream?.failed == true { broken = true }
-        let result = samples
-        stream = nil
-        samples = []
+        let unit = source
         lock.unlock()
-        if !usesTestFile {
+        if let unit, !unit.seal() { lock.withLock { broken = true } }
+        return true
+    }
+
+    // The file path is already sealed by the append lock. The actual hardware
+    // path always runs behind any previously scheduled conversion.
+    func finish(_ complete: @escaping @MainActor @Sendable ([Float]) -> Void) {
+        guard seal() else { Task { @MainActor in complete([]) }; return }
+        if usesTestFile {
+            let result = finalSamples()
+            Task { @MainActor in complete(result) }
+        } else {
             io.async { [self] in
+                let result = finalSamples()
+                Task { @MainActor in complete(result) }
                 monitor = nil
-                // Never stop or dispose the unit on the UI or render thread.
                 source = nil
             }
         }
+    }
+
+    func stop() -> [Float] {
+        guard seal() else { return [] }
+        if usesTestFile { return finalSamples() }
+        return io.sync {
+            defer { monitor = nil; source = nil }
+            return finalSamples()
+        }
+    }
+
+    private func finalSamples() -> [Float] {
+        if source != nil { _ = drainBuffers() }
+        stream?.finish(into: &samples)
+        if stream?.failed == true { lock.withLock { broken = true } }
+        let result = samples
+        stream = nil
+        samples = []
         LaunchTrace.mark("capture-stop-end")
         return result
     }

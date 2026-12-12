@@ -2,7 +2,7 @@ import Foundation
 import Darwin
 import LightTTSCore
 
-private struct HelperCommand: Codable { let id: String; let action: String; var model: Model? = nil; var audio: String? = nil; var language: String? = nil }
+private struct HelperCommand: Codable { let id: String; let action: String; var model: Model? = nil; var sharedFrames: Int? = nil; var language: String? = nil }
 private struct HelperReply: Codable { let id: String; let text: String?; let error: String? }
 private struct ReplyProtocolError: LocalizedError { let message: String; var errorDescription: String? { message } }
 
@@ -32,50 +32,20 @@ final class HelperEngine: TranscriptionEngine, @unchecked Sendable {
     private let input = Pipe()
     private let output = Pipe()
     private let requests = DispatchQueue(label: "com.lighttts.helper.requests", qos: .userInitiated)
-    private let directory: URL
+    private let pcm: FileHandle
     private let stopState = HelperStopState()
     private let warmTimeout: TimeInterval
     private let transcribeTimeout: TimeInterval
     init(executableURL: URL? = nil, warmTimeout: TimeInterval = 120, transcribeTimeout: TimeInterval = 300, lifetime: DispatchGroup? = nil, onCrash: @escaping @Sendable () -> Void = {}) throws {
         self.warmTimeout = warmTimeout; self.transcribeTimeout = transcribeTimeout
-        directory = FileManager.default.temporaryDirectory.appendingPathComponent("lighttts-" + UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        pcm = try PCMExchange.anonymousFile(in: FileManager.default.temporaryDirectory)
         let executable = executableURL ?? Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/LightTTSEngine")
         let writer = input.fileHandleForWriting.fileDescriptor
         guard fcntl(writer, F_SETNOSIGPIPE, 1) == 0,
               fcntl(writer, F_SETFL, O_NONBLOCK) == 0 else { throw POSIXError(.EIO) }
-        var actions: posix_spawn_file_actions_t?
-        posix_spawn_file_actions_init(&actions)
-        defer { posix_spawn_file_actions_destroy(&actions) }
-        posix_spawn_file_actions_adddup2(&actions, input.fileHandleForReading.fileDescriptor, STDIN_FILENO)
-        posix_spawn_file_actions_adddup2(&actions, output.fileHandleForWriting.fileDescriptor, 3)
-        if ProcessInfo.processInfo.environment["LIGHTTTS_TRACE"] != "1" {
-            posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0)
-        } else {
-            posix_spawn_file_actions_addinherit_np(&actions, STDERR_FILENO)
-        }
-        posix_spawn_file_actions_adddup2(&actions, STDERR_FILENO, STDOUT_FILENO)
-        for fd in [input.fileHandleForReading.fileDescriptor, input.fileHandleForWriting.fileDescriptor,
-                   output.fileHandleForReading.fileDescriptor, output.fileHandleForWriting.fileDescriptor] where fd > 3 {
-            posix_spawn_file_actions_addclose(&actions, fd)
-        }
-        var environment = ProcessInfo.processInfo.environment
-        environment["LIGHTTTS_REPLY_FD"] = "3"
-        let env = environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
-        defer { for entry in env { free(entry) } }
-        let arg = strdup(executable.path)
-        defer { free(arg) }
-        var argv: [UnsafeMutablePointer<CChar>?] = [arg, nil]
-        var envp = env
-        LaunchTrace.mark("helper-spawn-start")
-        // Close every descriptor not set up above, so a helper never inherits another helper's pipes.
-        var attributes: posix_spawnattr_t?
-        posix_spawnattr_init(&attributes)
-        defer { posix_spawnattr_destroy(&attributes) }
-        posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT))
-        var pid: pid_t = 0
-        let status = posix_spawn(&pid, executable.path, &actions, &attributes, &argv, &envp)
-        guard status == 0 else { throw POSIXError(POSIXErrorCode(rawValue: status) ?? .EIO) }
+        let pid = try HelperLauncher.spawn(
+            executable, command: input.fileHandleForReading.fileDescriptor,
+            reply: output.fileHandleForWriting.fileDescriptor, audio: pcm.fileDescriptor)
         lifetime?.enter()
         processState.pid = pid
         processState.running = true
@@ -99,7 +69,7 @@ final class HelperEngine: TranscriptionEngine, @unchecked Sendable {
         }
         LaunchTrace.mark("helper-spawned")
     }
-    deinit { terminate(); try? FileManager.default.removeItem(at: directory) }
+    deinit { terminate() }
     var isRunning: Bool { processState.lock.lock(); defer { processState.lock.unlock() }; return processState.running }
     func terminate() {
         guard stopState.beginStop() else { return }
@@ -123,20 +93,11 @@ final class HelperEngine: TranscriptionEngine, @unchecked Sendable {
         return helper
     }
     func transcribe(samples: [Float]) async throws -> String {
-        let audio = directory.appendingPathComponent(UUID().uuidString + ".pcm")
-        defer { try? FileManager.default.removeItem(at: audio) }
-        LaunchTrace.mark("pcm-write-start")
-        // A fresh private file is published to the helper only after the write returns.
-        try samples.withUnsafeBytes { bytes in
-            guard let base = bytes.baseAddress else { throw SpeechError.audio("Missing audio") }
-            let view = Data(bytesNoCopy: UnsafeMutableRawPointer(mutating: base), count: bytes.count, deallocator: .none)
-            try view.write(to: audio)
-        }
-        LaunchTrace.mark("pcm-write-end")
-        return try await request(action: "transcribe", audio: audio.path) ?? ""
+        guard !samples.isEmpty else { throw SpeechError.audio("Missing audio") }
+        return try await request(action: "transcribe", samples: samples) ?? ""
     }
-    func request(action: String, model: Model? = nil, audio: String? = nil, language: String? = nil) async throws -> String? {
-        do { return try await performRequest(action: action, model: model, audio: audio, language: language) }
+    func request(action: String, model: Model? = nil, samples: [Float]? = nil, language: String? = nil) async throws -> String? {
+        do { return try await performRequest(action: action, model: model, samples: samples, language: language) }
         catch { if !(error is ReplyProtocolError) { terminate() }; if Task.isCancelled { throw CancellationError() }; throw error }
     }
     private func writeCommand(_ command: Data, action: String, deadline: TimeInterval) throws {
@@ -158,10 +119,10 @@ final class HelperEngine: TranscriptionEngine, @unchecked Sendable {
             }
         }
     }
-    private func performRequest(action: String, model: Model?, audio: String?, language: String?) async throws -> String? {
+    private func performRequest(action: String, model: Model?, samples: [Float]?, language: String?) async throws -> String? {
         try Task.checkCancellation()
         let id = UUID().uuidString
-        let command = try JSONEncoder().encode(HelperCommand(id: id, action: action, model: model, audio: audio, language: language)) + Data([10])
+        let command = try JSONEncoder().encode(HelperCommand(id: id, action: action, model: model, sharedFrames: samples?.count, language: language)) + Data([10])
         let timeout = action == "warm" ? warmTimeout : transcribeTimeout
         let deadline = ProcessInfo.processInfo.systemUptime + timeout
         let result: HelperReply = try await withTaskCancellationHandler {
@@ -169,6 +130,21 @@ final class HelperEngine: TranscriptionEngine, @unchecked Sendable {
                 requests.async { [self] in
                     do {
                         guard isRunning else { throw SpeechError.model("Speech engine exited unexpectedly. Try recording again.") }
+                        // Keep one writer and one reader. Do not reuse the file until
+                        // this request's reply has been consumed or the helper has exited.
+                        if let samples {
+                            LaunchTrace.mark("pcm-write-start")
+                            try PCMExchange.write(samples, to: pcm.fileDescriptor) {
+                                guard !self.stopState.wasIntentional() else { throw CancellationError() }
+                                guard ProcessInfo.processInfo.systemUptime < deadline else {
+                                    throw SpeechError.model("Audio transfer timed out. Try recording again.")
+                                }
+                            }
+                            LaunchTrace.mark("pcm-write-end")
+                        }
+                        defer {
+                            if samples != nil { _ = ftruncate(pcm.fileDescriptor, 0) }
+                        }
                         LaunchTrace.mark("helper-request-write-start")
                         try writeCommand(command, action: action, deadline: deadline)
                         LaunchTrace.mark("helper-request-write-end")

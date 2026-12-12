@@ -53,18 +53,19 @@ if len(sys.argv)==2:
     var extra:[Int] {render.extra}''')
     tweak('InputCost.swift','enum InputCost {','''enum InputCost {
     static let mode=ProcessInfo.processInfo.environment["STAGE_MODE"]!''')
-    tweak('AudioCapture.swift','    private func drainLocked() -> Float? {','''    private var drainCost:UInt64=0
+    tweak('AudioCapture.swift','    private func drainBuffers() -> Float? {','''    private var drainCost:UInt64=0
     private var packets=0
     private var signals=0
     private var notified=0
-    private func drainLocked() -> Float? {
+    private func drainBuffers() -> Float? {
         let begin=clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
         defer {drainCost+=clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)-begin}
-        signals+=1''')
+        signals+=1
+        if InputCost.mode=="stall" && signals==30 {Thread.sleep(forTimeInterval:0.44)}''')
     tweak('AudioCapture.swift','        source.drain { buffer in','''        source.drain { buffer in
             packets+=Int(buffer.frameLength)
-            if InputCost.mode=="stall" && signals==30 {Thread.sleep(forTimeInterval:0.44)}''')
-    tweak('AudioCapture.swift','        else if let level { onLevel(level) }','''        else if let level {
+            if InputCost.mode=="overload" && signals==30 {Thread.sleep(forTimeInterval:0.44)}''')
+    tweak('AudioCapture.swift','        } else if let level { onLevel(level) }','''        } else if let level {
             if InputCost.mode=="heartbeat" && level==0 && signals%6 != 1 {return}
             notified+=1
             onLevel(InputCost.mode=="motion" ? Float(notified%12)/12 : level)

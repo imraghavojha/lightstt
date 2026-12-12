@@ -8,6 +8,16 @@ private final class CaptureFakeDriver: CaptureDriver {
     var level: (@Sendable (Float) -> Void)?
     var stopCount = 0
     var shouldFail = false
+    var held = false
+    var reply: (@MainActor @Sendable (PCM16k) -> Void)?
+    func finish(_ completion: @escaping @MainActor @Sendable (PCM16k) -> Void) {
+        if held {
+            reply = completion
+            stopCount += 1
+        } else {
+            completion(stop())
+        }
+    }
 
     func start(deviceUID: String, onLevel: @escaping @Sendable (Float) -> Void) throws {
         receivedUID = deviceUID
@@ -36,6 +46,48 @@ private final class CaptureFakeFactory: CaptureDriverFactory {
 
 @MainActor
 final class CaptureServiceTests: XCTestCase {
+    func testDelayedRepeatedDrainCannotAffectRestartOrEscape() async throws {
+        for cancel in [true, false] {
+            let factory = CaptureFakeFactory()
+            let service = CaptureService(factory: factory)
+            var all = [CapturedAudio]()
+            var meter = [Float]()
+            try service.start(deviceUID: "old") { meter.append($0) }
+            let old = try XCTUnwrap(factory.last)
+            old.held = true
+            service.finish { if let audio = $0 { all.append(audio) } }
+            XCTAssertEqual(old.stopCount, 1)
+            let reply = try XCTUnwrap(old.reply)
+            if cancel { service.cancel() }
+            try service.start(deviceUID: "new") { meter.append($0) }
+            old.level?(0.9)
+            reply(PCM16k(samples: [0.1]))
+            let next = try XCTUnwrap(factory.last)
+            next.held = true
+            service.finish { if let audio = $0 { all.append(audio) } }
+            reply(PCM16k(samples: [0.1]))
+            next.reply?(PCM16k(samples: [0.3]))
+            next.reply?(PCM16k(samples: [0.5]))
+            await Task.yield()
+            XCTAssertTrue(meter.isEmpty)
+            XCTAssertEqual(all.count, 1)
+            XCTAssertEqual(all.first?.deviceUID, "new")
+            XCTAssertEqual(all.first?.pcm.samples, [0.3])
+        }
+    }
+
+    func testCancelDisownsBlockedDriverWithoutWaiting() async throws {
+        let factory = CaptureFakeFactory()
+        let service = CaptureService(factory: factory)
+        try service.start(deviceUID: "one") { _ in XCTFail("late meter") }
+        factory.last?.held = true
+        service.finish { _ in XCTFail("retired capture") }
+        let reply = try XCTUnwrap(factory.last?.reply)
+        service.cancel()
+        XCTAssertNil(factory.last)
+        reply(PCM16k(samples: [1]))
+    }
+
     func testDeviceStopAndDriverLifetime() async throws {
         let factory = CaptureFakeFactory()
         let service = CaptureService(factory: factory)

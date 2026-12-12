@@ -60,6 +60,7 @@ import Darwin
     var recordingPanelJoinsSpaces: Bool { popup.joinsSpaces }
     private let hotkey = HotkeyMonitor()
     private var processing: Task<Void, Never>?
+    private var stoppedTake: StoppedTake?
     private var sessionAutoPaste = true
     private var testAudio: [Float]?
     private var defaultsObserver: NSObjectProtocol?
@@ -94,17 +95,18 @@ import Darwin
         library.onChange = { [weak self] in self?.objectWillChange.send() }
         library.onMessage = { [weak self] in self?.message = $0 }
         modelSession.update(phase: .idle)
-        let historyURL = self.historyURL
+        recordings.beginLoading()
         Task {
-            let data = await Task.detached(priority: .utility) { () -> ([Model], [HistoryEntry]) in
+            let catalog = await Task.detached(priority: .utility) { () -> [Model] in
                 let catalog = (try? ModelCatalog.load()) ?? []
                 let custom = UserDefaults.standard.data(forKey: "customModels").flatMap { try? JSONDecoder().decode([Model].self, from: $0) } ?? []
-                return (catalog + custom, HistoryLibrary.load(from: historyURL))
+                return catalog + custom
             }.value
 
             guard !self.quitting else { return }
-            self.library.installCatalog(data.0)
-            self.recordings.install(data.1)
+            self.library.installCatalog(catalog)
+            await self.recordings.finishLoading()
+            guard !self.quitting else { return }
             if CommandLine.arguments.contains("--history-detail") { self.selectedHistory = self.history.first }
             LaunchTrace.mark("catalog-ready"); self.onCatalogReady?()
             if !CommandLine.arguments.contains("--ui-fixture") { self.modelSession.warmOnAC() }
@@ -177,7 +179,13 @@ import Darwin
     func start(pushToTalk: Bool = false) {
         guard !quitting, state == "idle" || state == "done", historyMigration == nil else { return }
         guard recordings.canAcceptRecording else {
-            fail("History is still saving. Try recording again in a moment."); return
+            if recordings.needsRetry {
+                recordings.retry()
+                fail("Some recordings are unsaved. Retrying now. Check Library and available storage.")
+            } else {
+                fail("History is still saving. Try recording again in a moment.")
+            }
+            return
         }
         copiedToClipboard = false
         recordingUsesPushToTalk = pushToTalk
@@ -255,7 +263,13 @@ import Darwin
         case .failure(let fault):
             let reason = fault == .stalled ? "Microphone stopped delivering samples." : "Microphone disconnected or changed."
             guard let name = input.route?.name, state == "recording" else { fail(reason); return }
-            interrupted(input.stop(), from: name, reason: reason)
+            guard session.advance(.processing, for: current) else { return }
+            armPanelDeadline(seconds: 3, generation: current, message: reason)
+            input.finish { [weak self] take in
+                guard let self, current == self.generation else { return }
+                self.interrupted(take, from: name, reason: reason)
+            }
+            endDucking()
         }
     }
 
@@ -301,99 +315,85 @@ import Darwin
         let stopFocus = sessionAutoPaste ? insertionService.captureAtStop() : NativeFocusCapture.copyTicket()
         LaunchTrace.mark("recording-stopped")
         let inputName = input.route?.name ?? "Audio file"
-        let finishedCapture = input.stop()
-        let rawSamples = testAudio ?? finishedCapture?.pcm.samples ?? []
-        LaunchTrace.mark("capture-stopped")
         let elapsed = Date().timeIntervalSince(started)
-        let recordingDate = started, recordDuration = Double(rawSamples.count) / 16000
-        if inputStatus != nil { inputStatus = nil }
-        if finishedCapture?.interrupted == true {
-            interrupted(finishedCapture, from: inputName, reason: "The audio stream was interrupted.")
-            return
-        }
-        let processingStart = Date()
-        // AVAudioEngine teardown can block the main thread; retain the stopped capture
-        // until after text insertion instead of releasing it on the stop path.
+        let processingStart = ProcessInfo.processInfo.systemUptime
         LaunchTrace.mark("stop-setup-start")
-        testAudio = nil
-        endDucking()
-        AudioSettings.cue(start: false)
         let current = generation
-        guard session.advance(.processing, for: current) else { return }
-        if isTestAudio { UserDefaults.standard.set("processing", forKey: "testRecordingState") }
-        LaunchTrace.mark("stop-setup-end")
-        armPanelDeadline(seconds: 330, generation: current, message: "Transcription timed out. Try recording again.")
+        let file = testAudio
+        testAudio = nil
         let usedPushToTalk = recordingUsesPushToTalk
         recordingUsesPushToTalk = false
-        // An accidental tap or empty take just closes; only real input faults are reported.
-        if elapsed < 0.5 { dismissSilently(); return }
-        if let error = AudioProcessing.recordingError(samples: rawSamples, duration: elapsed, pushToTalk: usedPushToTalk) { fail(error); return }
-
+        guard session.advance(.processing, for: current) else { return }
+        if isTestAudio { UserDefaults.standard.set("processing", forKey: "testRecordingState") }
+        if inputStatus != nil { inputStatus = nil }
         LaunchTrace.mark("model-check-start")
         let request = modelSession.claimAtStop()
         LaunchTrace.mark("model-check-end")
+        armPanelDeadline(seconds: 3, generation: current, message: "Microphone could not finish. Try recording again.")
+        input.finish { [weak self] finishedCapture in
+            guard let self, current == self.generation else { return }
+            LaunchTrace.mark("capture-stopped")
+            if finishedCapture?.interrupted == true {
+                self.interrupted(finishedCapture, from: inputName, reason: "The audio stream was interrupted.")
+                return
+            }
+            let rawSamples = file ?? finishedCapture?.pcm.samples ?? []
+            if elapsed < 0.5 { self.dismissSilently(); return }
+            if let error = AudioProcessing.recordingError(samples: rawSamples, duration: elapsed, pushToTalk: usedPushToTalk) {
+                self.fail(error)
+                return
+            }
+            self.process(current, request: request, focus: stopFocus, inputName: inputName,
+                processingStart: processingStart, rawSamples: rawSamples, retaining: finishedCapture)
+        }
+        endDucking()
+        AudioSettings.cue(start: false)
+        LaunchTrace.mark("stop-setup-end")
+    }
+
+    private func process(_ current: Int, request: ModelSession.Request?, focus stopFocus: FocusTicket,
+        inputName: String, processingStart: TimeInterval, rawSamples: [Float], retaining finishedCapture: CapturedAudio?) {
+        armPanelDeadline(seconds: 330, generation: current, message: "Transcription timed out. Try recording again.")
+        let take = StoppedTake(
+            request: request, focus: stopFocus, autoPaste: sessionAutoPaste, inputName: inputName,
+            started: started, processingStart: processingStart, samples: rawSamples,
+            archiveAudio: self.isTestAudio ? nil : rawSamples
+        ) { [weak self] in self?.recordings.commit($0, samples: $1) }
+        stoppedTake = take
         LaunchTrace.mark("processing-task-enqueued")
         processing = Task { [finishedCapture] in
             defer { withExtendedLifetime(finishedCapture) {} }
             guard !Task.isCancelled, current == generation else { return }
             LaunchTrace.mark("processing-task-start")
             do {
-                guard let request else { throw SpeechError.model("Download a model in Models settings first.") }
-                let model = request.model
-                let configuration = request.configuration
-                if modelSession.engine.snapshot.loaded != configuration {
-                    session.advance(.loading, for: current)
-                    try await modelSession.engine.prepare(configuration)
-                    try Task.checkCancellation(); guard current == generation else { return }
-                    session.advance(.processing, for: current)
-                }
-                try Task.checkCancellation(); guard current == generation else { return }
-
-                let remove = UserDefaults.standard.bool(forKey: "removeSilence"), normalize = UserDefaults.standard.bool(forKey: "normalizeAudio")
-                LaunchTrace.mark("audio-processing-start")
-                let samples: [Float]
-                if remove || normalize {
-                    samples = await Task.detached(priority: .userInitiated) { AudioProcessing.apply(rawSamples, removeSilence: remove, normalize: normalize) }.value
-                } else { samples = rawSamples }
-                try Task.checkCancellation()
+                let result = try await take.run(
+                    engine: modelSession.engine, insertion: insertionService,
+                    fixtureOnly: isTestAudio && ProcessInfo.processInfo.environment["LIGHTTTS_TEST_PASTE"] != "1",
+                    isCurrent: { [weak self] in
+                        guard let self else { return false }
+                        return self.generation == current && self.processing?.isCancelled == false
+                    },
+                    stage: { self.session.advance($0, for: current) },
+                    claim: { self.session.claimDelivery(for: current) })
                 guard current == generation else { return }
-                LaunchTrace.mark("audio-processing-end")
-                guard !samples.isEmpty else { if current == generation { dismissSilently() }; return }
-                LaunchTrace.mark("inference-start")
-                let text = try await modelSession.engine.transcribe(PCM16k(samples: samples), using: configuration, purpose: .live)
-                LaunchTrace.mark("inference-finished")
-
-                guard current == generation else { return }
-                guard !text.isEmpty else { dismissSilently(); return }
-                if ProcessInfo.processInfo.environment["LIGHTTTS_TEST_AUDIO"] != nil && ProcessInfo.processInfo.environment["LIGHTTTS_TEST_PASTE"] != "1" {
-                    print("LIGHTTTS_TEST transcription completed, samples: \(samples.count)")
-                    session.advance(.done, for: generation)
-                    try? await Task.sleep(nanoseconds: 150_000_000); if current == generation { hide() }
-                    return
+                switch result {
+                case .noSpeech: dismissSilently()
+                case .fixture(let count):
+                    print("LIGHTTTS_TEST transcription completed, samples: \(count)")
+                    session.advance(.done, for: current)
+                    try? await Task.sleep(nanoseconds: 150_000_000)
+                    if current == generation { hide() }
+                case .completed(let outcome):
+                    LaunchTrace.mark(outcome.delivery == .copied ? "clipboard-verified" : "delivery-finished")
+                    finishDelivery(warning: outcome.warning, copied: outcome.delivery == .copied)
                 }
-                guard session.claimDelivery(for: current) else { return }
-                var item = HistoryEntry(text: text, date: recordingDate)
-                item.inputName = inputName; item.recordingDuration = recordDuration; item.modelName = model.name; item.processingDuration = Date().timeIntervalSince(processingStart); item.mode = "Voice to text"
-                stopFocus.receipt.onSubmit = { [weak self] in
-                    guard let self, self.generation == current else { return }
-                    self.recordings.commit(item, samples: self.isTestAudio ? nil : rawSamples)
-                }
-                LaunchTrace.mark("paste-start")
-                let outcome = await insertionService.deliver(text, to: stopFocus, autoPaste: sessionAutoPaste) {
-                    current == self.generation && self.processing?.isCancelled != true
-                }
-                LaunchTrace.mark("paste-end")
-                try Task.checkCancellation(); guard current == generation, outcome.delivery != .skipped else { return }
-                let pasteWarning = outcome.warning
-                let copied = outcome.delivery == .copied
-
-                LaunchTrace.mark(outcome.delivery == .copied ? "clipboard-verified" : "delivery-finished")
-                if !stopFocus.receipt.submitted { stopFocus.receipt.submit() }
-                finishDelivery(warning: pasteWarning, copied: copied)
-
-
             } catch { if current == generation { fail(error.localizedDescription) } }
         }
+    }
+
+    private func retireTake() {
+        stoppedTake?.retire(recover: false)
+        stoppedTake = nil
     }
 
     // Delivery is the ownership boundary: cancellation after this point cannot
@@ -404,6 +404,7 @@ import Darwin
     }
 
     private func finishDelivery(warning: String?, copied: Bool) {
+        retireTake()
         panelDeadline?.cancel()
         processing = nil
         popup.hide()
@@ -434,6 +435,7 @@ import Darwin
     }
 
     private func finishSession(abortInference: Bool, failure: String? = nil) {
+        retireTake()
         panelDeadline?.cancel()
         endDucking()
         if abortInference { unloadEngine() }
@@ -450,6 +452,7 @@ import Darwin
     }
 
     private func hide() {
+        retireTake()
         if session.stage != .idle { session.invalidate() }
         processing = nil
         if !quitting { modelSession.warmOnAC() }
@@ -465,7 +468,8 @@ import Darwin
     private func unloadEngine() { modelSession.engine.invalidate(modelID: nil) }
     func fail(_ text: String) {
         Diagnostics.shared.record(.failure)
-        finishSession(abortInference: processing != nil, failure: text)
+        let recovered = stoppedTake?.retire(recover: true) == true
+        finishSession(abortInference: processing != nil, failure: recovered ? text + " Check Library to recover the recording." : text)
         let current = generation
         panelDeadline = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 4_000_000_000)

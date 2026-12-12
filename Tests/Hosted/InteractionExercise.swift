@@ -218,6 +218,37 @@ enum HostedInteraction {
             step("cancels-" + String(round * 200))
         }
 
+        // Deliberately end the real helper after verifying it received every
+        // byte. No special behavior is added to the app under test.
+        let fault = URL(fileURLWithPath: env["LAB_FAULT"]!)
+        let pcm = try! Data(contentsOf: URL(fileURLWithPath: env["PCM"]!))
+        let changes = NSPasteboard.general.changeCount
+        let prior = app.history.map(\.id)
+        require(prior.count == 3)
+        try! pcm.write(to: fault, options: .atomic)
+        await start()
+        click("Stop Recording")
+        await wait(100) { app.state == "error" }
+        require(FileManager.default.fileExists(atPath: fault.appendingPathExtension("read").path))
+        require(app.history.count == 4 && Array(app.history.dropFirst().map(\.id)) == prior)
+        let failed = app.history[0]
+        require(failed.text.isEmpty && failed.mode == "Transcription failed")
+        require(NSPasteboard.general.changeCount == changes && writes == 6)
+        require(app.message.contains("Library"))
+        await wait { app.historyAudioURL(failed) != nil }
+        let archive = try! Data(contentsOf: app.historyAudioURL(failed)!)
+        require(archive.dropFirst(44).elementsEqual(pcm))
+        step("engine-exit")
+        if app.state == "error" { app.cancel() }
+        app.processHistoryAgain(failed)
+        await wait(100) { app.reprocessingHistoryID == nil }
+        require(app.historyProcessingError == nil)
+        require(app.history.count == 4 && app.history[0].id == failed.id)
+        require(
+            app.history[0].text == expected[alternate] && app.history[0].mode == "Voice to text")
+        require(NSPasteboard.general.changeCount == changes && writes == 7)
+        step("retry-failed-take")
+
         step("devices")
         let headset = InputDevice(id: "fixture-headset", name: "Headset")
         let internalMic = InputDevice(id: "fixture-internal", name: "Internal")

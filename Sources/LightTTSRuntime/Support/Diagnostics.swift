@@ -13,7 +13,7 @@ public final class Diagnostics: @unchecked Sendable {
         case volumeChanged, volumeAdjusted, volumeRestored, volumeUnconfirmed
         case clipboardRestored, clipboardSuperseded
         case clipboardVerified, clipboardConflict, pastePosted, pasteObserved, pasteUnconfirmed
-        case historySaved, historyFailed
+        case historySaved, historyFailed, recoveryQueued
         case popupShown, popupHidden, fileInput
     }
 

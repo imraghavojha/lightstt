@@ -34,10 +34,16 @@ public protocol CaptureServicing: AnyObject {
 public protocol CaptureDriver: AnyObject {
     func start(deviceUID: String, onLevel: @escaping @Sendable (Float) -> Void) throws
     func stop() -> PCM16k
+    /// Seal input synchronously. Drain work may complete on a later main-actor turn.
+    func finish(_ completion: @escaping @MainActor @Sendable (PCM16k) -> Void)
     var interrupted: Bool { get }
 }
 
 extension CaptureDriver {
+    public func finish(_ completion: @escaping @MainActor @Sendable (PCM16k) -> Void) {
+        completion(stop())
+    }
+
     public var interrupted: Bool { false }
 }
 
