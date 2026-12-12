@@ -254,3 +254,14 @@ jobs:
         run: python3 scripts/lab/install.py "$(swift build --show-bin-path)"
       - if: always()
         run: scripts/check-format.sh
+  virtual-fixture:
+    if: contains(github.event.head_commit.message, '[virtual-signals]')
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/virtual/oracle.sh
+      - run: scripts/virtual/fixture.sh
+      - run: scripts/virtual/run.sh

@@ -22,6 +22,7 @@ jobs:
       - run: scripts/storage/run.sh
       - run: scripts/worker.sh
       - run: scripts/model-files.sh --mutate
+      - run: scripts/virtual/oracle.sh
   native:
     runs-on: macos-26
     timeout-minutes: 35
@@ -40,6 +41,7 @@ jobs:
       - run: scripts/storage/run.sh
       - run: scripts/worker.sh
       - run: scripts/model-files.sh --mutate
+      - run: scripts/virtual/oracle.sh
       - run: Tests/LightTTSTests/run-checks.sh
       - id: build
         run: swift build
