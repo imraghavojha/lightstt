@@ -149,6 +149,7 @@ struct Sequences {
             return
         }
         checkTransitions()
+        checkDeadlines()
         checkReadback()
         if CommandLine.arguments.dropFirst().first == "--trace" {
             let steps = CommandLine.arguments[2].split(separator: ",").map {

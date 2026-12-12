@@ -26,6 +26,7 @@ forbid(app/'AppController.swift', [
     r'\b(AVAudioPlayer|HistoryArchive|RecordingWAV)\b', r'\b(archive|historyPlayer|segmentStop)\b',
     r'\b(history|entries)\s*(?:\.\s*(insert|remove|append)|=(?!=))', r'\bmodelSession\.historyRequest',
     r'\bengine\.transcribe\(', r'\bAudioProcessing\.apply\(', r'\binsertionService\.deliver\(',
+    r'\b(panelDeadline|RecordingSession\(|Timer\(|Task\.sleep\()',
     r'\binput\.stop\(', r'\b(CapturePackets|AudioOutputUnit\w*|HALInput|MicrophoneStream)\b',
     r'\bgeneration\s*\+=', r'\bstate\s*=\s*"',
 ])

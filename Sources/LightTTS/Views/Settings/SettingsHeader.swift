@@ -7,13 +7,33 @@ import LightTTSCore
 
 extension SettingsView {
     var header: some View {
+        StatusHeader(
+            title: controller.settingsSelection, dark: dark, signal: controller.signalLabel,
+            devices: devices, selectedInput: selectedInput)
+    }
+}
+
+/// Only the input label and microphone menu change as sound starts and stops.
+/// Redrawing the whole SwiftUI settings tree for each meter transition is costly.
+@MainActor final class MicrophoneLabel: ObservableObject {
+    @Published var value: String?
+}
+
+private struct StatusHeader: View {
+    let title: String
+    let dark: Bool
+    @ObservedObject var signal: MicrophoneLabel
+    @ObservedObject var devices: InputCatalogue
+    let selectedInput: String
+
+    var body: some View {
         HStack {
-            Text(controller.settingsSelection).font(.system(size: 13, weight: .bold))
+            Text(title).font(.system(size: 13, weight: .bold))
             Spacer()
-            if let status = controller.inputStatus { Text(status).font(.caption).lineLimit(1) }
+            if let status = signal.value { Text(status).font(.caption).lineLimit(1) }
             Menu {
                 let selected = selectedInput
-                if let status = controller.inputStatus {
+                if let status = signal.value {
                     Text(status)
                     Text("Changes apply to the next recording")
                     Divider()

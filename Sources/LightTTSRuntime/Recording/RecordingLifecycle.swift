@@ -1,0 +1,127 @@
+import Foundation
+
+/// One recording and one cancellable deadline. Callbacks can outlive a timer,
+/// including the earlier timer for the same session. Check both identities.
+/// Sample arrival is timed independently by InputSession during live capture.
+@MainActor
+public final class RecordingLifecycle {
+    public enum Deadline: Equatable {
+        case opening, draining, stalled, disconnected, transcribing
+        case confirmation, copied, error
+
+        var seconds: TimeInterval {
+            switch self {
+            case .opening: return 30
+            case .draining, .stalled, .disconnected: return 3
+            case .transcribing: return 330
+            case .copied: return 1
+            case .confirmation: return 0.15
+            case .error: return 4
+            }
+        }
+    }
+
+    private var session = RecordingSession()
+    private let clock: any RuntimeScheduling
+    private let changed: @MainActor (RecordingPhase) -> Void
+    private let expired: @MainActor (Deadline) -> Void
+    private var ticket: (any ScheduledCancellation)?
+    private var revision: UInt64 = 0
+    public private(set) var deadline: Deadline?
+
+    public var generation: Int { session.generation }
+    public var stage: RecordingSession.Stage { session.stage }
+    public var phase: RecordingPhase { session.phase }
+    public var snapshot: RecordingSnapshot { session.snapshot }
+
+    public init(
+        clock: any RuntimeScheduling,
+        changed: @escaping @MainActor (RecordingPhase) -> Void = { _ in },
+        expired: @escaping @MainActor (Deadline) -> Void
+    ) {
+        self.clock = clock
+        self.changed = changed
+        self.expired = expired
+    }
+
+    private func replace(_ next: Deadline?) {
+        revision &+= 1
+        ticket?.cancel()
+        ticket = nil
+        deadline = next
+        guard let next else { return }
+        let id = generation
+        let token = revision
+        ticket = clock.schedule(after: next.seconds) { [weak self] in
+            guard let self, self.generation == id, self.revision == token else { return }
+            self.replace(nil)
+            self.expired(next)
+        }
+    }
+
+    public func begin() -> Int? {
+        guard let id = session.begin() else { return nil }
+        replace(.opening)
+        changed(phase)
+        return id
+    }
+
+    public func opened(_ id: Int) -> Bool {
+        guard session.advance(.recording, for: id) else { return false }
+        replace(nil)
+        changed(phase)
+        return true
+    }
+
+    public func drain(_ id: Int, fault: InputSession.Failure? = nil) -> Bool {
+        guard stage == .recording, session.advance(.processing, for: id) else { return false }
+        switch fault {
+        case .stalled: replace(.stalled)
+        case .disconnected: replace(.disconnected)
+        default: replace(.draining)
+        }
+        changed(phase)
+        return true
+    }
+
+    public func transcribe(_ id: Int) -> Bool {
+        guard generation == id, stage == .processing, deadline == .draining else { return false }
+        replace(.transcribing)
+        return true
+    }
+
+    /// Loading and transcribing share a single budget. A model switch must
+    /// never turn a stale preparation into a fresh transcription deadline.
+    public func modelStage(_ next: RecordingSession.Stage, for id: Int) -> Bool {
+        guard deadline == .transcribing, next == .loading || next == .processing,
+            session.advance(next, for: id)
+        else { return false }
+        changed(phase)
+        return true
+    }
+
+    public func claimDelivery(for id: Int) -> Bool {
+        deadline == .transcribing && session.claimDelivery(for: id)
+    }
+
+    @discardableResult
+    public func delivered(_ id: Int, copied: Bool) -> Bool {
+        guard deadline == .transcribing, session.advance(.done, for: id) else { return false }
+        replace(copied ? .copied : .confirmation)
+        changed(phase)
+        return true
+    }
+
+    public func invalidate(failed: Bool = false) {
+        let previous = stage
+        session.invalidate(failed: failed)
+        replace(failed ? .error : nil)
+        if previous != stage { changed(phase) }
+    }
+
+    public func preview(_ next: RecordingSession.Stage) {
+        session = .preview(next, generation: generation)
+        replace(next == .processing ? .transcribing : nil)
+        changed(phase)
+    }
+}

@@ -1,0 +1,62 @@
+import Foundation
+
+@MainActor
+func checkDeadlines() {
+    let clock = TestClock()
+    var delivered: [RecordingLifecycle.Deadline] = []
+    var phases = [RecordingPhase]()
+    let take = RecordingLifecycle(clock: clock, changed: { phases.append($0) }) {
+        delivered.append($0)
+    }
+    let id = take.begin()!
+    precondition(take.begin() == nil)
+    let stale = clock.jobs[0].fire
+    precondition(take.opened(id))
+    precondition(!take.opened(id))
+    stale()
+    precondition(delivered.isEmpty, "retired opening timer fired")
+    clock.advance(31, includeCancelled: true)
+    precondition(delivered.isEmpty && take.stage == .recording)
+    precondition(take.drain(id) && !take.claimDelivery(for: id))
+    let capture = clock.jobs[0].fire
+    precondition(take.transcribe(id) && !take.transcribe(id))
+    clock.advance(1)
+    precondition(take.modelStage(.loading, for: id))
+    clock.advance(300, includeCancelled: true)
+    precondition(take.modelStage(.processing, for: id))
+    capture()
+    precondition(delivered.isEmpty, "stale drain fired during inference")
+    clock.advance(29)
+    precondition(delivered == [.transcribing], "model preparation extended deadline")
+    take.invalidate(failed: true)
+    let error = clock.jobs.last!.fire
+    clock.advance(3)
+    take.invalidate()
+    let next = take.begin()!
+    precondition(next != id && !take.opened(id))
+    error()
+    precondition(take.opened(next))
+    precondition(take.drain(next, fault: .disconnected))
+    precondition(
+        !take.transcribe(next) && !take.claimDelivery(for: next), "interrupted take delivered")
+    clock.advance(3, includeCancelled: true)
+    precondition(delivered == [.transcribing, .disconnected])
+    take.invalidate()
+    let fresh = take.begin()!
+    precondition(take.opened(fresh) && take.drain(fresh) && take.transcribe(fresh))
+    precondition(
+        take.claimDelivery(for: fresh) && !take.claimDelivery(for: fresh), "duplicate claim")
+    precondition(take.delivered(fresh, copied: true))
+    let result = clock.jobs.last!.fire
+    let restart = take.begin()!
+    result()
+    clock.advance(29, includeCancelled: true)
+    precondition(delivered.count == 2 && take.stage == .starting)
+    clock.advance(1)
+    precondition(delivered.last == .opening && delivered.count == 3)
+    take.invalidate()
+    precondition(!take.opened(restart))
+    clock.advance(500, includeCancelled: true)
+    precondition(delivered.count == 3 && phases.last == .idle)
+    print("PASS deadline replacement, load budget, completion reuse and stale callbacks")
+}
