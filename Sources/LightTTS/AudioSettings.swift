@@ -16,16 +16,44 @@ final class AudioSettings: @unchecked Sendable {
 
     static func device(for uid: String, scope: AudioObjectPropertyScope) -> AudioDeviceID? {
         if uid.isEmpty { return defaultDevice(scope: scope) }
-        return deviceIDs.first { InputDevice.uid(of: $0) == uid }
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyTranslateUIDToDevice,
+            mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        let key = uid as CFString
+        var device = AudioDeviceID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout.size(ofValue: device))
+        let status = withUnsafePointer(to: key) {
+            AudioObjectGetPropertyData(
+                AudioObjectID(kAudioObjectSystemObject), &address, UInt32(MemoryLayout<CFString>.size),
+                $0, &size, &device)
+        }
+        if status == noErr, device != kAudioObjectUnknown, InputDevice.uid(of: device) == uid { return device }
+        // Some private aggregates are visible only in the caller's device list.
+        return enumerateDevices()?.first { InputDevice.uid(of: $0) == uid }
     }
-    static var deviceIDs: [AudioDeviceID] {
-        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-        var size: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size) == noErr else { return [] }
-        var devices = [AudioDeviceID](repeating: 0, count: Int(size) / MemoryLayout<AudioDeviceID>.size)
-        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &devices) == noErr else { return [] }
-        return Array(devices.prefix(Int(size) / MemoryLayout<AudioDeviceID>.size))
+
+    static func enumerateDevices() -> [AudioDeviceID]? {
+        let system = AudioObjectID(kAudioObjectSystemObject)
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        let stride = UInt32(MemoryLayout<AudioDeviceID>.stride)
+        // A hotplug can resize the list between these two HAL calls. Preserve
+        // the last published inventory if neither read returns a complete list.
+        for _ in 0..<2 {
+            var size: UInt32 = 0
+            guard AudioObjectGetPropertyDataSize(system, &address, 0, nil, &size) == noErr,
+                  size.isMultiple(of: stride) else { continue }
+            if size == 0 { return [] }
+            var ids = [AudioDeviceID](repeating: 0, count: Int(size / stride))
+            guard AudioObjectGetPropertyData(system, &address, 0, nil, &size, &ids) == noErr,
+                  size.isMultiple(of: stride), size / stride <= ids.count else { continue }
+            ids.removeLast(ids.count - Int(size / stride))
+            return ids
+        }
+        return nil
     }
+
     private static func defaultDevice(scope: AudioObjectPropertyScope) -> AudioDeviceID? {
         var address = AudioObjectPropertyAddress(mSelector: scope == kAudioDevicePropertyScopeInput ? kAudioHardwarePropertyDefaultInputDevice : kAudioHardwarePropertyDefaultOutputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
         var device: AudioDeviceID = 0; var size = UInt32(MemoryLayout<AudioDeviceID>.size)

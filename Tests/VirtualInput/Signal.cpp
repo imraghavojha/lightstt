@@ -2,6 +2,7 @@
 // Each input has a stable signature and shares a display name with another.
 #include <aspl/Driver.hpp>
 #include <atomic>
+#include <dispatch/dispatch.h>
 #include <cmath>
 #include <memory>
 #include <string>
@@ -56,6 +57,10 @@ public:
 };
 #endif
 
+#if LIGHTTTS_PROFILE
+#include "Profile.hpp"
+#endif
+
 std::shared_ptr<aspl::Driver> makeFixture() {
     auto context = std::make_shared<aspl::Context>();
     auto plugin = std::make_shared<aspl::Plugin>(context);
@@ -68,7 +73,11 @@ std::shared_ptr<aspl::Driver> makeFixture() {
         params.CanBeDefaultForSystemSounds = false;
         params.SampleRate = rate;
         params.ChannelCount = count;
+#if LIGHTTTS_PROFILE
+        auto device = std::make_shared<ProfileDevice>(context, params);
+#else
         auto device = std::make_shared<aspl::Device>(context, params);
+#endif
         device->AddStreamAsync(aspl::Direction::Input);
 #if __has_include("TestUtterance.inc")
         if (index == 5) {
@@ -81,12 +90,35 @@ std::shared_ptr<aspl::Driver> makeFixture() {
             device->SetIOHandler(std::make_shared<Input>(hz, rate, count));
         }
         plugin->AddDevice(device);
+        return device;
     };
-    add(0, 500, 16000, 1);
+    auto control = add(0, 500, 16000, 1);
     add(1, 1250, 48000, 2);
     add(2, 750, 8000, 1);
-    add(3, 875, 44100, 2);
+    auto profile = add(3, 875, 44100, 2);
     add(4, 0, 32000, 1);
+#if LIGHTTTS_PROFILE
+    std::weak_ptr<aspl::Plugin> publisher = plugin;
+    control->RegisterCustomProperty(0x6c747370,
+        [profile]() { return CFStringCreateCopy(kCFAllocatorDefault, profile->GetIsAlive() ? CFSTR("alive") : CFSTR("gone")); },
+        [profile, publisher](CFStringRef value) {
+            if (!value || CFGetTypeID(value) != CFStringGetTypeID()) return;
+            auto owner = profile;
+            auto service = publisher.lock();
+            if (!service) return;
+            auto command = CFStringCreateCopy(kCFAllocatorDefault, value);
+            // The HAL setter must return before notifying clients of an
+            // independent device change. Avoid reentering the host in SetProperty.
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+                // IsAlive is a driver property. The host still reports the
+                // device as alive until the plugin also withdraws it.
+                owner->switchTo(command);
+                if (CFEqual(command, CFSTR("sleep"))) service->RemoveDevice(owner);
+                if (CFEqual(command, CFSTR("wake"))) service->AddDevice(owner);
+                CFRelease(command);
+            });
+        });
+#endif
 #if __has_include("TestUtterance.inc")
     add(5, 0, 16000, 1);
 #endif

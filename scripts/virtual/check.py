@@ -5,10 +5,14 @@ from pathlib import Path
 
 assert os.environ["RUNNER_ENVIRONMENT"] == "github-hosted"
 assert subprocess.check_output(["sysctl", "-n", "hw.model"]).startswith(b"VirtualMac")
+profile = os.getenv("PROFILE") == "1"
 if len(sys.argv) == 2:
     app = Path(sys.argv[1]) / "Sources/LightTTS"
     for file in ["Exercise.swift", "Signature.swift"]:
         shutil.copy(Path("Tests/VirtualInput") / file, app)
+
+    if profile:
+        shutil.copy(Path("Tests/VirtualInput/Profile.swift"), app)
 
     def patch(file, tag, new):
         p = app / file
@@ -16,13 +20,30 @@ if len(sys.argv) == 2:
         assert data.count(tag) == 1
         p.write_text(data.replace(tag, new))
 
+    if profile:
+        patch(
+            "Exercise.swift",
+            "private var reported: AudioObjectID?",
+            """private var bytes = Data()
+    var captured:Data { lock.withLock { bytes } }
+    private var reported: AudioObjectID?""",
+        )
+        patch(
+            "Exercise.swift",
+            "result = row + [gap ? 1 : 0]",
+            """bytes = audio.withSamples { Data(buffer:$0) }
+            result = row + [gap ? 1 : 0]""",
+        )
+
     tag = "delegate?.catalogDidLoad()"
     patch(
         "LightTTSApp.swift",
         tag,
         tag
         + """
-            if let controller { Task { @MainActor in await SignalExercise.run(controller, menu: menu) } }""",
+            if let controller { Task { @MainActor in await SignalExercise.run(controller, menu: menu) } }""".replace(
+            "SignalExercise", "Profile" if profile else "SignalExercise"
+        ),
     )
     patch(
         "AppController.swift",
@@ -54,6 +75,8 @@ if len(sys.argv) == 2:
             SignalWitness.shared.drained(result,frames:source.testFrames,gap:source.testGap)
         }""",
     )
+    if profile:
+        patch("AudioCapture.swift", "if let source, !interrupted {", "if let source {")
     hal = "Platform/macOS/Capture/HALInput.swift"
     patch(
         hal,
@@ -69,7 +92,7 @@ if len(sys.argv) == 2:
     sys.exit(0)
 
 program = sys.argv[2]
-result = subprocess.run(
+result = subprocess.Popen(
     [
         program,
         "--ui-fixture",
@@ -83,16 +106,56 @@ result = subprocess.run(
         "Mini",
     ],
     env=dict(os.environ, VIRTUAL_RUNNER="yes", LIGHTTTS_TEST_MODEL="uninstalled"),
-    capture_output=True,
-    timeout=145,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.DEVNULL,
 )
+try:
+    stdout, _ = result.communicate(timeout=145)
+except subprocess.TimeoutExpired as exc:
+    # Keep the last verified fixture event, even on a deadlock. Only count
+    # known frame names from our own app. Never export a crash dump or stack.
+    for line in (exc.stdout or b"").splitlines():
+        if re.fullmatch(rb"LAB signals\.[a-z]+ \[[0-9, \-]+\]", line):
+            print(line.decode(), flush=True)
+    try:
+        report = Path(sys.argv[1]) / "hang.txt"
+        stack = subprocess.run(
+            ["sample", str(result.pid), "1", "-file", str(report)], capture_output=True, timeout=10
+        )
+        if stack.returncode == 0:
+            symbols = [
+                "AudioObjectGetPropertyData",
+                "AudioObjectSetPropertyData",
+                "AddPropertyListener",
+                "RemovePropertyListener",
+                "InputInventoryReader",
+                "Task.sleep",
+                "Profile.change",
+                "Profile.readback",
+                "Profile.lookupCost",
+                "InputCatalogue.refresh",
+                "InputDeviceDescriptor",
+                "SignalExercise.wait",
+                "CGEvent",
+                "dispatch_sync",
+                "mach_msg",
+                "Profile.run",
+            ]
+            summary = report.read_text(errors="replace")
+            print("LAB signals.stacks", [summary.count(k) for k in symbols], flush=True)
+    finally:
+        result.kill()
+        result.wait()
+    raise AssertionError("virtual input deadline") from None
 rows = [
-    line
-    for line in result.stdout.splitlines()
-    if re.fullmatch(rb"LAB signals\.[a-z]+ \[[0-9, \-]+\]", line)
+    line for line in stdout.splitlines() if re.fullmatch(rb"LAB signals\.[a-z]+ \[[0-9, \-]+\]", line)
 ]
 for line in rows:
     print(line.decode())
+if profile:
+    assert result.returncode == 0 and rows[-1] == b"LAB signals.profile [6, 0]", result.returncode
+    assert len([line for line in rows if line.startswith(b"LAB signals.recovered ")]) == 4
+    sys.exit(0)
 assert result.returncode == 0 and len(rows) == 41 and rows[-1] == b"LAB signals.totals [40, 0]", (
     result.returncode
 )
