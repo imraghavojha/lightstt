@@ -1,0 +1,56 @@
+"""Add observations to a disposable source tree, never to a distributed app."""
+from pathlib import Path
+from shutil import copyfile
+import sys
+
+root = Path(sys.argv[1]) / 'Sources/LightTTS'
+assert root.resolve() != Path('Sources/LightTTS').resolve()
+
+
+def replace(path, before, after):
+    path = root/path
+    code = path.read_text()
+    assert code.count(before) == 1, f'verify hook for {path.name}'
+    path.write_text(code.replace(before, after))
+
+
+def extend(path, code):
+    path = root/path
+    path.write_text(path.read_text() + '\n' + code)
+
+
+copyfile('Tests/Hosted/InteractionExercise.swift', root/'InteractionExercise.swift')
+replace('LightTTSApp.swift', 'delegate?.catalogDidLoad()', '''delegate?.catalogDidLoad()
+            if let controller {
+                Task { @MainActor in await HostedInteraction.exercise(controller, menu: menu) }
+            }''')
+replace('AppController.swift', 'self.isTestAudio ? nil : rawSamples', 'rawSamples')
+replace('AppController.swift',
+        'FileManager.default.temporaryDirectory.appendingPathComponent("LightTTS-Fixture", isDirectory: true)',
+        'URL(fileURLWithPath: ProcessInfo.processInfo.environment["LAB_HISTORY"]!, isDirectory: true)')
+extend('AppController.swift', '''extension AppController {
+    var exerciseLoaded: String? { modelSession.engine.snapshot.loaded?.modelID }
+}''')
+extend('Views/MenuBar/MenuBarController.swift', '''extension MenuBarController {
+    var exerciseWindow: NSWindow? { window }
+    func exerciseMenu() -> NSMenu {
+        menuNeedsUpdate(menu)
+        return menu
+    }
+}''')
+extend('InputDevices.swift', '''extension InputCatalogue {
+    func exerciseSet(_ devices: [InputDevice], default selected: InputDevice) {
+        available = devices
+        systemDefault = selected
+    }
+}''')
+replace('AudioCapture.swift', 'Thread.sleep(forTimeInterval: Double(buffer.frameLength) / 16000)',
+        '''if file.framePosition == file.length {
+                        DispatchQueue.main.async { HostedInteraction.ended += 1 }
+                    }
+                    Thread.sleep(forTimeInterval: Double(buffer.frameLength) / 16000)''')
+replace('HelperEngine.swift', 'LaunchTrace.mark("helper-request-write-end")',
+        '''LaunchTrace.mark("helper-request-write-end")
+                        if action == "transcribe" {
+                            DispatchQueue.main.async { HostedInteraction.sent() }
+                        }''')

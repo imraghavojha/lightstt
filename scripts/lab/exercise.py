@@ -1,0 +1,107 @@
+"""No speakers, online inference, TCC changes or output of clipboard contents."""
+import json
+import os
+from pathlib import Path
+import re
+import select
+import subprocess
+import sys
+import threading
+import time
+from fixtures import sound
+from resources import report, rounded, sample
+
+assert os.environ['GITHUB_ACTIONS'] == 'true'
+root = Path(sys.argv[1])
+app = Path('exercise.app/Contents').resolve()
+catalog = json.loads((root/'Sources/LightTTSCore/Resources/models.json').read_text())
+sound('short', 'The quick brown fox jumps over the lazy dog.')
+audio = Path('short.pcm').resolve()
+expected = {}
+for engine_id in ('whisper-tiny.en', 'parakeet-v3'):
+    model = next(m for m in catalog if m['id'] == engine_id)
+    assert model['engine'] in ('whisper', 'parakeet')
+    r, w = os.pipe()
+    with os.fdopen(r, 'rb') as responses:
+        helper = subprocess.Popen([str(app/'Helpers/LightTTSEngine')],
+                                  env=dict(os.environ, LIGHTTTS_REPLY_FD=str(w)),
+                                  pass_fds=(w,), stdin=subprocess.PIPE,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        os.close(w)
+        try:
+            for action, fields in [('warm', {'model': model}), ('transcribe', {'audio': str(audio)})]:
+                helper.stdin.write(json.dumps(dict(action=action, id=action, **fields)).encode()+b'\n')
+                helper.stdin.flush()
+                assert select.select([responses], [], [], 120)[0], 'reference timeout'
+                result = json.loads(responses.readline())
+                assert result['id'] == action and not result.get('error')
+            assert result.get('text', '').strip(), 'empty reference'
+            expected[engine_id] = result['text']
+        finally:
+            helper.stdin.close()
+            assert helper.wait(timeout=30) == 0
+out = Path('expected.json').resolve()
+out.write_text(json.dumps(expected))
+required = ['ready', 'capture', 'switch-at-stop', 'switch-in-flight', 'concurrent-history',
+            'cancel-inference', 'recovery', *(f'cancels-{n}' for n in range(200, 1001, 200)),
+            'devices', 'menu-settings-input', 'settings-1', 'settings-2', 'settings-3', 'quit']
+env = dict(os.environ, EXPECTED=str(out), PCM=str(audio),
+           LIGHTTTS_TEST_AUDIO=str(Path('short.wav').resolve()), LIGHTTTS_TEST_PASTE='1',
+           LAB_HISTORY=str(Path('history').resolve()))
+env.pop('LIGHTTTS_TEST_MODEL', None)
+child = subprocess.Popen([str(app/'MacOS/LightTTS')], env=env, stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, bufsize=0)
+errors = []
+
+
+def consume():
+    # Keep only the source filename and line of a trap. No native messages.
+    for line in child.stderr:
+        for match in re.finditer(rb'([a-zA-Z]+\.swift):([0-9]+)', line):
+            errors.append((match[1].decode(), int(match[2])))
+
+
+def workers():
+    pids = subprocess.run(['pgrep', '-P', str(child.pid)], capture_output=True)
+    assert pids.returncode in (0, 1)
+    return [int(pid) for pid in pids.stdout.split()]
+
+
+threading.Thread(target=consume, daemon=True).start()
+seen = set()
+try:
+    for stage in required:
+        limit = time.monotonic() + 150
+        while True:
+            assert select.select([child.stdout], [], [], max(0, limit-time.monotonic()))[0], stage
+            line = child.stdout.readline()
+            assert line, 'unexpected termination before ' + stage
+            if line.startswith(b'CHECK '):
+                assert line.strip() == b'CHECK '+stage.encode(), 'unexpected transition'
+                break
+        if stage == 'quit':
+            break
+        pids = workers()
+        seen.update(pids)
+        report('exercise.' + stage, {'app': rounded(sample(child.pid)), 'children': len(pids)})
+        if stage.startswith('cancels-'):
+            assert len(pids) == 1, 'extra resident helper or missing model'
+            report('exercise.worker.' + stage, rounded(sample(pids[0])))
+    assert child.wait(timeout=30) == 0
+    for pid in seen:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            continue
+        raise AssertionError('left a child running')
+    data = json.loads(Path('history/history.json').read_text())
+    assert len(data) == 3
+    assert all(item['text'] == expected['whisper-tiny.en'] for item in data)
+    assert len(list(Path('history/Recordings').glob('*.wav'))) == 3
+    report('exercise.passed', dict(cancels=1000, rewrites=1, saved=3, model_count=2, orphaned=0))
+finally:
+    if child.poll() is None:
+        child.kill()
+        child.wait(timeout=10)
+    if errors:
+        report('exercise.fault_locations', errors[-3:])
