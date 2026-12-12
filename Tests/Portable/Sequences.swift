@@ -150,6 +150,7 @@ struct Sequences {
             await sim.reply(old)
             await sim.reply(active, cancelDuring: seed.isMultiple(of: 3))
             try checkMedia(seed % 5)
+            try await exerciseBoundaries(seed: seed, scheduler: sim)
             let sequence = (0..<36).map { _ in rng.next(15) }
             precondition(unique.insert(sequence).inserted)
             for event in sequence {

@@ -21,7 +21,10 @@ import LightTTSRuntime
         if visible { panel?.orderFrontRegardless() }
     }
 
-    func setLevel(_ value: Float) { hud?.setLevel(value) }
+    func setLevel(_ value: Float) {
+        if visible { hud?.setLevel(value) }
+    }
+    func setSignal(_ signal: InputHealth.Signal) { hud?.setSignal(signal) }
 
     func hide(animated: Bool = false) {
         panelHide?.cancel()

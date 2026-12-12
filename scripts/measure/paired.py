@@ -10,6 +10,7 @@ import struct
 import statistics
 import subprocess
 import time
+import threading
 import wave
 
 assert os.environ['GITHUB_ACTIONS'] == 'true'
@@ -106,6 +107,7 @@ class App:
         marker = Path(name+'.ready').resolve()
         marker.unlink(missing_ok=True)
         env = dict(os.environ, LIGHTTTS_TEST_AUDIO=str(Path('in.wav').resolve()),
+                   LIGHTTTS_CONTROL_PCM=str(Path('control.pcm').resolve()),
                    LIGHTTTS_TEST_PASTE='1', LIGHTTTS_TEST_MODEL='whisper-tiny.en',
                    LIGHTTTS_LAUNCH_MARKER=str(marker), LIGHTTTS_TRACE='1')
         self.launch = clock()
@@ -119,6 +121,12 @@ class App:
         self.ready = (clock()-self.launch)*1000
         self.helper = None
         self.rows = []
+        self.peak = 0
+        self.sampling = threading.Event()
+
+    def sample_memory(self):
+        while not self.sampling.wait(.05):
+            self.peak = max(self.peak, sum(row[4] for row in self.sample()))
 
     def sample(self):
         return [usage(self.p.pid), usage(self.helper)]
@@ -129,7 +137,11 @@ class App:
         count = probe.boardCount()
         pos = self.log.stat().st_size
         probe.toggle(self.bundle)
-        time.sleep(duration + .65)
+        time.sleep(duration)
+        deadline = clock()+30
+        while 'fixture-eof' not in self.stages(pos):
+            assert self.p.poll() is None and clock()<deadline, 'missing final frame'
+            time.sleep(.01)
         if not self.helper:
             pids = children(self.p.pid)
             assert len(pids)==1, 'unexpected helper count'
@@ -144,13 +156,16 @@ class App:
                 report('delivery failed after stages',list(self.stages(pos)))
                 raise RuntimeError('missing clipboard delivery')
             time.sleep(.001)
-        assert text.value == reference, 'rendered output differs from full direct helper output'
+        if text.value != reference:
+            changed[self.name] += 1
         if re.findall(rb'\w+', text.value.lower()) != b'the quick brown fox jumps over the lazy dog'.split():
             failures[self.name] += 1
         observed = probe.boardCount()
         time.sleep(.20)
         assert probe.boardCount()==observed, 'unexpected pasteboard changes'
         t = self.stages(pos)
+        if 'pcm-verified' not in t:
+            pcm_failures[self.name] += 1
         assert children(self.p.pid)==[self.helper]
         inference = (t['helper-inference-end']-t['helper-inference-start'])*scale/1e6
         total = (rendered-t['stop-enter'])*scale/1e6
@@ -172,15 +187,18 @@ class App:
 
 cold = {'main':[], 'candidate':[]}
 failures = dict.fromkeys(cold,0)
+changed = dict.fromkeys(cold,0)
+pcm_failures = dict.fromkeys(cold,0)
 reference = reference_output('main')
 assert reference == reference_output('candidate'), 'different direct inference content'
 for i in range(4):
     pair = {}
     for name in list(cold)[::1 if i%2==0 else -1]:
         app = App(name)
-        value = app.take()
-        assert reference == value, 'content differs'
+        app.take()
+        report(name+' cold PCM/text/word failures so far',[pcm_failures[name],changed[name],failures[name]])
         cold[name].append(app.rows.pop())
+        report(name+' cold app/helper CPU ms',[round(row[0],3) for row in app.sample()])
         if i<3:
             app.quit()
         else:
@@ -188,25 +206,43 @@ for i in range(4):
 for name,rows in cold.items():
     report(name+' cold ready,inference,service-overhead,other,render,noninference ms',percentiles(rows))
 starts = {k:a.sample() for k,a in pair.items()}
+monitors = [threading.Thread(target=a.sample_memory,daemon=True) for a in pair.values()]
+for monitor in monitors:
+    monitor.start()
 for i in range(20):
     for app in list(pair.values())[::1 if i%2==0 else -1]:
-        assert app.take()==reference, 'content differs'
+        app.take()
+for app in pair.values():
+    app.sampling.set()
+for monitor in monitors:
+    monitor.join()
 report('word-check failures',failures)
+report('PCM mismatches',pcm_failures)
+report('direct helper vs rendered mismatches',changed)
 for name,app in pair.items():
+    report(name+' sampled concurrent peak MiB',app.peak)
     report(name+' warm ready,inference,service-overhead,other,render,noninference ms',percentiles(app.rows))
     report(name+' per input minute CPUms,irq,pkg,mJ,endMiB,maxMiB app/helper/sum',
            measurements(starts[name],app.sample(),60/(duration*len(app.rows))))
     assert app.log.read_bytes().count(b'LightTTS trace: helper-inference-end ') == 21
     assert app.log.read_bytes().count(b'LightTTS trace: model-load-start ') == 1
 # One uninterrupted interval for each process. No polling inside this interval.
+control = subprocess.Popen(['/bin/sleep','610'])
+time.sleep(.25)
+floor = usage(control.pid)
 starts = {k:a.sample() for k,a in pair.items()}
 t0 = clock()
 time.sleep(600)
 ends = {k:a.sample() for k,a in pair.items()}
 report('idle seconds',clock()-t0)
+report('sleep control delta', measurements([floor],[usage(control.pid)])[0])
+control.terminate()
+control.wait()
 for name,app in pair.items():
     assert children(app.p.pid)==[app.helper]
     report(name+' idle CPUms,irq,pkg,mJ,endMiB,maxMiB app/helper/sum',measurements(starts[name],ends[name]))
     app.quit()
 
+assert not any(pcm_failures.values()), 'not all model inputs match'
+assert not any(changed.values()), 'rendered output differs from full direct helper output'
 assert not any(failures.values()), 'incomplete or extra words vs synthetic script'

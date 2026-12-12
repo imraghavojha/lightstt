@@ -9,7 +9,7 @@ python3 scripts/architecture.py
 scripts/test-audio-processing.sh
 files=()
 while IFS= read -r file; do files+=("$file"); done < <(find Sources/LightTTSRuntime -name '*.swift' ! -name TranscriptPasteboardItem.swift | sort)
-files+=(Sources/LightTTS/MediaPauseSession.swift Tests/Portable/Sequences.swift)
+files+=(Sources/LightTTS/MediaPauseSession.swift Tests/Portable/*.swift)
 swiftc -parse-as-library "${files[@]}" -o "$tmp/sequence"
 python3 - "$tmp/sequence" <<'PY'
 import subprocess, sys

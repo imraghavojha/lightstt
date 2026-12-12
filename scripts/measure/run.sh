@@ -9,7 +9,7 @@ git worktree add --detach "$tmp/main" "$base"
 mv "$tmp/main/Sources/LightTTSEngine/main.swift" "$tmp/main/Sources/LightTTSEngine/Helper.swift"
 scripts/ci-model.sh
 clang -O2 -fobjc-arc -dynamiclib -framework AppKit -framework QuartzCore scripts/measure/probe.m -o "$tmp/probe.dylib"
-say -v Samantha -r 155 -o "$tmp/in.aiff" 'The quick brown fox jumps over the lazy dog.'
+say -v Daniel -r 140 -o "$tmp/in.aiff" 'The quick brown fox jumps over the lazy dog.'
 afconvert "$tmp/in.aiff" "$tmp/in.wav" -f WAVE -d LEI16@16000 -c 1
 for name in main candidate; do
     src="$tmp/main"
@@ -21,6 +21,7 @@ for name in main candidate; do
         cp -R Sources "$src/Sources"
         diff -qr Sources "$src/Sources"
     fi
+    python3 scripts/measure/observe.py "$src"
     app="$tmp/$name.app"
     LIGHTTTS_APP_OUTPUT="$app" LIGHTTTS_TEST_ADHOC=1 "$src/scripts/build-app.sh"
     /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.lighttts.measure.$name" "$app/Contents/Info.plist"

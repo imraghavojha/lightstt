@@ -135,7 +135,11 @@ import IOKit.ps
                     if (try? FileManager.default.copyItem(at: URL(fileURLWithPath: source), to: directory.appendingPathComponent(name))) != nil { sample.audioFile = name; if let samples = try? AudioFileReader.read(URL(fileURLWithPath: source)) { sample.segments = AudioProcessing.speechSegments(samples); sample.waveform = AudioProcessing.waveform(samples) } }
                 }
                 self.history = [sample, HistoryEntry(text: "Another example recording, shown here with enough text to wrap onto a second line.", date: Date()), HistoryEntry(text: "An earlier example transcription.", date: Calendar.current.date(byAdding: .day, value: -1, to: Date())!)]
-            } else { self.history = data.1; self.pruneHistory() }
+            } else {
+                let existing = Set(self.history.map(\.id))
+                self.history = Array((self.history + data.1.filter { !existing.contains($0.id) }).prefix(500))
+                self.pruneHistory()
+            }
             if CommandLine.arguments.contains("--history-detail") { self.selectedHistory = self.history.first }
             LaunchTrace.mark("catalog-ready"); self.onCatalogReady?()
             if self.onACPower && !CommandLine.arguments.contains("--ui-fixture") { self.warmSelected() }
@@ -320,6 +324,7 @@ import IOKit.ps
         inputHealth?.receive(level: level, now: ProcessInfo.processInfo.systemUptime)
         popup.setLevel(level)
         guard let signal = inputHealth?.signal, previous != signal else { return }
+        popup.setSignal(signal)
         let silent = signal == .silent
         inputStatus = route.name + (silent ? " · Silent samples" : " · Receiving audio")
         Diagnostics.shared.record(silent ? .silent : .receiving)
@@ -593,6 +598,7 @@ import IOKit.ps
 
     private func showPanel() {
         popup.show(state: state, message: message, copiedToClipboard: copiedToClipboard)
+        if let signal = inputHealth?.signal { popup.setSignal(signal) }
     }
     func pruneHistory() { guard historyMigration == nil else { return }; let days = UserDefaults.standard.integer(forKey: "historyRetentionDays"); if days > 0, let cutoff = Calendar.current.date(byAdding: .day, value: -days, to: Date()) { let removed = history.filter { $0.date < cutoff }; deleteRecordings(removed); history.removeAll { $0.date < cutoff }; if !removed.isEmpty { saveHistory() } } }
     func refreshLoginStatus() { loginEnabled = SMAppService.mainApp.status == .enabled }

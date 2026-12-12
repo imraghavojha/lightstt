@@ -31,6 +31,11 @@ public actor WhisperCppEngine: TranscriptionEngine {
         var performanceCores: Int32 = 0
         var size = MemoryLayout<Int32>.size
         if sysctlbyname("hw.perflevel0.physicalcpu", &performanceCores, &size, nil, 0) == 0, performanceCores > 0 { params.n_threads = performanceCores }
+        // On three-core systems the third worker competes with audio and UI work.
+        // Keep the platform selection elsewhere. See scripts/measure/threads.sh.
+        if ProcessInfo.processInfo.activeProcessorCount == 3 && params.n_threads == 3 {
+            params.n_threads = 2
+        }
         let flag = CancellationFlag()
         params.abort_callback = { pointer in
             guard let pointer else { return false }

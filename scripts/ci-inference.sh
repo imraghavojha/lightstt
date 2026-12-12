@@ -7,6 +7,6 @@ trap 'rm -rf "$tmp"' EXIT
 say -o "$tmp/speech.aiff" 'Hello from LightTTS.'
 afconvert "$tmp/speech.aiff" "$tmp/speech.wav" -f WAVE -d LEI16@16000 -c 1
 python3 scripts/test-helper-cloud.py "$(swift build --show-bin-path)/LightTTSEngine" "$tmp/speech.wav"
-say -v Samantha -r 155 -o "$tmp/regression.aiff" 'The quick brown fox jumps over the lazy dog.'
+say -v Daniel -r 140 -o "$tmp/regression.aiff" 'The quick brown fox jumps over the lazy dog.'
 afconvert "$tmp/regression.aiff" "$tmp/regression.wav" -f WAVE -d LEI16@16000 -c 1
 python3 scripts/test-helper-transcription.py "$(swift build --show-bin-path)/LightTTSEngine" "$tmp/regression.wav"
