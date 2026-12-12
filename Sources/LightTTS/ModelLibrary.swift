@@ -11,6 +11,16 @@ import SwiftUI
     private(set) var modelOperation: String? { willSet { onChange?() } }
     let modelProgress = ModelProgress()
     private var downloadTask: Task<Void, Never>?
+    private var revision: UInt64 = 0
+    private(set) var removing: String?
+
+    func installed(_ id: String) -> Model? {
+        guard removing != id, let model = models.first(where: { $0.id == id }),
+            ModelStore.exists(model)
+        else { return nil }
+        return model
+    }
+
     var onChange: (() -> Void)?
     var onMessage: ((String) -> Void)?
     var canDelete: ((String) -> Bool)?
@@ -257,15 +267,20 @@ import SwiftUI
     func deleteModel(_ model: Model) {
         guard busyModel == nil else { return }
         guard canDelete?(model.id) != false else {
-            message = "This model is transcribing a recording. Try again when it finishes."
+            message = "This model is in use. Try again when the recording finishes."
             return
         }
+        removing = model.id
         busyModel = model.id
         modelOperation = "Deleting model…"
         Task {
             do {
                 try await Task.detached(priority: .userInitiated) {
-                    if ModelStore.exists(model) { try ModelStore.delete(model) }
+                    if ["cloud", "apple"].contains(model.engine)
+                        || FileManager.default.fileExists(atPath: ModelStore.path(model).path)
+                    {
+                        try ModelStore.delete(model)
+                    }
                 }.value
                 if model.id.hasPrefix("custom-") {
                     models.removeAll { $0.id == model.id }
@@ -275,10 +290,10 @@ import SwiftUI
                 }
                 if UserDefaults.standard.string(forKey: "selectedModel") == model.id {
                     UserDefaults.standard.set(ModelDefaults.selectedModel, forKey: "selectedModel")
-                    onInvalidation?(nil)
                 }
                 onInvalidation?(model.id)
             } catch { message = error.localizedDescription }
+            removing = nil
             busyModel = nil
             modelOperation = nil
             onChange?()
@@ -286,16 +301,23 @@ import SwiftUI
     }
     func cancelDownload() { downloadTask?.cancel() }
 
-    func download(_ model: Model) {
+    typealias Transfer = @MainActor (Model, @escaping @Sendable (Double) -> Void) async throws ->
+        Void
+
+    func download(_ model: Model, using transfer: @escaping Transfer = ModelStore.download) {
         guard busyModel == nil else { return }
+        revision &+= 1
+        let token = revision
         busyModel = model.id
         modelProgress.value = 0
         downloadTask = Task {
             do {
-                try await ModelStore.download(model) { [weak self] value in
+                try await transfer(model) { [weak self] value in
                     Task { @MainActor in
-                        guard self?.busyModel == model.id else { return }
-                        self?.modelProgress.value = value
+                        guard let self, revision == token, downloadTask?.isCancelled == false,
+                            value.isFinite, value > modelProgress.value
+                        else { return }
+                        modelProgress.value = min(value, 1)
                     }
                 }
             } catch is CancellationError { message = "Download canceled. You can resume it." } catch
