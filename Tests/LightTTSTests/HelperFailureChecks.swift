@@ -88,6 +88,14 @@ enum LaunchTrace { static func mark(_ text: String) {} }
         catch { precondition(error.localizedDescription.contains("timed out")) }
         try await Task.sleep(nanoseconds: 1_500_000_000)
         precondition(!helper.isRunning, "hung helper must be killed")
+        let blocked = try HelperEngine(executableURL: url, warmTimeout: 0.2)
+        let writeStart = ProcessInfo.processInfo.systemUptime
+        do {
+            _ = try await blocked.request(action: "warm", language: String(repeating: "x", count: 2_000_000))
+            fatalError("expected blocked write timeout")
+        } catch { precondition(error.localizedDescription.contains("timed out")) }
+        precondition(ProcessInfo.processInfo.systemUptime - writeStart < 3)
+        print("blocked helper request write bounded")
         let next = try HelperEngine(executableURL: url, warmTimeout: 30)
         let task = Task { try await next.request(action: "warm") }
         try await Task.sleep(nanoseconds: 100_000_000); task.cancel()
@@ -102,7 +110,9 @@ enum LaunchTrace { static func mark(_ text: String) {} }
         do {
             let file = try AVAudioFile(forWriting: wav, settings: format.settings)
             let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 160000)!
-            buffer.frameLength = 160000; try file.write(from: buffer)
+            buffer.frameLength = 160000
+            buffer.floatChannelData![0].initialize(repeating: 0, count: 160000)
+            try file.write(from: buffer)
         }
         setenv("LIGHTTTS_TEST_AUDIO", wav.path, 1)
         UserDefaults.standard.set(false, forKey: "pushToTalk")
@@ -133,6 +143,7 @@ enum LaunchTrace { static func mark(_ text: String) {} }
         precondition(controller.history.contains(where: { $0.id == first.id }), "new session cancellation must not discard delivered history")
         let second = HistoryEntry(text: "later", date: first.date.addingTimeInterval(1))
         UserDefaults.standard.set(false, forKey: "closeAfterTranscription")
+        controller.showPreviewState("processing")
         controller.commitDelivered(second, samples: nil, warning: nil, copied: true)
         precondition(controller.history.first?.id == second.id)
         precondition(controller.state == "done" && controller.copiedToClipboard && controller.recordingPanelVisible, "copy-only completion must show feedback when close-after is disabled")
@@ -143,6 +154,7 @@ enum LaunchTrace { static func mark(_ text: String) {} }
         controller.historyPreparationHook = nil
         let third = HistoryEntry(text: "kept", date: first.date.addingTimeInterval(2))
         UserDefaults.standard.set(true, forKey: "closeAfterTranscription")
+        controller.showPreviewState("processing")
         controller.commitDelivered(third, samples: [Float](repeating: 0.3, count: 32000), warning: nil, copied: false)
         precondition(controller.state == "idle" && !controller.recordingPanelVisible, "close-after must dismiss completion")
         var terminationReplies: [Bool] = []
@@ -166,6 +178,9 @@ enum LaunchTrace { static func mark(_ text: String) {} }
         print("delayed history delivery, new session, migration guard, deletion and quit checks passed")
         controller.start()
         precondition(controller.state == "recording" && controller.recordingPanelVisible)
+        precondition(controller.recordingPanelJoinsSpaces)
+        NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        precondition(controller.recordingPanelVisible)
         UserDefaults.standard.set("None", forKey: "recordingWindow")
         controller.refreshRecordingWindow()
         precondition(controller.state == "recording" && !controller.recordingPanelVisible, "None must hide the panel without stopping capture")
@@ -188,6 +203,15 @@ enum LaunchTrace { static func mark(_ text: String) {} }
             controller.cancel()
             precondition(controller.state == "idle" && !controller.recordingPanelVisible, "cancel must dismiss \(sessionState)")
         }
+        controller.start()
+        try await Task.sleep(nanoseconds: 750_000_000)
+        controller.stop()
+        precondition(controller.state == "error" && controller.message.contains("silent"), "silent samples are distinct from missing input")
+        controller.cancel()
+        controller.start()
+        precondition(controller.state == "recording", "capture must recover after silence")
+        controller.cancel()
+        print("silent WAV and restart passed")
         controller.fail("Test failure")
         precondition(controller.state == "error" && controller.recordingPanelVisible && controller.recordingPanelTransparent)
         try await Task.sleep(nanoseconds: 4_300_000_000)

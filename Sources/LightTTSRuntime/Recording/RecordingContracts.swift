@@ -56,10 +56,16 @@ public struct RecordingSnapshot: Equatable, Sendable {
 }
 
 @MainActor
-public protocol RecordingControlling: StateSource where Snapshot == RecordingSnapshot {
+public protocol RecordingActions: AnyObject {
+    var snapshot: RecordingSnapshot { get }
     func start(trigger: RecordingTrigger)
     func stop()
     func cancel()
+}
+
+@MainActor
+public protocol RecordingControlling: StateSource, RecordingActions
+where Snapshot == RecordingSnapshot {
     func dismissResult()
     func beginShutdown()
     func finishShutdown() async

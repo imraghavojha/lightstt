@@ -7,28 +7,24 @@ final class AudioSettings: @unchecked Sendable {
     private let gate = MediaGate()
     private let sessionQueue = DispatchQueue(label: "com.lighttts.audio-session")
     private var volumeSession: OutputVolumeSession?
-    private var warnedAboutAutomation = false
+    private var boosted: (device: AudioDeviceID, original: Float, applied: Float)?
     private let pauseSession: MediaPauseSession
     init(media: (any MediaControlling)? = nil) {
         pauseSession = MediaPauseSession(controller: (ProcessInfo.processInfo.environment["LIGHTTTS_TEST_AUDIO"] ?? "").isEmpty ? (media ?? SystemMediaController(gate: gate)) : NoopMediaController())
     }
-    private let volumeQueue = DispatchQueue(label: "com.lighttts.volume")
+
 
     static func device(for uid: String, scope: AudioObjectPropertyScope) -> AudioDeviceID? {
         if uid.isEmpty { return defaultDevice(scope: scope) }
+        return deviceIDs.first { InputDevice.uid(of: $0) == uid }
+    }
+    static var deviceIDs: [AudioDeviceID] {
         var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
         var size: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size) == noErr else { return nil }
+        guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size) == noErr else { return [] }
         var devices = [AudioDeviceID](repeating: 0, count: Int(size) / MemoryLayout<AudioDeviceID>.size)
-        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &devices) == noErr else { return nil }
-        for device in devices {
-            var property = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyDeviceUID, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-            var value: CFString = "" as CFString
-            var length = UInt32(MemoryLayout<CFString>.size)
-            let status = withUnsafeMutablePointer(to: &value) { pointer in AudioObjectGetPropertyData(device, &property, 0, nil, &length, pointer) }
-            if status == noErr, value as String == uid { return device }
-        }
-        return nil
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &devices) == noErr else { return [] }
+        return Array(devices.prefix(Int(size) / MemoryLayout<AudioDeviceID>.size))
     }
     private static func defaultDevice(scope: AudioObjectPropertyScope) -> AudioDeviceID? {
         var address = AudioObjectPropertyAddress(mSelector: scope == kAudioDevicePropertyScopeInput ? kAudioHardwarePropertyDefaultInputDevice : kAudioHardwarePropertyDefaultOutputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
@@ -76,7 +72,13 @@ final class AudioSettings: @unchecked Sendable {
     private func beginSession(options: DuckingOptions?) -> String? {
         let defaults = UserDefaults.standard
         let testAudio = !(ProcessInfo.processInfo.environment["LIGHTTTS_TEST_AUDIO"] ?? "").isEmpty
-        if !testAudio, options?.increaseMicrophoneVolume ?? defaults.bool(forKey: "increaseMicVolume"), let input = Self.device(for: defaults.string(forKey: "inputDeviceUID") ?? "", scope: kAudioDevicePropertyScopeInput) { _ = Self.volume(input, scope: kAudioDevicePropertyScopeInput, set: 1) }
+        if !testAudio, options?.increaseMicrophoneVolume ?? defaults.bool(forKey: "increaseMicVolume"),
+           let input = options?.inputDevice ?? Self.device(for: defaults.string(forKey: "inputDeviceUID") ?? "", scope: kAudioDevicePropertyScopeInput),
+           let original = Self.volume(input, scope: kAudioDevicePropertyScopeInput), original < 1,
+           Self.volume(input, scope: kAudioDevicePropertyScopeInput, set: 1) != nil,
+           let applied = Self.volume(input, scope: kAudioDevicePropertyScopeInput), applied == 1 {
+            boosted = (input, original, applied)
+        }
         let mode: String
         switch options?.mode {
         case .pause: mode = "Pause"
@@ -86,39 +88,48 @@ final class AudioSettings: @unchecked Sendable {
         case nil: mode = defaults.string(forKey: "recordingSound") ?? "Pause"
         }
         if mode == "Pause" {
+            Diagnostics.shared.record(.pauseRequested)
             do { try pauseSession.begin() }
             catch {
-                if !testAudio { applyOutputVolume(factor: 0) }
-                if !warnedAboutAutomation {
-                    warnedAboutAutomation = true
-                    return "Media muted. Check player availability and Automation permission in Settings."
-                }
-                return nil
+                Diagnostics.shared.record(.pauseUnconfirmed)
+                let muted = !testAudio && applyOutputVolume(factor: 0)
+                return muted ? "Pause unconfirmed. Output muted for this recording." : "Could not verify pause or mute. Check Automation permission."
             }
         }
-        if ["Mute", "Lower"].contains(mode), !testAudio {
-            applyOutputVolume(factor: mode == "Mute" ? 0 : 0.3)
+        if ["Mute", "Lower"].contains(mode), !testAudio, !applyOutputVolume(factor: mode == "Mute" ? 0 : 0.3) {
+            return "Could not verify output volume."
         }
         return nil
     }
-    private func applyOutputVolume(factor: Float) {
-        volumeQueue.async { [self] in
-            guard let device = Self.defaultDevice(scope: kAudioDevicePropertyScopeOutput) else { return }
-            let session = OutputVolumeSession(controller: SystemOutputVolume(device: device)); self.volumeSession = session
-            session.begin(factor: factor)
-        }
+    private func applyOutputVolume(factor: Float) -> Bool {
+        guard gate.operationIsActive(), let device = Self.defaultDevice(scope: kAudioDevicePropertyScopeOutput) else { return false }
+        let session = OutputVolumeSession(controller: SystemOutputVolume(device: device))
+        volumeSession = session
+        let observed = session.begin(factor: factor)
+        Diagnostics.shared.record(observed ? .volumeChanged : .volumeUnconfirmed)
+        return observed
     }
     func end() {
         let token = gate.stop()
         sessionQueue.async { [self] in gate.setOperation(token); endSession() }
     }
     private func endSession() {
-        volumeQueue.async { [self] in
-            self.volumeSession?.end(); self.volumeSession = nil
+        switch volumeSession?.end() {
+        case .restored: Diagnostics.shared.record(.volumeRestored)
+        case .userAdjusted: Diagnostics.shared.record(.volumeAdjusted)
+        case .unconfirmed: Diagnostics.shared.record(.volumeUnconfirmed)
+        case .unchanged, nil: break
         }
+        volumeSession = nil
+        if let boosted, Self.volume(boosted.device, scope: kAudioDevicePropertyScopeInput) == boosted.applied {
+            _ = Self.volume(boosted.device, scope: kAudioDevicePropertyScopeInput, set: boosted.original)
+        }
+        boosted = nil
         pauseSession.end()
     }
-    func waitForRestoration() async { await withCheckedContinuation { continuation in sessionQueue.async { [self] in volumeQueue.async { continuation.resume() } } } }
+    func waitForRestoration() async {
+        await withCheckedContinuation { continuation in sessionQueue.async { continuation.resume() } }
+    }
     static func cue(start: Bool) {
         guard (ProcessInfo.processInfo.environment["LIGHTTTS_TEST_AUDIO"] ?? "").isEmpty else { return }
         let defaults = UserDefaults.standard
@@ -137,7 +148,13 @@ private struct SystemOutputVolume: OutputVolumeControlling {
 private final class SystemMediaController: MediaControlling {
     let gate: MediaGate
     private let intent = MediaIntentTracker()
-    private lazy var playerFallback = PlayerMediaController(players: SystemPlayerController(), gate: gate)
+    private lazy var players = SystemPlayerController()
+    private lazy var playerFallback: PlayerMediaController = {
+        let controller = PlayerMediaController(players: players, gate: gate) { Thread.sleep(forTimeInterval: 0.05) }
+        controller.onUnconfirmedResume = { Diagnostics.shared.record(.resumeUnconfirmed) }
+        controller.onObservedResume = { Diagnostics.shared.record(.resumeObserved) }
+        return controller
+    }()
     private var observers: [NSObjectProtocol] = []
     private static let framework = dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_LAZY)
     private typealias IsPlaying = @convention(c) (DispatchQueue, @escaping @convention(block) (Bool) -> Void) -> Void
@@ -145,25 +162,20 @@ private final class SystemMediaController: MediaControlling {
     private typealias GetBundle = @convention(c) (UnsafeRawPointer) -> Unmanaged<CFString>?
     private typealias SendCommand = @convention(c) (UInt32, CFDictionary?) -> Bool
     private typealias RegisterNotifications = @convention(c) (DispatchQueue) -> Void
-    init(gate: MediaGate) {
-        self.gate = gate
+    init(gate: MediaGate) { self.gate = gate }
+    private func observeNowPlaying() {
+        guard observers.isEmpty else { return }
         guard let handle = Self.framework, let symbol = dlsym(handle, "MRMediaRemoteRegisterForNowPlayingNotifications") else { return }
         let center = NotificationCenter.default
         observers.append(center.addObserver(forName: Notification.Name("kMRMediaRemoteNowPlayingApplicationIsPlayingDidChangeNotification"), object: nil, queue: nil) { [intent] notification in
-            if ProcessInfo.processInfo.environment["LIGHTTTS_TRACE"] == "1" { NSLog("LIGHTTTS_TRACE media playback notification %@", String(describing: notification.userInfo)) }
             intent.playbackChanged(notification.userInfo?["kMRMediaRemoteNowPlayingApplicationIsPlayingUserInfoKey"] as? Bool)
         })
         observers.append(center.addObserver(forName: Notification.Name("kMRMediaRemoteNowPlayingApplicationDidChangeNotification"), object: nil, queue: nil) { [intent] _ in
-            if ProcessInfo.processInfo.environment["LIGHTTTS_TRACE"] == "1" { NSLog("LIGHTTTS_TRACE media player notification") }
             intent.playerChanged()
         })
         unsafeBitCast(symbol, to: RegisterNotifications.self)(DispatchQueue.global())
     }
     deinit { for observer in observers { NotificationCenter.default.removeObserver(observer) } }
-    private func trace(_ message: String) {
-        if ProcessInfo.processInfo.environment["LIGHTTTS_TRACE"] == "1" { NSLog("LIGHTTTS_TRACE media %@", message) }
-    }
-
     private func target() -> String? {
         guard let handle = Self.framework,
               let querySymbol = dlsym(handle, "MRMediaRemoteGetNowPlayingClient"),
@@ -199,10 +211,6 @@ private final class SystemMediaController: MediaControlling {
         guard apps.count == 1, let app = apps.first, let launch = app.launchDate else { return nil }
         return [bundle, String(app.processIdentifier), String(launch.timeIntervalSince1970)]
     }
-    // macOS 15.4+ hides MediaRemote state from non-Apple processes and ignores
-    // their commands. Apple's osascript can still read Now Playing, and the
-    // Play/Pause media key (what F8 sends) still reaches any player.
-    private static let keyMarker = "media-key"
     private enum NowPlaying { case unavailable, idle, player(bundle: String, pid: String, playing: Bool) }
     private static let nowPlayingScript = """
         ObjC.import('Foundation');
@@ -230,74 +238,62 @@ private final class SystemMediaController: MediaControlling {
         guard let bundle = json["bundle"] as? String, !bundle.isEmpty, let pid = json["pid"] as? NSNumber else { return .idle }
         return .player(bundle: bundle, pid: pid.stringValue, playing: json["playing"] as? Bool == true)
     }
-    private func pressPlayPause() -> Bool {
-        guard AXIsProcessTrusted() else { return false }
-        for down in [true, false] {
-            let data1 = (Int(NX_KEYTYPE_PLAY) << 16) | ((down ? 0xa : 0xb) << 8)
-            let event = NSEvent.otherEvent(with: .systemDefined, location: .zero, modifierFlags: NSEvent.ModifierFlags(rawValue: down ? 0xa00 : 0xb00), timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil, subtype: 8, data1: data1, data2: -1)
-            guard let cgEvent = event?.cgEvent else { return false }
-            cgEvent.post(tap: .cgSessionEventTap)
-            usleep(30_000)
-        }
-        return true
-    }
-    private func pauseWithMediaKey() throws -> [String] {
-        switch scriptedNowPlaying() {
-        case .unavailable: return try playerFallback.pausePlaying()
-        case .idle: trace("key pause skipped: nothing playing"); return []
-        case let .player(bundle, pid, playing):
-            trace("key pause target=\(bundle) pid=\(pid) playing=\(playing)")
-            guard playing else { return [] }
-            var pressed = false
-            guard gate.ifActive({ pressed = pressPlayPause(); return pressed }) else {
-                // Without Accessibility the key cannot be sent; let the caller mute instead.
-                if !pressed && gate.operationIsActive() { throw PlayerPauseError(paused: []) }
-                return []
-            }
-            trace("key pause sent")
-            return [bundle, pid, Self.keyMarker]
-        }
-    }
-    private func resumeWithMediaKey(_ players: [String]) -> [String] {
-        // Give the player a moment to publish its paused state.
-        Thread.sleep(forTimeInterval: 0.2)
-        guard gate.ifStopped({ true }) else { return players }
-        guard case let .player(bundle, pid, playing) = scriptedNowPlaying(), bundle == players[0], pid == players[1], !playing else {
-            trace("key resume skipped"); return []
-        }
-        var sent = false
-        _ = gate.ifStopped { sent = pressPlayPause(); return sent }
-        trace("key resume sent=\(sent)")
-        return !sent && !gate.operationIsStopped() ? players : []
-    }
-
     func pausePlaying() throws -> [String] {
-        guard let bundle = target() else { return try pauseWithMediaKey() }
-        let playing = isPlaying()
-        let identity = processIdentity(bundle)
-        trace("pause target=\(bundle) identity=\(identity?.joined(separator: "/") ?? "nil") playing=\(String(describing: playing))")
-        guard let identity, playing == true,
-              target() == bundle, processIdentity(bundle) == identity else { trace("pause skipped"); return [] }
+        // Address Music and Spotify by launch identity. Never toggle playback on an
+        // unknown target, even when the system declines Now Playing access.
+        if !players.runningPlayers().isEmpty {
+            let paused = try playerFallback.pausePlaying()
+            if !paused.isEmpty {
+                Diagnostics.shared.record(.pauseObserved)
+                return paused
+            }
+        }
+        observeNowPlaying()
+        guard let bundle = target(), let playing = isPlaying() else {
+            switch scriptedNowPlaying() {
+            case .idle, .player(_, _, false): return []
+            case .unavailable, .player(_, _, true): throw PlayerPauseError(paused: [])
+            }
+        }
+        guard playing else { return [] }
+        guard let identity = processIdentity(bundle), target() == bundle else {
+            throw PlayerPauseError(paused: [])
+        }
         intent.begin()
-        guard gate.ifActive({ send(1) }) else { intent.cancel(); trace("pause skipped"); return [] }
-        trace("pause sent")
-        return identity
+        guard gate.ifActive({ send(1) }) else {
+            intent.cancel()
+            throw PlayerPauseError(paused: [])
+        }
+        for attempt in 0..<3 {
+            if attempt > 0 { Thread.sleep(forTimeInterval: 0.06) }
+            guard target() == bundle, processIdentity(bundle) == identity else { break }
+            if isPlaying() == false {
+                Diagnostics.shared.record(.pauseObserved)
+                return identity
+            }
+        }
+        intent.cancel()
+        throw PlayerPauseError(paused: [])
     }
     func resume(_ players: [String]) -> [String] {
         guard !players.isEmpty else { return [] }
         if players[0].contains("|") { return playerFallback.resume(players) }
-        if players.count == 3, players[2] == Self.keyMarker { return resumeWithMediaKey(players) }
         guard players.count == 3, let identity = players.first else { intent.cancel(); return [] }
-        // MediaRemote may report the old playing state briefly after a pause.
-        Thread.sleep(forTimeInterval: 0.2)
-        let stopped = gate.ifStopped { true }, bundle = target(), process = processIdentity(identity), playing = isPlaying()
-        trace("resume stopped=\(stopped) target=\(bundle ?? "nil") identity=\(process?.joined(separator: "/") ?? "nil") playing=\(String(describing: playing))")
-        guard stopped else { return players }
-        guard bundle == identity, process == players, playing == false, target() == identity, processIdentity(identity) == players else { intent.cancel(); trace("resume skipped"); return [] }
-        var sent = false
-        _ = intent.finish { guard gate.operationIsStopped() else { return false }; sent = send(0); return sent }
-        trace("resume sent=\(sent)")
-        return !sent && intent.isValid() ? players : []
+        guard gate.operationIsStopped() else { return players }
+        guard target() == identity, processIdentity(identity) == players, isPlaying() == false,
+              target() == identity, processIdentity(identity) == players else { intent.cancel(); return [] }
+        let sent = intent.finish {
+            guard gate.operationIsStopped() else { return false }
+            Diagnostics.shared.record(.resumeRequested)
+            return send(0)
+        }
+        if sent {
+            let observed = target() == identity && processIdentity(identity) == players && isPlaying() == true
+            Diagnostics.shared.record(observed ? .resumeObserved : .resumeUnconfirmed)
+        }
+        if !sent && !gate.operationIsStopped() && intent.isValid() { return players }
+        intent.cancel()
+        return []
     }
 }
 
@@ -330,6 +326,7 @@ private final class SystemPlayerController: PlayerControlling {
     }
     deinit { for observer in observers { DistributedNotificationCenter.default().removeObserver(observer) } }
     private func playbackChanged(bundle: String, state: String) { intent.playbackChanged(bundle: bundle, state: state) }
+    func observedPause(_ player: String) { intent.observedPause(player) }
     func ownershipValid(_ player: String) -> Bool { intent.valid(player) }
     func runningPlayers() -> [String] {
         AutomationPlayers.supported.flatMap { _, bundle in
@@ -383,7 +380,7 @@ private final class SystemPlayerController: PlayerControlling {
         if !sent { intent.cancel(player) }
         return sent
     }
-    func resume(_ player: String) -> Bool { send(eventClass(player), "Play", player: player) != nil }
+    func resume(_ player: String) -> Bool { Diagnostics.shared.record(.resumeRequested); return send(eventClass(player), "Play", player: player) != nil }
     private func eventClass(_ player: String) -> String { bundle(player) == "com.spotify.client" ? "spfy" : "hook" }
 }
 

@@ -38,3 +38,20 @@ public protocol CaptureDriver: AnyObject {
 public protocol CaptureDriverFactory {
     func makeDriver() -> any CaptureDriver
 }
+
+@MainActor
+public protocol RoutedCaptureDriver: CaptureDriver {
+    func open(
+        deviceUID: String, onLevel: @escaping @Sendable (Float) -> Void,
+        disconnected: @escaping @Sendable () -> Void
+    ) async throws -> InputRoute
+}
+
+public struct InputRoute: Sendable {
+    public let device: UInt32
+    public let name: String
+    public init(device: UInt32, name: String) {
+        self.device = device
+        self.name = name
+    }
+}

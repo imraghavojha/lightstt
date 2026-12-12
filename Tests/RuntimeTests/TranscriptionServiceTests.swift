@@ -163,6 +163,22 @@ final class TranscriptionServiceTests: XCTestCase {
         XCTAssertEqual(engine.terminations, 1)
     }
 
+    func testIdleHistoryReusesLoadedConfiguration() async throws {
+        let factory = TestFactory()
+        let service = TranscriptionService(factory: factory, scheduler: ManualScheduler())
+        service.warm(a)
+        await factory.waitForRequests(1)
+        let engine = TestEngine()
+        factory.requests[0].continuation.resume(returning: engine)
+        try await service.prepare(a)
+        let result = try await service.transcribe(
+            audio, using: a, purpose: .history(entryID: UUID()))
+        XCTAssertEqual(result, "text")
+        XCTAssertEqual(factory.requests.count, 1)
+        XCTAssertEqual(engine.terminations, 0)
+        XCTAssertEqual(service.snapshot.loaded, a)
+    }
+
     func testCancelAndIndependentHistoryWorker() async throws {
         let factory = TestFactory()
         let service = TranscriptionService(factory: factory, scheduler: ManualScheduler())

@@ -29,7 +29,6 @@ Sources/LightTTSCore/ShortcutConflict.swift
 Sources/LightTTSCore/SpeechError.swift
 Sources/LightTTSCore/ToggleShortcutState.swift
 Sources/LightTTSEngine/HelperMockCloud.swift
-Sources/LightTTSEngine/main.swift
 Sources/LightTTSInference/CloudEngine.swift
 Sources/LightTTSInference/Engines.swift
 Sources/LightTTSInference/InferenceFactory.swift

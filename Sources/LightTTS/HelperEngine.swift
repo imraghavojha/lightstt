@@ -15,7 +15,12 @@ private final class HelperProcessState: @unchecked Sendable {
 private final class HelperStopState: @unchecked Sendable {
     private let lock = NSLock()
     private var intentional = false
-    func markIntentional() { lock.lock(); intentional = true; lock.unlock() }
+    func beginStop() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard !intentional else { return false }
+        intentional = true
+        return true
+    }
     func wasIntentional() -> Bool { lock.lock(); defer { lock.unlock() }; return intentional }
 }
 
@@ -36,6 +41,9 @@ final class HelperEngine: TranscriptionEngine, @unchecked Sendable {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent("lighttts-" + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         let executable = executableURL ?? Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/LightTTSEngine")
+        let writer = input.fileHandleForWriting.fileDescriptor
+        guard fcntl(writer, F_SETNOSIGPIPE, 1) == 0,
+              fcntl(writer, F_SETFL, O_NONBLOCK) == 0 else { throw POSIXError(.EIO) }
         var actions: posix_spawn_file_actions_t?
         posix_spawn_file_actions_init(&actions)
         defer { posix_spawn_file_actions_destroy(&actions) }
@@ -92,8 +100,10 @@ final class HelperEngine: TranscriptionEngine, @unchecked Sendable {
     deinit { terminate(); try? FileManager.default.removeItem(at: directory) }
     var isRunning: Bool { processState.lock.lock(); defer { processState.lock.unlock() }; return processState.running }
     func terminate() {
-        stopState.markIntentional()
-        try? input.fileHandleForWriting.close()
+        guard stopState.beginStop() else { return }
+        // The request queue owns the descriptor until its last poll has returned.
+        let writer = input.fileHandleForWriting
+        requests.async { try? writer.close() }
         let state = processState
         state.lock.lock()
         if state.running { kill(state.pid, SIGTERM) }
@@ -113,7 +123,12 @@ final class HelperEngine: TranscriptionEngine, @unchecked Sendable {
         let audio = directory.appendingPathComponent(UUID().uuidString + ".pcm")
         defer { try? FileManager.default.removeItem(at: audio) }
         LaunchTrace.mark("pcm-write-start")
-        try samples.withUnsafeBytes { try Data($0).write(to: audio, options: .atomic) }
+        // A fresh private file is published to the helper only after the write returns.
+        try samples.withUnsafeBytes { bytes in
+            guard let base = bytes.baseAddress else { throw SpeechError.audio("Missing audio") }
+            let view = Data(bytesNoCopy: UnsafeMutableRawPointer(mutating: base), count: bytes.count, deallocator: .none)
+            try view.write(to: audio)
+        }
         LaunchTrace.mark("pcm-write-end")
         return try await request(action: "transcribe", audio: audio.path) ?? ""
     }
@@ -121,22 +136,45 @@ final class HelperEngine: TranscriptionEngine, @unchecked Sendable {
         do { return try await performRequest(action: action, model: model, audio: audio, language: language) }
         catch { if !(error is ReplyProtocolError) { terminate() }; if Task.isCancelled { throw CancellationError() }; throw error }
     }
+    private func writeCommand(_ command: Data, action: String, deadline: TimeInterval) throws {
+        let fd = input.fileHandleForWriting.fileDescriptor
+        try command.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) in
+            var offset = 0
+            while offset < buffer.count {
+                let remaining = deadline - ProcessInfo.processInfo.systemUptime
+                guard remaining > 0 else { throw SpeechError.model("Speech engine \(action) timed out. Try recording again.") }
+                guard !stopState.wasIntentional() else { throw CancellationError() }
+                var descriptor = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+                let ready = poll(&descriptor, 1, Int32(min(remaining * 1000 + 1, Double(Int32.max))))
+                if ready == 0 || (ready < 0 && errno == EINTR) { continue }
+                guard ready > 0 else { throw POSIXError(.EIO) }
+                let count = Darwin.write(fd, buffer.baseAddress!.advanced(by: offset), buffer.count - offset)
+                if count < 0 && (errno == EINTR || errno == EAGAIN) { continue }
+                guard count > 0 else { throw SpeechError.model("Speech engine exited unexpectedly. Try recording again.") }
+                offset += count
+            }
+        }
+    }
     private func performRequest(action: String, model: Model?, audio: String?, language: String?) async throws -> String? {
         try Task.checkCancellation()
         let id = UUID().uuidString
         let command = try JSONEncoder().encode(HelperCommand(id: id, action: action, model: model, audio: audio, language: language)) + Data([10])
         let timeout = action == "warm" ? warmTimeout : transcribeTimeout
+        let deadline = ProcessInfo.processInfo.systemUptime + timeout
         let result: HelperReply = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 requests.async { [self] in
                     do {
                         guard isRunning else { throw SpeechError.model("Speech engine exited unexpectedly. Try recording again.") }
                         LaunchTrace.mark("helper-request-write-start")
-                        try input.fileHandleForWriting.write(contentsOf: command)
+                        try writeCommand(command, action: action, deadline: deadline)
                         LaunchTrace.mark("helper-request-write-end")
-                        let deadline = ProcessInfo.processInfo.systemUptime + timeout
                         let fd = output.fileHandleForReading.fileDescriptor
+                        var bytes = [UInt8](repeating: 0, count: 16384)
                         while true {
+                            guard ProcessInfo.processInfo.systemUptime < deadline else {
+                                throw SpeechError.model("Speech engine \(action) timed out. Try recording again.")
+                            }
                             let scanStart = replyBuffer.index(replyBuffer.startIndex, offsetBy: scannedReplyBytes)
                             if let newline = replyBuffer[scanStart...].firstIndex(of: 10) {
                                 let line = Data(replyBuffer[..<newline])
@@ -153,7 +191,7 @@ final class HelperEngine: TranscriptionEngine, @unchecked Sendable {
                                     NSLog("Ignoring malformed speech engine reply")
                                     continue
                                 }
-                                guard reply.id == id else { NSLog("Ignoring speech engine reply with unknown id: %@", reply.id); continue }
+                                guard reply.id == id else { NSLog("Ignoring speech engine reply with unknown id"); continue }
                                 LaunchTrace.mark("helper-reply-received")
                                 continuation.resume(returning: reply)
                                 break
@@ -168,8 +206,8 @@ final class HelperEngine: TranscriptionEngine, @unchecked Sendable {
                             let ready = poll(&descriptor, 1, Int32(min(remaining * 1000 + 1, Double(Int32.max))))
                             if ready < 0 { if errno == EINTR { continue }; throw SpeechError.model("Speech engine reply failed. Try recording again.") }
                             if ready == 0 { continue }
-                            var bytes = [UInt8](repeating: 0, count: 4096)
                             let count = read(fd, &bytes, bytes.count)
+                            if count < 0 && errno == EINTR { continue }
                             guard count > 0 else { throw SpeechError.model("Speech engine exited unexpectedly. Try recording again.") }
                             replyBuffer.append(contentsOf: bytes.prefix(count))
                         }

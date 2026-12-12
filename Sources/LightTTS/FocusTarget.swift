@@ -6,15 +6,22 @@ import LightTTSRuntime
 
 /// Accessibility calls are bounded and performed away from the UI/event-tap thread.
 final class FocusTarget: @unchecked Sendable {
-    private static func trace(_ message: @autoclosure () -> String) {
-        if ProcessInfo.processInfo.environment["LIGHTTTS_TRACE"] == "1" { NSLog("LIGHTTTS_TRACE delivery %@", message()) }
+    private let receipt: SubmissionReceipt?
+    // A previous take can restore the original board during the next inference.
+    // Permit exactly that transition, and reject any intervening user write.
+    @MainActor private static var restored: (from: Int, to: Int)?
+    @MainActor static func clipboardReceipt() -> SubmissionReceipt {
+        let initial = NSPasteboard.general.changeCount
+        return SubmissionReceipt {
+            let current = NSPasteboard.general.changeCount
+            return current == initial || (restored?.from == initial && restored?.to == current)
+        }
     }
     private let pid: pid_t
     private let element: AXUIElement?
     private let window: AXUIElement?
     let shiftHeldAtStop: Bool
     private typealias ClipboardSnapshot = [[(NSPasteboard.PasteboardType, Data)]]
-    private static let pasteLock = NSLock()
     private static let restoration = PasteRestoration<ClipboardSnapshot>()
     let stopDisposition: FocusDisposition
     private static let cacheLock = NSLock()
@@ -36,10 +43,11 @@ final class FocusTarget: @unchecked Sendable {
         guard let url = app?.bundleURL else { return false }
         return FileManager.default.fileExists(atPath: url.appendingPathComponent("Contents/Frameworks/Electron Framework.framework").path)
     }
-    private init(pid: pid_t, disposition: FocusDisposition, element: AXUIElement?, window: AXUIElement?, shiftHeld: Bool) {
+    private init(pid: pid_t, disposition: FocusDisposition, element: AXUIElement?, window: AXUIElement?, shiftHeld: Bool, receipt: SubmissionReceipt?) {
+        self.receipt = receipt
         self.pid = pid; self.stopDisposition = disposition; self.element = element; self.window = window; self.shiftHeldAtStop = shiftHeld
     }
-    static func capture(frontPID: pid_t?, shiftHeld: Bool = false) -> (target: FocusTarget?, secure: Bool) {
+    static func capture(frontPID: pid_t?, shiftHeld: Bool = false, receipt: SubmissionReceipt? = nil) -> (target: FocusTarget?, secure: Bool) {
         let secure = IsSecureEventInputEnabled()
         guard let pid = frontPID else { return (nil, secure) }
         let running = NSRunningApplication(processIdentifier: pid)
@@ -59,24 +67,14 @@ final class FocusTarget: @unchecked Sendable {
             role: role, subrole: subrole,
             secureInput: secure, isOwnApp: pid == ProcessInfo.processInfo.processIdentifier || running?.bundleIdentifier == Bundle.main.bundleIdentifier,
             isFinder: running?.bundleIdentifier == "com.apple.finder", isOpaqueApp: opaque)
-        let reason: String
-        switch disposition {
-        case .secure: reason = "secure input or field"
-        case .unavailable: reason = "own app or Finder desktop"
-        case .editable: reason = "editable role"
-        case .uncertain: reason = "focus not conclusively classified"
-        }
-        trace("stop bundle=\(running?.bundleIdentifier ?? "nil") pid=\(pid) role=\(role ?? "nil") subrole=\(subrole ?? "nil") secureInput=\(secure) opaque=\(opaque) decision=\(disposition) reason=\(reason)")
         let window = focusedWindow(app)
-        return (FocusTarget(pid: pid, disposition: disposition, element: element, window: window, shiftHeld: shiftHeld), secure)
+        return (FocusTarget(pid: pid, disposition: disposition, element: element, window: window, shiftHeld: shiftHeld, receipt: receipt), secure)
     }
     private static func focusedWindow(_ app: AXUIElement) -> AXUIElement? {
         guard let value = attribute(app, kAXFocusedWindowAttribute), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
         return (value as! AXUIElement)
     }
     private func requireSafeFocus() throws {
-        let front = NSWorkspace.shared.frontmostApplication
-        Self.trace("focus-check bundle=\(front?.bundleIdentifier ?? "nil") pid=\(front?.processIdentifier ?? -1) expected=\(pid)")
         guard frontmostPID() == pid else { throw FocusError.changed }
         guard !IsSecureEventInputEnabled() else { throw FocusError.secure }
         let app = AXUIElementCreateApplication(pid); AXUIElementSetMessagingTimeout(app, 0.5)
@@ -96,7 +94,13 @@ final class FocusTarget: @unchecked Sendable {
         try requireSafeFocus()
         guard isCurrent() else { throw FocusError.cancelled }
         let source = CGEventSource(stateID: .hidSystemState)
-        for down in [true, false] { let event = CGEvent(keyboardEventSource: source, virtualKey: 36, keyDown: down); event?.flags = []; event?.post(tap: .cghidEventTap) }
+        try DispatchQueue.main.sync {
+            guard isCurrent() else { throw FocusError.cancelled }
+            guard frontmostPID() == pid, !IsSecureEventInputEnabled() else { throw FocusError.changed }
+            guard let down = CGEvent(keyboardEventSource: source, virtualKey: 36, keyDown: true),
+                  let up = CGEvent(keyboardEventSource: source, virtualKey: 36, keyDown: false) else { throw FocusError.eventCreationFailed }
+            for event in [down, up] { event.flags = []; event.post(tap: .cghidEventTap) }
+        }
     }
     func paste(_ text: String, restoreClipboard: Bool, allowClipboardHistory: Bool, isCurrent: () -> Bool = { true }) throws {
         try requireSafeFocus()
@@ -109,29 +113,35 @@ final class FocusTarget: @unchecked Sendable {
         try requireSafeFocus()
         let board = NSPasteboard.general
         guard isCurrent() else { throw FocusError.cancelled }
-        Self.pasteLock.lock()
-        let saved = Self.restoration.original(currentCount: board.changeCount) {
-            (board.pasteboardItems ?? []).map { item in
-                item.types.compactMap { type in item.data(forType: type).map { (type, $0) } }
-            }
+        let before = board.changeCount
+        let snapshot: ClipboardSnapshot = !restoreClipboard ? [] : (board.pasteboardItems ?? []).map { item in
+            item.types.compactMap { type in item.data(forType: type).map { (type, $0) } }
         }
-        let item = transcriptPasteboardItem(text, allowClipboardHistory: allowClipboardHistory)
-        board.clearContents(); board.writeObjects([item])
-        let count = board.changeCount
-        Self.restoration.published(count: count, original: saved, restore: restoreClipboard)
-        Self.pasteLock.unlock()
         try requireSafeFocus()
-        try verifyPasteOwnership(expected: count, current: { board.changeCount }, isCurrent: isCurrent)
         let source = CGEventSource(stateID: .hidSystemState)
         guard let keyDown = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: true),
               let keyUp = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: false) else { throw FocusError.eventCreationFailed }
         keyDown.flags = .maskCommand; keyUp.flags = .maskCommand
-        keyDown.post(tap: .cgAnnotatedSessionEventTap)
+        let count = try DispatchQueue.main.sync { () throws -> Int in
+            guard isCurrent() else { throw FocusError.cancelled }
+            guard frontmostPID() == pid, !IsSecureEventInputEnabled() else { throw FocusError.changed }
+            guard board.changeCount == before, receipt?.mayPublish() != false else { throw FocusError.superseded }
+            let saved = Self.restoration.original(currentCount: before) { snapshot }
+            let item = transcriptPasteboardItem(text, allowClipboardHistory: allowClipboardHistory)
+            board.clearContents()
+            guard board.writeObjects([item]) else { throw FocusError.superseded }
+            let count = board.changeCount
+            guard board.string(forType: .string) == text, board.changeCount == count else { throw FocusError.superseded }
+            Self.restoration.published(count: count, original: saved, restore: restoreClipboard)
+            keyDown.post(tap: .cgAnnotatedSessionEventTap)
+            Diagnostics.shared.record(.pastePosted)
+            receipt?.submit()
+            return count
+        }
         Thread.sleep(forTimeInterval: 0.01)
         keyUp.post(tap: .cgAnnotatedSessionEventTap)
         if restoreClipboard {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-                Self.pasteLock.lock(); defer { Self.pasteLock.unlock() }
                 guard let saved = Self.restoration.takeForRestore(expectedCount: count, currentCount: board.changeCount) else { return }
                 let items = saved.map { values -> NSPasteboardItem in
                     let item = NSPasteboardItem()
@@ -139,7 +149,9 @@ final class FocusTarget: @unchecked Sendable {
                     return item
                 }
                 board.clearContents()
-                if !items.isEmpty { board.writeObjects(items) }
+                if items.isEmpty || board.writeObjects(items) {
+                    Self.restored = (count, board.changeCount)
+                }
             }
         }
     }

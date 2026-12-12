@@ -1,5 +1,6 @@
 import AppKit
 import QuartzCore
+import LightTTSRuntime
 
 enum RecordingHUDStyle: Equatable {
     case mini
@@ -117,7 +118,11 @@ enum RecordingHUDStyle: Equatable {
         state = newState
         message = newMessage
         copied = newCopied
-        if newState != "recording" && newState != "starting" { level = 0 }
+        if newState != "recording" && newState != "starting" {
+            level = 0
+            lastLevelTime = 0
+            for bar in bars { bar.backgroundColor = .white }
+        }
         let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
         for sublayer in [shape, barGroup, icon, badge, dot, spinner] + bars {
             sublayer.contentsScale = scale
@@ -133,6 +138,17 @@ enum RecordingHUDStyle: Equatable {
         case .island(let metrics): layoutIsland(metrics, animated: true)
         }
         setAccessibilityLabel(newState == "error" ? newMessage : newState.capitalized)
+    }
+
+    func setSignal(_ signal: InputHealth.Signal) {
+        let color: NSColor
+        switch signal {
+        case .waiting: color = .lightGray
+        case .silent: color = .systemOrange
+        case .receiving: color = .white
+        }
+        for bar in bars { bar.backgroundColor = color.cgColor }
+        setAccessibilityLabel("Recording, " + signal.rawValue)
     }
 
     /// Updates the level meter. Each step is interpolated over the time since the previous

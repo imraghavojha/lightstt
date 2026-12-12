@@ -2,32 +2,32 @@ import Foundation
 
 @MainActor
 public final class RecordingTriggerRouter {
-    private let recording: any RecordingControlling
+    private weak var owner: (any RecordingActions)?
     private let scheduler: any RuntimeScheduling
     private var pushSession: SessionID?
     private var mouseSession: SessionID?
     private var mouseDownTime: TimeInterval?
 
-    public init(recording: any RecordingControlling, scheduler: any RuntimeScheduling) {
-        self.recording = recording
+    public init(recording: any RecordingActions, scheduler: any RuntimeScheduling) {
+        owner = recording
         self.scheduler = scheduler
     }
 
     public func handle(_ event: ShortcutEvent) {
+        guard let recording = owner else { return }
         switch event {
         case .toggle:
             switch recording.snapshot.phase {
-            case .idle: recording.start(trigger: .toggle)
-            case .starting: recording.cancel()
+            case .idle, .done: recording.start(trigger: .toggle)
+            case .starting, .processing: recording.cancel()
             case .recording: recording.stop()
             case .error:
                 recording.cancel()
                 if case .idle = recording.snapshot.phase { recording.start(trigger: .toggle) }
-            default: break
             }
         case .pushDown:
             if case .error = recording.snapshot.phase { recording.cancel() }
-            if case .idle = recording.snapshot.phase {
+            if [.idle, .done].contains(recording.snapshot.phase) {
                 recording.start(trigger: .pushToTalk)
                 pushSession = recording.snapshot.sessionID
             }
@@ -35,8 +35,10 @@ public final class RecordingTriggerRouter {
             finishOwned(pushSession)
             pushSession = nil
         case .mouseDown:
+            guard mouseDownTime == nil else { return }
+            if case .error = recording.snapshot.phase { recording.cancel() }
             mouseDownTime = scheduler.monotonicTime
-            if case .idle = recording.snapshot.phase {
+            if [.idle, .done].contains(recording.snapshot.phase) {
                 recording.start(trigger: .mouse)
                 mouseSession = recording.snapshot.sessionID
             } else if case .recording = recording.snapshot.phase {
@@ -46,19 +48,21 @@ public final class RecordingTriggerRouter {
         case .mouseUp:
             if let down = mouseDownTime, scheduler.monotonicTime - down >= 0.3 {
                 finishOwned(mouseSession)
-                mouseSession = nil
             }
+            mouseSession = nil
             mouseDownTime = nil
         case .cancel:
             switch recording.snapshot.phase {
-            case .starting, .recording: recording.cancel()
+            case .starting, .recording, .processing, .done, .error: recording.cancel()
             default: break
             }
         }
     }
 
     private func finishOwned(_ session: SessionID?) {
-        guard let session, recording.snapshot.sessionID == session else { return }
+        guard let recording = owner, let session, recording.snapshot.sessionID == session else {
+            return
+        }
         switch recording.snapshot.phase {
         case .starting: recording.cancel()
         case .recording: recording.stop()

@@ -55,9 +55,10 @@ precondition(waveform.count == 10 && waveform.allSatisfy { $0 > 0 && $0 <= 1 })
 print("Waveform checks passed")
 final class FakeVolume: OutputVolumeControlling {
     var values: [UInt32: Float] = [1: 0.8, 2: 0.4]
+    var ignoreCommands = false
     var quantize = false
     func volumes() -> [(UInt32, Float)] { values.sorted { $0.key < $1.key }.map { ($0.key, $0.value) } }
-    func setVolume(_ value: Float, channel: UInt32) { values[channel] = quantize ? (value * 10).rounded() / 10 : value }
+    func setVolume(_ value: Float, channel: UInt32) { guard !ignoreCommands else { return }; values[channel] = quantize ? (value * 10).rounded() / 10 : value }
 }
 for factor: Float in [0, 0.3] {
     let output = FakeVolume(), session = OutputVolumeSession(controller: output)
@@ -67,6 +68,20 @@ for factor: Float in [0, 0.3] {
     precondition(output.values[1] == 0.8 && output.values[2] == 0.4)
 }
 print("Output volume restoration checks passed")
+
+let ignored = FakeVolume(), ignoredSession = OutputVolumeSession(controller: ignored)
+ignored.values = [0: 0.03]
+ignored.ignoreCommands = true
+precondition(!ignoredSession.begin(factor: 0))
+ignored.ignoreCommands = false
+precondition(ignoredSession.begin(factor: 0))
+ignored.ignoreCommands = true
+precondition(ignoredSession.end() == .unconfirmed)
+precondition(ignoredSession.end() == .unchanged)
+let tinyChange = FakeVolume(), tinySession = OutputVolumeSession(controller: tinyChange)
+precondition(tinySession.begin(factor: 0))
+tinyChange.values[1] = 0.0001
+precondition(tinySession.end() == .userAdjusted && tinyChange.values[1] == 0.0001)
 
 let changedOutput = FakeVolume(), changedSession = OutputVolumeSession(controller: changedOutput)
 changedSession.begin(factor: 0.3); changedOutput.values[1] = 0.5; changedSession.end()
@@ -219,3 +234,32 @@ playerIntent.playbackChanged(bundle: "com.apple.Music", state: "playing")
 playerIntent.playbackChanged(bundle: "com.apple.Music", state: "paused")
 precondition(!playerIntent.valid(musicIdentity))
 print("Player notifications distinguish queued updates from user changes")
+
+playerIntent.begin(musicIdentity)
+playerIntent.observedPause(musicIdentity)
+playerIntent.begin("com.apple.Music|234|2")
+precondition(!playerIntent.valid(musicIdentity))
+
+// The player acknowledges a command immediately but reports the transition later.
+for changesPlayer in [false, true] {
+    let player = FakePlayers(), gate = MediaGate()
+    player.states["first"] = "playing"
+    player.onPause = { player.states["first"] = "playing" }
+    var waits = 0
+    let controller = PlayerMediaController(players: player, gate: gate) {
+        waits += 1
+        player.states = [changesPlayer ? "second" : "first": "paused"]
+    }
+    gate.setOperation(gate.start())
+    do {
+        let paused = try controller.pausePlaying()
+        precondition(!changesPlayer && paused == ["first"])
+        gate.stop()
+        precondition(controller.resume(paused).isEmpty && player.resumes == ["first"])
+    } catch is PlayerPauseError {
+        precondition(changesPlayer && player.resumes.isEmpty)
+    }
+    precondition(player.pauses == ["first"] && waits == 1)
+    player.onPause = nil
+}
+print("Delayed pause readback and player replacement checks passed")

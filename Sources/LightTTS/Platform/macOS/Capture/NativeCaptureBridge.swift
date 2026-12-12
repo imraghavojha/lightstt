@@ -8,13 +8,22 @@ final class NativeCaptureDriverFactory: CaptureDriverFactory {
 }
 
 @MainActor
-private final class NativeCaptureDriver: CaptureDriver {
+private final class NativeCaptureDriver: RoutedCaptureDriver {
     private var capture: AudioCapture?
 
     func start(deviceUID: String, onLevel: @escaping @Sendable (Float) -> Void) throws {
         let capture = AudioCapture(onLevel: onLevel)
         try capture.start(deviceUID: deviceUID)
         self.capture = capture
+    }
+
+    func open(
+        deviceUID: String, onLevel: @escaping @Sendable (Float) -> Void,
+        disconnected: @escaping @Sendable () -> Void
+    ) async throws -> InputRoute {
+        let capture = AudioCapture(onLevel: onLevel)
+        self.capture = capture
+        return try await capture.open(deviceUID: deviceUID, disconnected: disconnected)
     }
 
     func stop() -> PCM16k {

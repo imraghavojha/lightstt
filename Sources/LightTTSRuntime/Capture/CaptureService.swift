@@ -2,6 +2,7 @@ import Foundation
 
 public enum CaptureServiceError: Error, Equatable {
     case alreadyRecording
+    case routeUnavailable
 }
 
 @MainActor
@@ -52,5 +53,42 @@ public final class CaptureService: CaptureServicing {
         self.driver = nil
         generation &+= 1
         _ = driver.stop()
+    }
+}
+
+extension CaptureService {
+    public func open(
+        deviceUID: String, onLevel: @escaping @MainActor @Sendable (Float) -> Void,
+        disconnected: @escaping @MainActor @Sendable () -> Void
+    ) async throws -> InputRoute {
+        guard driver == nil else { throw CaptureServiceError.alreadyRecording }
+        guard let next = factory.makeDriver() as? any RoutedCaptureDriver else {
+            throw CaptureServiceError.routeUnavailable
+        }
+        generation &+= 1
+        let token = generation
+        driver = next
+        self.deviceUID = deviceUID
+        do {
+            let route = try await next.open(
+                deviceUID: deviceUID,
+                onLevel: { [weak self] level in
+                    Task { @MainActor in
+                        guard self?.generation == token else { return }
+                        onLevel(level)
+                    }
+                },
+                disconnected: { [weak self] in
+                    Task { @MainActor in
+                        guard self?.generation == token else { return }
+                        disconnected()
+                    }
+                })
+            guard generation == token else { throw CancellationError() }
+            return route
+        } catch {
+            if generation == token { cancel() }
+            throw error
+        }
     }
 }

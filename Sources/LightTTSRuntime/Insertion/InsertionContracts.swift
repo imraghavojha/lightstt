@@ -16,14 +16,34 @@ public struct FocusResult: Sendable {
     }
 }
 
+/// Firing this receipt records the irreversible side effect before the main
+/// actor can process a cancellation. A posted event does not prove target acceptance.
+@MainActor public final class SubmissionReceipt {
+    public private(set) var submitted = false
+    public var onSubmit: (() -> Void)?
+    public let mayPublish: @MainActor () -> Bool
+    public init(mayPublish: @escaping @MainActor () -> Bool = { true }) {
+        self.mayPublish = mayPublish
+    }
+    public func submit() {
+        guard !submitted else { return }
+        submitted = true
+        onSubmit?()
+        onSubmit = nil
+    }
+}
+
 /// A stop-time capture that can complete asynchronously.
 @MainActor
 public struct FocusTicket {
     private let resolve: @MainActor () async -> FocusResult
+    public let receipt: SubmissionReceipt
     public let shiftHeldAtStop: Bool
     public init(
-        shiftHeldAtStop: Bool = false, resolve: @escaping @MainActor () async -> FocusResult
+        shiftHeldAtStop: Bool = false, receipt: SubmissionReceipt? = nil,
+        resolve: @escaping @MainActor () async -> FocusResult
     ) {
+        self.receipt = receipt ?? SubmissionReceipt()
         self.shiftHeldAtStop = shiftHeldAtStop
         self.resolve = resolve
     }
@@ -34,7 +54,7 @@ public struct FocusTicket {
 
 public struct InsertionOutcome: Equatable, Sendable {
     public enum Delivery: Equatable, Sendable {
-        case delivered, copied, skipped
+        case delivered, posted, copied, historyOnly, skipped
     }
     public let delivery: Delivery
     public let warning: String?
@@ -60,5 +80,5 @@ public protocol FocusCapturing {
 
 @MainActor
 public protocol TranscriptClipboard {
-    func write(_ text: String, allowClipboardHistory: Bool)
+    func write(_ text: String, allowClipboardHistory: Bool) throws
 }

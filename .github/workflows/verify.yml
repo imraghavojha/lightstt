@@ -1,0 +1,100 @@
+name: Dictation verification
+on:
+  push:
+    branches: [cloud/lightstt-efficiency-dec12]
+    paths-ignore: [VERIFICATION.md]
+permissions:
+  contents: read
+jobs:
+  portable:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: swift --version && scripts/portable.sh --mutate
+  native:
+    runs-on: macos-26
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+          swift --version
+      - run: scripts/ci-model.sh
+      - run: scripts/portable.sh
+      - run: scripts/check-format.sh
+      - run: Tests/LightTTSTests/run-checks.sh
+      - id: build
+        run: swift build
+      - run: swift test
+      - run: scripts/ci-inference.sh
+      - if: always() && steps.build.outcome == 'success'
+        run: LIGHTTTS_TEST_ADHOC=1 scripts/build-app.sh
+  original-speech:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: scripts/compare-default-voice.sh
+  release-pair:
+    if: contains(github.event.head_commit.message, '[measure]')
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: scripts/measure/run.sh
+  thread-sweep:
+    if: contains(github.event.head_commit.message, '[threads]')
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/measure/threads.sh
+  fixture-control:
+    if: contains(github.event.head_commit.message, '[control]')
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/measure/threads.sh --fixtures
+  scratch-control:
+    if: contains(github.event.head_commit.message, '[costs]')
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/measure/threads.sh --state
+  idle-control:
+    if: contains(github.event.head_commit.message, '[costs]')
+    runs-on: macos-26
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          test "$(uname -m)" = arm64
+          clang -fobjc-arc -O2 -framework AppKit scripts/measure/floor.m -o "$RUNNER_TEMP/floor"
+          "$RUNNER_TEMP/floor" &
+          plain=$!
+          "$RUNNER_TEMP/floor" status &
+          status=$!
+          wait "$plain"
+          wait "$status"
