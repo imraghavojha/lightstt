@@ -20,7 +20,7 @@ extension SettingsView {
                 }
                 ForEach(devices.choices(for: selected), id: \.id) { device in
                     Button {
-                        selectedInput = device.id
+                        InputSelection.current = device.id
                     } label: {
                         if device.id == selected {
                             Label(device.name, systemImage: "checkmark")

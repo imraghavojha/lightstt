@@ -8,7 +8,10 @@ enum InputSelection {
     static let key = "inputDeviceUID"
     static var current: String {
         get { SettingsDefaults.store.string(forKey: key) ?? "" }
-        set { SettingsDefaults.store.set(newValue, forKey: key) }
+        set {
+            if current != newValue { Diagnostics.shared.record(.inputChanged) }
+            SettingsDefaults.store.set(newValue, forKey: key)
+        }
     }
 }
 

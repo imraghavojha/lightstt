@@ -23,7 +23,7 @@ import Darwin
     var state: String { session.stage.rawValue }
     var snapshot: RecordingSnapshot { session.snapshot }
     private var generation: Int { session.generation }
-    private lazy var router = RecordingTriggerRouter(recording: self, scheduler: NativeTranscriptionScheduler())
+    private lazy var router = RecordingTriggerRouter(recording: self, scheduler: NativeTranscriptionScheduler(), diagnostics: .shared)
     @Published var settingsSelection = "Sound"
     private var previousSettingsSelection = "Sound"
     @Published var started = Date()
@@ -233,7 +233,10 @@ import Darwin
     private func recordingOpened(_ current: Int) {
         started = Date()
         panelDeadline?.cancel()
-        if session.advance(.recording, for: current) { showPanel() }
+        if session.advance(.recording, for: current) {
+            Diagnostics.shared.record(.captureLive)
+            showPanel()
+        }
     }
 
     private func handleInput(_ event: InputSession.Event, current: Int) {
@@ -276,6 +279,7 @@ import Darwin
     // Never deliver partial text. Keep only verified, nonempty audio from an
     // interrupted recording under the same retention policy as other Library entries.
     private func interrupted(_ take: CapturedAudio?, from name: String, reason: String) {
+        Diagnostics.shared.record(.incomplete)
         guard let samples = take?.pcm.samples, samples.contains(where: { $0.isFinite && $0 != 0 }) else {
             fail(reason + " Check the input and retry.")
             return
@@ -308,10 +312,11 @@ import Darwin
     }
 
     func stop() {
-        guard state == "recording" else { return }
+        guard !quitting, state == "recording" else { return }
         Diagnostics.shared.record(.stop)
         LaunchTrace.mark("stop-enter")
         input.seal()
+        Diagnostics.shared.record(.draining)
 
         let stopFocus = sessionAutoPaste ? insertionService.captureAtStop() : NativeFocusCapture.copyTicket()
         LaunchTrace.mark("recording-stopped")
@@ -432,6 +437,7 @@ import Darwin
     }
 
     private func dismissSilently() {
+        Diagnostics.shared.record(.noSpeech)
         finishSession(abortInference: false)
     }
 
@@ -453,6 +459,7 @@ import Darwin
     }
 
     private func hide() {
+        if state != "idle" { Diagnostics.shared.record(.dismissed) }
         retireTake()
         if session.stage != .idle { session.invalidate() }
         processing = nil
@@ -504,6 +511,7 @@ import Darwin
     func beginQuit() {
         guard !quitting else { return }
         quitting = true
+        Diagnostics.shared.record(.closing)
         hotkey.stop()
         if let defaultsObserver { NotificationCenter.default.removeObserver(defaultsObserver) }
         recordings.close()

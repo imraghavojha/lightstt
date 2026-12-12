@@ -21,3 +21,4 @@ defaults write "$domain" soundEffects -string Off
 defaults write "$domain" recordingSound -string None
 cd "$tmp"
 python3 -u "$root/scripts/lab/exercise.py" "$root"
+"$root/scripts/portable.sh" --report switch.json failure.json

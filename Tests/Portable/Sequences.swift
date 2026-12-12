@@ -129,6 +129,25 @@ private func checkMedia(_ scenario: Int) throws {
 @main
 struct Sequences {
     @MainActor static func main() async throws {
+        if CommandLine.arguments.dropFirst().first == "--report" {
+            do {
+                var input = Data()
+                while input.count <= 32_768,
+                    let block = try FileHandle.standardInput.read(upToCount: 32_769 - input.count),
+                    !block.isEmpty
+                {
+                    input.append(block)
+                }
+                let trace = try DiagnosticReplay(input)
+                await trace.run()
+            } catch {
+                print(
+                    "Rejected diagnostic report", (error as? DiagnosticReplay.Problem) ?? .malformed
+                )
+                exit(65)
+            }
+            return
+        }
         checkTransitions()
         checkReadback()
         if CommandLine.arguments.dropFirst().first == "--trace" {
@@ -140,6 +159,7 @@ struct Sequences {
             return
         }
         await Replay.verify([.pressMouse, .escape, .pressMouse], seed: 0)
+        try await DiagnosticReplay.check()
         await checkInputScenarios()
         try checkMediaScenarios()
         let board = Simulation()

@@ -88,9 +88,11 @@ final class StoppedTake {
         let configuration = request.configuration
         if engine.snapshot.loaded != configuration {
             guard stage(.loading) else { throw CancellationError() }
+            Diagnostics.shared.record(.modelWait)
             try await engine.prepare(configuration)
             try check()
             guard stage(.processing) else { throw CancellationError() }
+            Diagnostics.shared.record(.modelAvailable)
         }
         let remove = UserDefaults.standard.bool(forKey: "removeSilence")
         let normalize = UserDefaults.standard.bool(forKey: "normalizeAudio")
@@ -115,6 +117,7 @@ final class StoppedTake {
         guard !text.isEmpty else { return .noSpeech }
         if fixtureOnly { return .fixture(samples.count) }
         guard claim() else { throw CancellationError() }
+        Diagnostics.shared.record(.deliveryClaimed)
         item.text = text
         item.mode = "Voice to text"
         item.processingDuration = ProcessInfo.processInfo.systemUptime - processingStart
@@ -122,7 +125,10 @@ final class StoppedTake {
         // Commit synchronously with the first external side effect. A later
         // cancel can stop Return or readback, but must not erase that delivery.
         focus.receipt.onSubmit = { [weak self] in
-            if active() { self?.commit() }
+            if active() {
+                Diagnostics.shared.record(.submitted)
+                self?.commit()
+            }
         }
         LaunchTrace.mark("paste-start")
         let outcome = await insertion.deliver(
@@ -132,6 +138,7 @@ final class StoppedTake {
         guard outcome.delivery != .skipped else {
             throw SpeechError.audio("Could not finish inserting text.")
         }
+        if outcome.delivery == .historyOnly { Diagnostics.shared.record(.historyOnly) }
         // History-only fallback has no clipboard or key event to submit.
         commit()
         return .completed(outcome)

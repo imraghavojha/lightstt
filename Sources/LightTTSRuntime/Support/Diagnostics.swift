@@ -4,6 +4,10 @@ import Foundation
 public final class Diagnostics: @unchecked Sendable {
     public static let shared = Diagnostics()
     public enum Event: String, Codable, Sendable {
+        case togglePressed, pushPressed, pushReleased, mousePressed, mouseReleased, cancelPressed
+        case modelChanged, modelDeferred, inputChanged, spaceChanged
+        case captureLive, draining, modelWait, modelAvailable, deliveryClaimed
+        case submitted, historyOnly, dismissed, incomplete, noSpeech, closing
         case start, permissionDenied, pinned, followingDefault, routeVerified, routeFailed
         case routeRetry, routeWatchUnavailable, volumeWatchUnavailable
         case waiting, silent, receiving, inputStalled, disconnected, stop, cancel, failure
@@ -24,7 +28,8 @@ public final class Diagnostics: @unchecked Sendable {
         let event: Event
     }
     private struct Report: Encodable {
-        let schema = 2
+        let schema = 3
+        let wrapped: Bool
         let version: String
         let build: String
         let revision: String?
@@ -34,18 +39,44 @@ public final class Diagnostics: @unchecked Sendable {
     private let start = DispatchTime.now().uptimeNanoseconds
     private var entries: [Entry] = []
     private var next = 0
+    private var wrapped = false
+    private var signals = 0
     private let capacity = 128
 
     public init() {}
+
+    public func observe(_ shortcut: ShortcutEvent) {
+        switch shortcut {
+        case .toggle: record(.togglePressed)
+        case .pushDown: record(.pushPressed)
+        case .pushUp: record(.pushReleased)
+        case .mouseDown: record(.mousePressed)
+        case .mouseUp: record(.mouseReleased)
+        case .cancel: record(.cancelPressed)
+        }
+    }
 
     public func record(_ event: Event) {
         lock.lock()
         defer { lock.unlock() }
         let entry = Entry(
             ms: (DispatchTime.now().uptimeNanoseconds - start) / 1_000_000, event: event)
+        // A noisy level crossing can otherwise evict the entire activation
+        // in seconds. Retain the first two transitions and the latest state.
+        if event == .silent || event == .receiving {
+            if signals == 3 {
+                let last = next == 0 ? entries.count - 1 : next - 1
+                entries[last] = entry
+                return
+            }
+            signals += 1
+        } else {
+            signals = 0
+        }
         if entries.count < capacity {
             entries.append(entry)
         } else {
+            wrapped = true
             entries[next] = entry
             next = (next + 1) % capacity
         }
@@ -53,17 +84,20 @@ public final class Diagnostics: @unchecked Sendable {
 
     public func export() throws -> Data {
         lock.lock()
+        let truncated = wrapped
         let snapshot = Array(entries[next...] + entries[..<next])
         lock.unlock()
         func version(_ key: String) -> String {
             guard let text = Bundle.main.object(forInfoDictionaryKey: key) as? String,
-                text.count <= 32, text.allSatisfy({ $0.isNumber || $0 == "." })
+                !text.isEmpty, text.utf8.count <= 32,
+                text.allSatisfy({ $0.isASCII && ($0.isNumber || $0 == ".") })
             else { return "0" }
             return text
         }
         let revision = Bundle.main.object(forInfoDictionaryKey: "LightTTSRevision") as? String
         let report = Report(
-            version: version("CFBundleShortVersionString"), build: version("CFBundleVersion"),
+            wrapped: truncated, version: version("CFBundleShortVersionString"),
+            build: version("CFBundleVersion"),
             revision: revision.flatMap { value in
                 value.count == 12 && value.allSatisfy { $0.isASCII && $0.isHexDigit } ? value : nil
             },

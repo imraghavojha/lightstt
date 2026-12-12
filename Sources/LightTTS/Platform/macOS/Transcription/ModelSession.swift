@@ -82,6 +82,11 @@ final class ModelSession {
             let model = library.models.first(where: { $0.id == id }), ModelStore.exists(model)
         else { return }
         defaults.set(id, forKey: "selectedModel")
+        if case .processing = phase {
+            Diagnostics.shared.record(.modelDeferred)
+        } else {
+            Diagnostics.shared.record(.modelChanged)
+        }
         selectionChanged()
     }
 

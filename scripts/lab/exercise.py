@@ -45,7 +45,7 @@ out.write_text(json.dumps(expected))
 required = ['ready', 'capture', 'switch-at-stop', 'switch-in-flight', 'concurrent-history',
             'cancel-inference', 'recovery', *(f'cancels-{n}' for n in range(200, 1001, 200)),
             'engine-exit', 'retry-failed-take', 'devices', 'menu-settings-input', 'settings-1', 'settings-2', 'settings-3', 'quit']
-env = dict(os.environ, EXPECTED=str(out), PCM=str(audio), LAB_FAULT=str(Path("fail-once").resolve()),
+env = dict(os.environ, LAB_REPORTS=str(Path.cwd()), EXPECTED=str(out), PCM=str(audio), LAB_FAULT=str(Path("fail-once").resolve()),
            LIGHTTTS_TEST_AUDIO=str(Path('short.wav').resolve()), LIGHTTTS_TEST_PASTE='1',
            LAB_HISTORY=str(Path('history').resolve()))
 env.pop('LIGHTTTS_TEST_MODEL', None)
@@ -108,6 +108,19 @@ try:
     files = list(Path('history/Recordings').glob('*.wav'))
     assert len(files) == 4 and {f.name for f in files} == {v['audioFile'] for v in data}
     assert all(f.read_bytes()[44:] == audio.read_bytes() for f in files)
+    for file, required in [('switch.json',['submitted','modelDeferred','clipboardVerified']),
+                            ('failure.json',['recoveryQueued','inputChanged','cancel'])]:
+        raw=Path(file).read_bytes()
+        record=json.loads(raw)
+        assert len(raw)<=32768 and 1<=len(record['events'])<=128
+        assert record['schema']==3 and (file!='failure.json' or record['wrapped'])
+        events=[row['event'] for row in record['events']]
+        assert all(tag in events for tag in required), (file, 'missing event')
+        if file=='switch.json':
+            assert events.count('submitted')==3
+        for secret in [*expected.values(),'fixture-headset','fixture-internal','LightTTS-Fixture']:
+            assert secret.encode('utf8') not in raw
+        report('exercise.trace',[len(events),len(raw),record['wrapped']])
     report('exercise.passed', dict(cancels=1000, rewrites=2, saved=4, helperFaults=1, recovered=1, model_count=2, orphaned=0))
 finally:
     if child.poll() is None:

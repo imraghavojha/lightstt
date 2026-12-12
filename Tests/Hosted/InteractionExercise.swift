@@ -63,6 +63,12 @@ enum HostedInteraction {
         require(defaults.bool(forKey: "keepModelLoaded"))
         require(defaults.string(forKey: "soundEffects") == "Off")
         require(app.state == "idle" && app.history.isEmpty)
+        func recordReport(_ filename: String) {
+            let whereTo = URL(fileURLWithPath: env["LAB_REPORTS"]!).appendingPathComponent(filename)
+            let snapshot = try! Diagnostics.shared.export()
+            require(snapshot.count <= 32_768)
+            try! snapshot.write(to: whereTo, options: .atomic)
+        }
         step("ready")
         let expected = try! JSONDecoder().decode(
             [String: String].self, from: Data(contentsOf: URL(fileURLWithPath: env["EXPECTED"]!)))
@@ -200,6 +206,7 @@ enum HostedInteraction {
         click("Stop Recording")
         _ = await delivered(alternate, 3)
         require(writes == 5)
+        recordReport("switch.json")
         step("recovery")
 
         for round in 1...5 {
@@ -288,6 +295,7 @@ enum HostedInteraction {
             require(menu.exerciseWindow?.isVisible != true)
             step("settings-" + String(round))
         }
+        recordReport("failure.json")
         step("quit")
         click("Quit LightTTS")
     }
