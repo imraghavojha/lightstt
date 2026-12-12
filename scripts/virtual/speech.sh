@@ -21,6 +21,7 @@ defaults write "$domain" restoreClipboard -bool true
 defaults write "$domain" sendOnShift -bool false
 defaults write "$domain" closeAfterTranscription -bool true
 defaults write "$domain" keepModelLoaded -bool true
+defaults write "$domain" pushShortcutEnabled -bool true
 defaults write "$domain" soundEffects -string Off
 defaults write "$domain" recordingSound -string None
 defaults write "$domain" increaseMicVolume -bool false

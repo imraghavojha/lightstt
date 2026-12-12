@@ -42,9 +42,7 @@ codesign --verify --strict "$driver"
 sudo -n /bin/cp -R "$driver" "$target"
 # Core Audio enumerates HAL bundles at startup. Reload only the service
 # in this fresh VM, before any client or test is running.
-if ! sudo -n /bin/launchctl kickstart -k system/com.apple.audio.coreaudiod; then
-    sudo -n /usr/bin/killall -TERM coreaudiod
-fi
+sudo -n /bin/launchctl kickstart -k system/com.apple.audio.coreaudiod
 for n in {1..25}; do
     if "$tmp/check" "${1:-}"; then exit 0; fi
     sleep 1

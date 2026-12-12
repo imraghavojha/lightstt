@@ -74,11 +74,11 @@ private func require(_ value: Bool, _ line: UInt = #line) {
         answer("restored", round)
     }
 
-    func key(_ mask: CGEventFlags, down: Bool, escape: Bool = false) {
+    func key(_ mask: CGEventFlags, down: Bool, code: CGKeyCode = 49) {
         verifyFocus()
         let event = CGEvent(
             keyboardEventSource: CGEventSource(stateID: .hidSystemState),
-            virtualKey: escape ? 53 : 49, keyDown: down)!
+            virtualKey: code, keyDown: down)!
         event.flags = mask
         event.post(tap: .cghidEventTap)
     }
@@ -89,13 +89,39 @@ private func require(_ value: Bool, _ line: UInt = #line) {
         case 67, 68: await finish(command == 68)
         case 84, 88, 72, 85:
             let tick = mach_absolute_time()
-            if command == 72 || command == 85 {
-                key([.maskAlternate, .maskShift], down: command == 72)
-            } else {
-                let escape = command == 88
-                key(escape ? [] : .maskAlternate, down: true, escape: escape)
+            if command == 88 {
+                key([], down: true, code: 53)
                 try! await Task.sleep(nanoseconds: 35_000_000)
-                key(escape ? [] : .maskAlternate, down: false, escape: escape)
+                key([], down: false, code: 53)
+            } else {
+                let push = command != 84
+                let held: CGEventFlags = push ? [.maskAlternate, .maskShift] : [.maskAlternate]
+                // Model the complete chord. Space-up alone leaves Option
+                // set in the combined session and deliberately blocks paste.
+                if command != 85 {
+                    key(.maskAlternate, down: true, code: 58)
+                    if push { key(held, down: true, code: 56) }
+                    key(held, down: true)
+                }
+                if command == 84 { try! await Task.sleep(nanoseconds: 35_000_000) }
+                if command != 72 {
+                    key(held, down: false)
+                    if push { key(.maskAlternate, down: false, code: 56) }
+                    key([], down: false, code: 58)
+                    let flags: CGEventFlags = [
+                        .maskAlternate, .maskShift, .maskCommand, .maskControl,
+                    ]
+                    for _ in 0..<50 {
+                        if CGEventSource.flagsState(.combinedSessionState).intersection(flags)
+                            .isEmpty
+                        {
+                            break
+                        }
+                        try! await Task.sleep(nanoseconds: 10_000_000)
+                    }
+                    require(
+                        CGEventSource.flagsState(.combinedSessionState).intersection(flags).isEmpty)
+                }
             }
             answer("event", tick)
         case 81:

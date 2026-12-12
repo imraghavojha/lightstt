@@ -212,10 +212,13 @@ with trace.open("xb") as private:
                     "stop-enter",
                     "helper-inference-end",
                     "paste-start",
+                    "paste-end",
+                    "clipboard-verified",
                     "delivery-finished",
                 )
             ],
         )
+        report("mic.recovery", [len(entries()), int(client.poll() is None)])
         raise
     finally:
         for child in [client, receiver.process if receiver else None]:
