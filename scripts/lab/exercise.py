@@ -1,4 +1,5 @@
 """No speakers, online inference, TCC changes or output of clipboard contents."""
+import ctypes
 import json
 import os
 from pathlib import Path
@@ -43,8 +44,8 @@ for engine_id in ('whisper-tiny.en', 'parakeet-v3'):
 out = Path('expected.json').resolve()
 out.write_text(json.dumps(expected))
 required = ['ready', 'capture', 'switch-at-stop', 'switch-in-flight', 'concurrent-history',
-            'cancel-inference', 'recovery', *(f'cancels-{n}' for n in range(200, 1001, 200)),
-            'engine-exit', 'retry-failed-take', 'devices', 'menu-settings-input', 'settings-1', 'settings-2', 'settings-3', 'quit']
+            'cancel-inference', 'recovery', *(f'cancels-{n}' for n in range(200, 10001, 200)),
+            'engine-exit', 'retry-failed-take', 'devices', 'menu-settings-input', *(f'settings-{n}' for n in range(1,101)), 'quit']
 env = dict(os.environ, LAB_REPORTS=str(Path.cwd()), EXPECTED=str(out), PCM=str(audio), LAB_FAULT=str(Path("fail-once").resolve()),
            LIGHTTTS_TEST_AUDIO=str(Path('short.wav').resolve()), LIGHTTTS_TEST_PASTE='1',
            LAB_HISTORY=str(Path('history').resolve()))
@@ -69,8 +70,16 @@ def workers():
 
 threading.Thread(target=consume, daemon=True).start()
 seen = set()
+counts = ctypes.CDLL("./counts.dylib")
+measurements = []
+def handles(pid):
+    items = (ctypes.c_uint64 * 5)()
+    assert counts.lifetime(pid, items) == 0
+    return list(items)
+
 try:
     for stage in required:
+        heap = None
         limit = time.monotonic() + 150
         while True:
             assert select.select([child.stdout], [], [], max(0, limit-time.monotonic()))[0], stage
@@ -80,6 +89,8 @@ try:
                 label, number = line.split()
                 report('exercise.'+label.decode().lower(),int(number))
                 assert label != b'FAULT', 'hosted assertion failed'
+            if re.fullmatch(rb"HEAP [0-9]+ [0-9]+ [0-9]+\n",line):
+                heap = list(map(int, line.split()[1:]))
             if line.startswith(b'CHECK '):
                 assert line.strip() == b'CHECK '+stage.encode(), 'unexpected transition'
                 break
@@ -88,6 +99,11 @@ try:
         pids = workers()
         seen.update(pids)
         report('exercise.' + stage, {'app': rounded(sample(child.pid)), 'children': len(pids)})
+        if stage.startswith(('cancels-','settings-')):
+            assert heap is not None and all(0<v for v in heap)
+            props = handles(child.pid)
+            measurements.append((stage, heap, props))
+            report("growth.snapshot", [len(measurements), heap, props])
         if stage.startswith('cancels-'):
             assert len(pids) == 1, 'extra resident helper or missing model'
             report('exercise.worker.' + stage, rounded(sample(pids[0])))
@@ -124,7 +140,8 @@ try:
         for secret in [*expected.values(),'fixture-headset','fixture-internal','LightTTS-Fixture']:
             assert secret.encode('utf8') not in raw
         report('exercise.trace',[len(events),len(raw),record['wrapped']])
-    report('exercise.passed', dict(cancels=1000, rewrites=2, saved=4, helperFaults=1, recovered=1, model_count=2, orphaned=0))
+    assert len(measurements)==150
+    report('exercise.passed', dict(cancels=10000, rewrites=2, saved=4, helperFaults=1, recovered=1, model_count=2, orphaned=0))
 finally:
     if child.poll() is None:
         child.kill()

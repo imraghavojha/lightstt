@@ -1,3 +1,6 @@
+@_silgen_name("growth_snapshot")
+private func growthSnapshot()
+
 import AppKit
 import Foundation
 import LightTTSCore
@@ -36,6 +39,9 @@ enum HostedInteraction {
     }
 
     static func step(_ stage: String) {
+        if stage.hasPrefix("cancels-") || stage.hasPrefix("settings-") {
+            growthSnapshot()
+        }
         print("CHECK " + stage)
         fflush(stdout)
     }
@@ -258,7 +264,7 @@ enum HostedInteraction {
         recordReport("switch.json")
         step("recovery")
 
-        for round in 1...5 {
+        for round in 1...50 {
             for _ in 0..<200 {
                 app.handleShortcut(true)
                 app.handleShortcut(false)
@@ -328,7 +334,7 @@ enum HostedInteraction {
         choose("Microphone", "")
         step("menu-settings-input")
 
-        for round in 1...3 {
+        for round in 1...100 {
             click("Settings…")
             await delay(300)
             let window = menu.exerciseWindow!
