@@ -56,6 +56,18 @@
         reads++;
         NSAppleEventDescriptor *specifier = [event paramDescriptorForKeyword:keyDirectObject];
         NSAppleEventDescriptor *record = [specifier coerceToDescriptorType:typeAERecord];
+        OSType property = [record descriptorForKeyword:'seld'].typeCodeValue;
+        if (property == (second ? 'ID  ' : 'pPID')) {
+            NSAppleEventDescriptor *outer = [[record descriptorForKeyword:'from'] coerceToDescriptorType:typeAERecord];
+            if ([outer descriptorForKeyword:'seld'].typeCodeValue != 'pTrk') {
+                errors++;
+                return;
+            }
+            if (scenario == 'm' && reads >= 4) return;
+            NSString *token = [NSString stringWithFormat:@"test-%i",track];
+            [reply setParamDescriptor:[NSAppleEventDescriptor descriptorWithString:token] forKeyword:keyDirectObject];
+            return;
+        }
         if (specifier.descriptorType != typeObjectSpecifier ||
             [record descriptorForKeyword:'seld'].typeCodeValue != 'pPlS') {
             errors++;
