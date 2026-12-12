@@ -95,6 +95,8 @@
     unsigned int expected = generation;
     void (^apply)(void) = ^{
         if (expected == self->generation) {
+            // Change the item silently while the pause reply is outstanding.
+            if (!start && self->scenario == 'b') self->track++;
             self->playing = start;
             [self announce];
         }
