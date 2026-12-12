@@ -1,0 +1,156 @@
+import os, sys, json, selectors, re, subprocess, array, random, wave
+from pathlib import Path
+
+assert os.environ["RUNNER_ENVIRONMENT"] == "github-hosted"
+
+if len(sys.argv) == 2:
+    root = Path(sys.argv[1]) / "Sources/LightTTS"
+
+    def edit(file, key, value):
+        p = root / file
+        text = p.read_text()
+        assert text.count(key) == 1, (file, key)
+        p.write_text(text.replace(key, value))
+
+    edit(
+        "LightTTSApp.swift",
+        "delegate?.catalogDidLoad()",
+        """delegate?.catalogDidLoad()
+            Task { @MainActor in await menu.meterTest() }""",
+    )
+    menu = root / "Views/MenuBar/MenuBarController.swift"
+    menu.write_text(menu.read_text() + "\n" + Path("scripts/meter/Trial.swift").read_text())
+    hud = "Views/Popup/RecordingHUDView.swift"
+    edit(
+        hud,
+        "    private var level: CGFloat = 0",
+        "    private var lastDrawn: CGFloat = 0\n    private var level: CGFloat = 0",
+    )
+    tag = "        let target = CGFloat(min(1, max(0, value)))"
+    edit(
+        hud,
+        tag,
+        tag
+        + """
+        defer { Trial.observe(target,lastDrawn,stroke.contentsScale) }""",
+    )
+    tag = "        level = target > level ? target : level * 0.6 + target * 0.4"
+    edit(
+        hud,
+        tag,
+        tag
+        + """
+        let bound=Trial.pixels/(7*stroke.contentsScale)
+        if Trial.mode != "stock" && abs(target-level)<0.000001 { level=target }
+        if bound > 0 && lastLevelTime>0 && abs(level-lastDrawn)<bound {
+            if target==0 && lastDrawn>0 && level<bound { level=0 }
+            else if target==1 && lastDrawn<1 { level=1 }
+            else { lastLevelTime=CACurrentMediaTime(); return }
+        }
+        Trial.rendered+=1""",
+    )
+    edit(
+        hud,
+        "        let path = CGMutablePath()",
+        "        lastDrawn=level\n        let path = CGMutablePath()",
+    )
+    edit(
+        hud,
+        "        CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .linear))",
+        '        CATransaction.setAnimationTimingFunction(Trial.mode == "stock" ? CAMediaTimingFunction(name: .linear) : Trial.linear)',
+    )
+    edit(
+        hud,
+        "            step.timingFunction = CAMediaTimingFunction(name: .linear)",
+        '            step.timingFunction = Trial.mode == "stock" ? CAMediaTimingFunction(name: .linear) : Trial.linear',
+    )
+    edit(
+        "AudioCapture.swift",
+        "                while let self {",
+        "                let epoch=ProcessInfo.processInfo.systemUptime\n                while let self {",
+    )
+    edit(
+        "AudioCapture.swift",
+        "Thread.sleep(forTimeInterval: Double(buffer.frameLength) / 16000)",
+        "Thread.sleep(forTimeInterval:max(0,epoch+Double(file.framePosition)/16000-ProcessInfo.processInfo.systemUptime))",
+    )
+    sys.exit()
+from fixtures import sound
+from resources import sample, rounded, report, delta
+
+sound("spoken", "The quick brown fox jumps over the lazy dog.")
+with wave.open("spoken.wav", "rb") as x:
+    phrase = array.array("h", x.readframes(x.getnframes()))
+assert len(phrase) <= 60 * 1024 and any(phrase)
+n = 60 * 1024
+noise = random.Random(56)
+speech = phrase + array.array("h", [0]) * (n - len(phrase))
+pause = array.array("h", [0]) * n
+ambient = array.array("h", (noise.randrange(-82, 83) for _ in range(n)))
+variable = array.array(
+    "h", (noise.randrange(-20 - 14 * (x // 1024), 20 + 14 * (x // 1024)) for x in range(n))
+)
+stream = speech + pause + ambient + variable
+with wave.open("meter.wav", "wb") as out:
+    out.setparams((1, 2, 16000, 0, "NONE", ""))
+    out.writeframes(stream.tobytes())
+
+variants = ["stock", "exact", "tight", "coarse"]
+order = [variants[k % 4 :] + variants[: k % 4] for k in range(4)]
+for index, block in enumerate(order + [order[2][::-1], order[0][::-1]]):
+    for name in block:
+        with subprocess.Popen(
+            [
+                "./Run.app/Contents/MacOS/LightTTS",
+                "--ui-fixture",
+                "-soundEffects",
+                "Off",
+                "-recordingSound",
+                "None",
+                "-increaseMicVolume",
+                "NO",
+                "-recordingWindow",
+                "Mini",
+            ],
+            env=dict(
+                os.environ,
+                LIGHTTTS_TEST_AUDIO=str(Path("meter.wav").resolve()),
+                LIGHTTTS_TEST_MODEL="uninstalled",
+                TRIAL=name,
+            ),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            bufsize=0,
+        ) as p:
+            try:
+                with selectors.DefaultSelector() as sel:
+                    sel.register(p.stdout, selectors.EVENT_READ)
+                    for phase in range(5):
+                        while True:
+                            assert sel.select(15), "deadline"
+                            line = p.stdout.readline()
+                            assert line, ("exit", index, name, phase)
+                            if re.fullmatch(rb"LAB meter \[[0-9, ]+\]\n", line):
+                                break
+                        row = json.loads(line.split(b" ", 2)[2])
+                        current = sample(p.pid)
+                        assert row[0] == 60 * phase
+                        if phase > 0:
+                            report(
+                                "meter." + name,
+                                [
+                                    index,
+                                    phase,
+                                    row[1] - prev[1],
+                                    row[2],
+                                    row[3] - prev[3],
+                                    delta(last, current),
+                                ],
+                            )
+                        prev = row
+                        last = current
+                    assert p.wait(timeout=10) == 0
+            finally:
+                if p.poll() is None:
+                    p.kill()
+report("meter.totals", [24, len(stream) * 24])
