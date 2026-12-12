@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import time
+import tempfile
 
 assert os.environ['RUNNER_ENVIRONMENT'] == 'github-hosted'
 if len(sys.argv) == 2:
@@ -58,9 +59,10 @@ failures = []
 for i, name in enumerate(['main', 'candidate', 'candidate', 'main'] * 2):
     env['PIN_INPUT'] = 'yes' if sustained or i < 4 else 'no'
     proof = []
+    errors = tempfile.TemporaryFile()
     p = subprocess.Popen(['./' + name, '--ui-fixture', '-soundEffects', 'Off', '-recordingSound', 'None',
                           '-increaseMicVolume', 'NO', '-recordingWindow', 'Mini'],
-                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0, env=env)
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors, bufsize=0, env=env)
     try:
         marks, counters = {}, {}
         with selectors.DefaultSelector() as selector:
@@ -107,9 +109,18 @@ for i, name in enumerate(['main', 'candidate', 'candidate', 'main'] * 2):
     except (AssertionError, BrokenPipeError, subprocess.TimeoutExpired):
         if not sustained:
             raise
-        report("sustained.fault", [i, len(marks), p.poll()])
+        errors.seek(0)
+        # Only line numbers of assertions in this measurement source can
+        # leave the process. Native stack text can contain other content.
+        lines = re.findall(rb"InputCost\.swift:([0-9]{1,4})", errors.read(64000))
+        report("sustained.fault", [i, len(marks), p.poll(), received if 5 in marks else -1,
+            proof, [int(x) for x in lines[:2]]])
+        if 4 in marks:
+            elapsed = marks[4] - marks[3]
+            report("sustained.beforeFault", [i, round(1000*elapsed), delta(counters[3], counters[4], 60/elapsed)])
         failures.append(i)
     finally:
+        errors.close()
         if p.poll() is None:
             p.kill()
             p.wait()
