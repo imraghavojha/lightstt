@@ -12,7 +12,7 @@ clang -O2 -fobjc-arc -c scripts/lab/resources.m -o "$tmp/resource.o"
 swiftc -O -parse-as-library -I "$tmp" "$tmp"/*.swift Sources/LightTTS/Views/RecordingGlyph.swift     scripts/lab/HUDCost.swift "$tmp/Runtime.a" "$tmp/resource.o" -o "$tmp/HUD"
 python3 - "$tmp/HUD" <<'PY'
 import sys,subprocess,re
-out=subprocess.run([sys.argv[1]],capture_output=True,timeout=430)
+out=subprocess.run([sys.argv[1]],capture_output=True,timeout=610)
 for line in out.stdout.splitlines():
     if re.fullmatch(rb"LAB hud\.(?:cost \[[0-9, ]+\]|checked 192)", line):
         print(line.decode(),flush=True)

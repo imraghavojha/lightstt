@@ -28,7 +28,7 @@ private func counters(_ pid: Int32, _ values: UnsafeMutablePointer<UInt64>) -> I
                 UserDefaults.standard.set(which == 2 ? "Island" : "Mini", forKey: "recordingWindow")
                 let block = rounds[which]
                 rounds[which] += 1
-                let order = [0, 1, 7, 2, 6, 3, 5, 4].map { ($0 + block) % 8 }
+                let order = [0, 1, 7, 2, 6, 3, 5, 4].map { ($0 + block + 5) % 8 }
                 for next in order {
                     mode = next
                     let start = measure()
@@ -41,15 +41,23 @@ private func counters(_ pid: Int32, _ values: UnsafeMutablePointer<UInt64>) -> I
                     popup.refresh(state: "processing", message: "", copiedToClipboard: false)
                     await pause(110)
                     precondition(popup.validControls(true, island: which == 2))
+                    let window = popup.keyNumber
+                    let geometry = popup.frame
+                    precondition(popup.onSpace)
                     let before = measure()
-                    popup.hide()
+                    if mode & 2 == 0 { popup.hide() }
                     popup.show(
                         state: which == 3 ? "error" : "done",
                         message: which == 3 ? "Temporary problem" : "",
                         copiedToClipboard: which == 1)
                     let requested = measure()
-                    await pause(150)
-                    precondition(popup.visible && popup.validControls(which == 3, island: which == 2))
+                    await pause(70)
+                    precondition(
+                        popup.onSpace && popup.keyNumber == window && popup.frame == geometry)
+                    precondition(popup.renderedLabel == (which == 3 ? "Temporary problem" : "Done"))
+                    await pause(which == 1 ? 930 : 80)
+                    precondition(
+                        popup.visible && popup.validControls(which == 3, island: which == 2))
                     let visible = measure()
                     popup.hide(animated: true)
                     let hidden = measure()

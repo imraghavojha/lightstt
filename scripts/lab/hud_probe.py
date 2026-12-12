@@ -14,23 +14,6 @@ def change(a, b):
 
 
 change(
-    "        closeButton.isHidden = !visible",
-    """        if HUDCost.mode & 2 != 0 {
-            if closeButton.isHidden != !visible { closeButton.isHidden = !visible }
-            if closeButton.alphaValue != (visible ? 1 : 0) { closeButton.alphaValue = visible ? 1 : 0 }
-            if closeButton.toolTip != help {
-                closeButton.toolTip = help
-                closeButton.setAccessibilityLabel(help)
-            }
-            if visible {
-                let frame = NSRect(x: center.x - 11, y: center.y - 12, width: 22, height: 24)
-                if closeButton.frame != frame { closeButton.frame = frame }
-            }
-            return
-        }
-        closeButton.isHidden = !visible""",
-)
-change(
     "            let animation = CASpringAnimation(keyPath: key)",
     """            if HUDCost.mode & 4 != 0, let old = fromValue as? NSObject, old.isEqual(toValue),
                 shape.animation(forKey:key) == nil { continue }
@@ -68,3 +51,21 @@ extension PopupPresenter {
     func validControls(_ show:Bool,island:Bool) -> Bool { hud!.correctButton(show,island:island) }
 }
 """)
+
+panel = root / "PopupPresenter.swift"
+text = panel.read_text()
+change(
+    "let appearing = !p.isVisible || wasHiding",
+    """let replace = HUDCost.mode & 2 != 0 && (state == "done" || state == "error")
+        if replace { hud.didHide() }
+        let appearing = !p.isVisible || wasHiding || replace"""
+)
+change(
+    "    var outstanding:Int",
+    """    var renderedLabel:String? { hud?.accessibilityLabel() }
+    var keyNumber:Int { panel!.windowNumber }
+    var onSpace:Bool { panel!.isOnActiveSpace }
+    var frame:NSRect { panel!.frame }
+    var outstanding:Int"""
+)
+panel.write_text(text)
