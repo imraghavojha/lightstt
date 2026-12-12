@@ -1,0 +1,129 @@
+"""Measure process-wide library thread limits in unmodified release workers.
+Two independent controls estimate host variance. The environment variable is
+a request only. Draw conclusions from full-process CPU and wall time.
+"""
+
+from collections import defaultdict
+from pathlib import Path
+import json
+import os
+import random
+import select
+import subprocess
+import sys
+import time
+from resources import sample, delta, summary, report
+
+catalog = json.loads((Path(sys.argv[2]) / "Sources/LightTTSCore/Resources/models.json").read_text())
+rng = random.Random(703702366)
+arms = ["stock", "twin", "one", "two"]
+settings = {"one": "1", "two": "2"}
+order = [0, 1, 3, 2]
+clips = ["brief", "short", "medium", "short", "long"]
+paths = {clip: str(Path(clip + ".pcm").resolve()) for clip in clips}
+assert "VECLIB_MAXIMUM_THREADS" not in os.environ
+report("limits", [len(paths), len(arms), os.cpu_count(), 4])
+
+
+class Worker:
+    def __init__(self, arm):
+        env = dict(os.environ)
+        if arm in settings:
+            env["VECLIB_MAXIMUM_THREADS"] = settings[arm]
+        read, write = os.pipe()
+        self.pipe = os.fdopen(read, "rb", buffering=0)
+        env["LIGHTTTS_REPLY_FD"] = str(write)
+        self.start = time.monotonic()
+        self.process = subprocess.Popen(
+            [sys.argv[1]],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            pass_fds=(write,),
+            env=env,
+        )
+        os.close(write)
+        self.index = 0
+
+    def request(self, action, **fields):
+        self.index += 1
+        self.process.stdin.write(
+            json.dumps(dict(id=str(self.index), action=action, **fields)).encode() + b"\n"
+        )
+        self.process.stdin.flush()
+        assert select.select([self.pipe], [], [], 90)[0], "request did not finish"
+        reply = json.loads(self.pipe.readline())
+        assert reply["id"] == str(self.index) and not reply.get("error"), "worker failure"
+        return reply.get("text")
+
+    def close(self):
+        self.process.stdin.close()
+        assert self.process.wait(timeout=15) == 0 and self.pipe.read(1) == b""
+        self.pipe.close()
+
+    def abort(self):
+        if self.process.poll() is None:
+            self.process.kill()
+            self.process.wait()
+
+
+for name in ["parakeet-v3", "whisper-tiny.en"]:
+    model = next(m for m in catalog if m["id"] == name)
+    reference = {}
+    values = defaultdict(list)
+    ratios = defaultdict(list)
+    completed = 0
+    for epoch in range(4):
+        workers = {}
+        queued = clips * 4
+        rng.shuffle(queued)
+        try:
+            for i in order:
+                arm = arms[(i + epoch) % 4]
+                w = workers[arm] = Worker(arm)
+                w.request("warm", model=model)
+                ready = time.monotonic()
+                text = w.request("transcribe", audio=paths["short"])
+                end = time.monotonic()
+                assert text and text.strip() and reference.setdefault("short", text) == text
+                report(
+                    name + ".cold." + arm,
+                    [
+                        epoch,
+                        round(1000 * (ready - w.start), 3),
+                        round(1000 * (end - ready), 3),
+                        [round(x, 4) for x in sample(w.process.pid)],
+                    ],
+                )
+                completed += 1
+            for j, clip in enumerate(queued):
+                group = {}
+                for i in order:
+                    arm = arms[(i + epoch + j) % 4]
+                    w = workers[arm]
+                    before = sample(w.process.pid)
+                    start = time.monotonic()
+                    text = w.request("transcribe", audio=paths[clip])
+                    elapsed = 1000 * (time.monotonic() - start)
+                    after = sample(w.process.pid)
+                    assert text and text.strip() and reference.setdefault(clip, text) == text, (
+                        "result changed"
+                    )
+                    group[arm] = [round(elapsed, 3), *delta(before, after)]
+                    values[arm].append(group[arm])
+                    completed += 1
+                for arm in arms:
+                    ratios[arm].append([a / b for a, b in zip(group[arm][:2], group["stock"][:2])])
+                report(name + ".group", [epoch, j, clip, *[group[arm][:2] for arm in arms]])
+            for w in workers.values():
+                w.close()
+        finally:
+            for w in workers.values():
+                w.abort()
+    for arm in arms:
+        assert len(values[arm]) == 80
+        report(name + ".aggregate." + arm, summary(values[arm]))
+        report(name + ".relative." + arm, summary(ratios[arm]))
+        report(name + ".cpu." + arm, round(sum(v[1] for v in values[arm]), 3))
+    assert completed == 336 and len(reference) == 4
+    report(name + ".complete", [completed, 0])
