@@ -27,6 +27,7 @@ stages = [f"{op}-{i}" for i in range(1, 4) for op in ("before", "cancel")]
 stages += ["before-4", "timeout", "before-5", "copied"]
 p = subprocess.Popen([str(app)], env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
 seen = set()
+leases = []
 present = 0
 start = time.monotonic()
 try:
@@ -36,6 +37,10 @@ try:
             assert select.select([p.stdout], [], [], max(0, deadline - time.monotonic()))[0], stage
             line = p.stdout.readline()
             assert line, ("exit", stage)
+            if re.fullmatch(rb"LEASE [0-9] [0-9] [0-9] [0-9]\n", line):
+                row = list(map(int, line.split()[1:]))
+                leases.append(row)
+                report("stall.leases", row)
             if re.fullmatch(rb"FAULT [0-9]{1,4}\n", line):
                 report("stall.fault", int(line.split()[-1]))
                 raise AssertionError(stage)
@@ -59,6 +64,7 @@ try:
             ],
         )
     assert p.wait(timeout=25) == 0
+    assert leases == [[i, i, i, 0] for i in [1, 2, 3, 5]]
     assert len(seen) == 1 and present == len(stages)
     for pid in seen:
         try:
