@@ -7,6 +7,8 @@ base=6090f82c45e584e778ac696627fb43e2e1238eeb
 verification=886c66ec04aaa6634c20a275f1dae2ed187683f4
 previous=b2012aa8b7b4486831ee4e6dcfe49cc6db526b74
 case "$1" in
+    flip) names=(candidate main); revisions=(HEAD "$base"); export LAB_VISIBLE=1 ;;
+    watchdog) names=(candidate); revisions=(HEAD); export LAB_ORIGINAL_PACING=1 ;;
     visible) names=(main candidate); revisions=("$base" HEAD); export LAB_VISIBLE=1 ;;
     compare) names=(candidate previous); revisions=(HEAD "$previous"); export LAB_VISIBLE=1 ;;
     legacy) names=(main verification previous); revisions=("$base" "$verification" "$previous") ;;

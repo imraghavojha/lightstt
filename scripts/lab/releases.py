@@ -378,12 +378,14 @@ def experiment():
 
 
 if original:
-    assert names == ['main']
-    reference = independent('main')
-    app = App('main')
+    assert names in (['main'], ['candidate'])
+    reference = independent(names[0])
+    app = App(names[0])
     try:
         for key in ('short', 'long'):
             report('original_relative_pacing.' + key, app.take(key))
+            if key == 'long' and names[0] == 'candidate':
+                assert 'fixture-watchdog' not in dict(app.trace())
     finally:
         app.quit()
     sys.exit(0)
