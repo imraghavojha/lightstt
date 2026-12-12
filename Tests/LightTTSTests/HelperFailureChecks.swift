@@ -146,6 +146,10 @@ enum LaunchTrace { static func mark(_ text: String) {} }
         original.commitDelivered(first, samples: [Float](repeating: 0.2, count: 16000), warning: nil, copied: false)
         precondition(entered.wait(timeout: .now() + 5) == .success)
         precondition(original.state == "idle" && original.history.contains(where: { $0.id == first.id }))
+        original.recordings.commit(first, samples: nil)
+        precondition(original.history.filter { $0.id == first.id }.count == 1, "duplicate callback must not insert a second library row")
+        original.processHistoryAgain(first)
+        precondition(original.reprocessingHistoryID == first.id, "Process Again must queue behind its recording write")
         do { try original.changeHistoryFolder(FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)); fatalError("migration must wait for preparation") } catch {}
         original.start()
         precondition(original.state == "recording", "next session must start while history preparation is blocked")
@@ -161,6 +165,7 @@ enum LaunchTrace { static func mark(_ text: String) {} }
         precondition(original.state == "recording", "completion feedback must not delay the next shortcut")
         original.cancel()
         original.deleteHistory(first.id)
+        precondition(original.reprocessingHistoryID == nil, "deletion must remove a queued reprocess")
         original.historyPreparationHook = nil
         let third = HistoryEntry(text: "kept", date: first.date.addingTimeInterval(2))
         UserDefaults.standard.set(true, forKey: "closeAfterTranscription")

@@ -23,6 +23,8 @@ forbid(app/'AppController.swift', [
     'AVAudioEngine\\(', 'NSPanel\\(', 'RecordingPanel\\(', 'NSPasteboard',
     r'ModelStore\.(download|delete|import)', r'URLSession\.', r'CloudKeychain\.save',
     'HistoryPersistence\\(', 'nonisolated\\(unsafe\\)', 'pushOwnsRecording', 'mouseOwnsRecording',
+    r'\b(AVAudioPlayer|HistoryArchive|RecordingWAV)\b', r'\b(archive|historyPlayer|segmentStop)\b',
+    r'\b(history|entries)\s*(?:\.\s*(insert|remove|append)|=(?!=))', r'\bmodelSession\.historyRequest',
     r'\bgeneration\s*\+=', r'\bstate\s*=\s*"',
 ])
 for path in (app/'Views').rglob('*.swift'):

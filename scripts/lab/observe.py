@@ -11,9 +11,16 @@ controller = root / 'Sources/LightTTS/AppController.swift'
 code = controller.read_text()
 code, n = re.subn(r'(?:self\.)?isTestAudio \? nil : rawSamples', 'rawSamples', code)
 assert n == 1, 'missing history fixture switch'
-old = 'FileManager.default.temporaryDirectory.appendingPathComponent("LightTTS-Fixture", isDirectory: true)'
-assert code.count(old) == 1
-code = code.replace(old, 'URL(fileURLWithPath: ProcessInfo.processInfo.environment["LAB_HISTORY"]!, isDirectory: true)')
+controller.write_text(code)
+library = controller.parent / 'History/HistoryLibrary.swift'
+if not library.exists():
+    library = controller
+code, n = re.subn(r'FileManager\.default\.temporaryDirectory\.appendingPathComponent\(\s*"LightTTS-Fixture", isDirectory: true\)',
+                  'URL(fileURLWithPath: ProcessInfo.processInfo.environment["LAB_HISTORY"]!, isDirectory: true)',
+                  library.read_text())
+assert n == 1, 'history location'
+library.write_text(code)
+code = controller.read_text()
 old = 'precondition(data == Data([84]))'
 assert code.count(old) == 1
 code = code.replace(old, '''if data == Data([85]) {

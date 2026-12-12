@@ -25,8 +25,8 @@ replace('LightTTSApp.swift', 'delegate?.catalogDidLoad()', '''delegate?.catalogD
                 Task { @MainActor in await HostedInteraction.exercise(controller, menu: menu) }
             }''')
 replace('AppController.swift', 'self.isTestAudio ? nil : rawSamples', 'rawSamples')
-replace('AppController.swift',
-        'FileManager.default.temporaryDirectory.appendingPathComponent("LightTTS-Fixture", isDirectory: true)',
+replace('History/HistoryLibrary.swift',
+        'FileManager.default.temporaryDirectory.appendingPathComponent(\n                "LightTTS-Fixture", isDirectory: true)',
         'URL(fileURLWithPath: ProcessInfo.processInfo.environment["LAB_HISTORY"]!, isDirectory: true)')
 extend('AppController.swift', '''extension AppController {
     var exerciseLoaded: String? { modelSession.engine.snapshot.loaded?.modelID }

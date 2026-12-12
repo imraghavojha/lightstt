@@ -29,18 +29,11 @@ import Darwin
     @Published var started = Date()
     @Published var message = "" { didSet { if oldValue != message { refreshHUD() } } }
     @Published var copiedToClipboard = false { didSet { if oldValue != copiedToClipboard { refreshHUD() } } }
-    @Published var history: [HistoryEntry] = []
-    @Published var historyWarning: String?
     @Published var historySearch = ""
     @Published var historySearchVisible = false
     @Published var selectedHistory: HistoryEntry?
     @Published var showAdvanced = false
-    @Published var playingHistoryID: UUID?
     @Published var historySegmented = false
-    @Published var reprocessingHistoryID: UUID?
-    @Published var historyProcessingError: (id: UUID, message: String)?
-    private var segmentStop: DispatchWorkItem?
-    private var historyPlayer: AVAudioPlayer?
     @Published var loginEnabled = false
     let library = ModelLibrary()
     var models: [Model] { library.models }
@@ -71,37 +64,30 @@ import Darwin
     private var testAudio: [Float]?
     private var defaultsObserver: NSObjectProtocol?
     private var recordingUsesPushToTalk = false
-    @Published var historyMigration: Progress?
-    private let archive = HistoryArchive()
-    private var pendingHistoryPreparation = 0
-    var historyPreparationHook: (() -> Void)? // deterministic test seam
-    private let maximumPendingHistoryPreparation = 8
-    var historyURL: URL {
-        let fixture = CommandLine.arguments.contains("--ui-fixture") || !(ProcessInfo.processInfo.environment["LIGHTTTS_TEST_AUDIO"] ?? "").isEmpty
-        let configured = UserDefaults.standard.string(forKey: "historyFolder")
-        let folder = fixture ? FileManager.default.temporaryDirectory.appendingPathComponent("LightTTS-Fixture", isDirectory: true) : configured.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? ModelStore.directory.deletingLastPathComponent()
-        return folder.appendingPathComponent("history.json")
+    private(set) lazy var recordings = HistoryLibrary(
+        models: modelSession,
+        recording: { [weak self] in self.map { CancelRegistrationState.isActiveSession($0.state) } ?? true },
+        report: { [weak self] in self?.message = $0 },
+        changed: { [weak self] in self?.objectWillChange.send() })
+    var history: [HistoryEntry] { recordings.entries }
+    var historyURL: URL { recordings.url }
+    var historyMigration: Progress? { recordings.migration }
+    var historyPreparationHook: (() -> Void)? {
+        get { recordings.preparationHook }
+        set { recordings.preparationHook = newValue }
     }
+    var reprocessingHistoryID: UUID? { recordings.reprocessingID }
+    var historyProcessingError: (id: UUID, message: String)? { recordings.processingError }
+    func processHistoryAgain(_ item: HistoryEntry) { recordings.processAgain(item) }
+    func deleteHistory(_ id: UUID) { recordings.delete(id) }
+    func historyAudioURL(_ item: HistoryEntry) -> URL? { recordings.audioURL(item) }
     func changeHistoryFolder(_ destination: URL) throws {
-        let source = historyURL.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath()
-        let destination = destination.standardizedFileURL.resolvingSymlinksInPath()
-        guard source != destination else { return }
-        guard historyMigration == nil, pendingHistoryPreparation == 0, reprocessingHistoryID == nil, state == "idle" || state == "error" else { throw NSError(domain: "LightTTS", code: 2, userInfo: [NSLocalizedDescriptionKey: "Wait for the current recording or folder change to finish."]) }
-        guard !destination.path.hasPrefix(source.appendingPathComponent("Recordings", isDirectory: true).path + "/") else { throw NSError(domain: "LightTTS", code: 3, userInfo: [NSLocalizedDescriptionKey: "Choose a folder outside the current Recordings folder."]) }
-        stopHistoryPlayback()
-        let progress = Progress(totalUnitCount: 0)
-        progress.isCancellable = true
-        historyMigration = progress
-        archive.copyFolder(from: source, to: destination, progress: progress) { [weak self] result in
-                guard let self else { return }
-                switch result {
-                case .success: UserDefaults.standard.set(destination.path, forKey: "historyFolder"); self.saveHistory()
-                case .failure(let error): if !(error is CancellationError) { self.message = "Could not change folder: " + error.localizedDescription }
-                }
-                self.historyMigration = nil
-                self.pruneHistory()
+        guard state == "idle" || state == "error" else {
+            throw SpeechError.audio("Wait for the current recording to finish.")
         }
+        try recordings.changeFolder(destination)
     }
+
     func refreshModelIdleTimeout() { modelSession.update(phase: session.phase) }
     override init() {
         super.init()
@@ -113,26 +99,12 @@ import Darwin
             let data = await Task.detached(priority: .utility) { () -> ([Model], [HistoryEntry]) in
                 let catalog = (try? ModelCatalog.load()) ?? []
                 let custom = UserDefaults.standard.data(forKey: "customModels").flatMap { try? JSONDecoder().decode([Model].self, from: $0) } ?? []
-                let history = (try? Data(contentsOf: historyURL)).flatMap { try? JSONDecoder().decode([HistoryEntry].self, from: $0) } ?? []
-                return (catalog + custom, Array(history.prefix(500)))
+                return (catalog + custom, HistoryLibrary.load(from: historyURL))
             }.value
 
             guard !self.quitting else { return }
             self.library.installCatalog(data.0)
-            if CommandLine.arguments.contains("--ui-fixture") {
-                var sample = HistoryEntry(text: "A short sample transcription for the settings preview.", date: Date())
-                sample.inputName = "Sample microphone"; sample.modelName = "Whisper Tiny"; sample.recordingDuration = 2.7; sample.processingDuration = 0.4; sample.mode = "Voice to text"
-                if CommandLine.arguments.contains("--history-detail"), let source = ProcessInfo.processInfo.environment["LIGHTTTS_TEST_AUDIO"], !source.isEmpty {
-                    let directory = historyURL.deletingLastPathComponent().appendingPathComponent("Recordings", isDirectory: true), name = sample.id.uuidString + ".wav"
-                    try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                    if (try? FileManager.default.copyItem(at: URL(fileURLWithPath: source), to: directory.appendingPathComponent(name))) != nil { sample.audioFile = name; if let samples = try? AudioFileReader.read(URL(fileURLWithPath: source)) { sample.segments = AudioProcessing.speechSegments(samples); sample.waveform = AudioProcessing.waveform(samples) } }
-                }
-                self.history = [sample, HistoryEntry(text: "Another example recording, shown here with enough text to wrap onto a second line.", date: Date()), HistoryEntry(text: "An earlier example transcription.", date: Calendar.current.date(byAdding: .day, value: -1, to: Date())!)]
-            } else {
-                let existing = Set(self.history.map(\.id))
-                self.history = Array((self.history + data.1.filter { !existing.contains($0.id) }).prefix(500))
-                self.pruneHistory()
-            }
+            self.recordings.install(data.1)
             if CommandLine.arguments.contains("--history-detail") { self.selectedHistory = self.history.first }
             LaunchTrace.mark("catalog-ready"); self.onCatalogReady?()
             if !CommandLine.arguments.contains("--ui-fixture") { self.modelSession.warmOnAC() }
@@ -175,7 +147,7 @@ import Darwin
     #endif
     func selectSettings(_ selection: String) {
         if selection == "Library" && settingsSelection != "Library" { previousSettingsSelection = settingsSelection }
-        if selection != "Library" { stopHistoryPlayback(); selectedHistory = nil; historySearchVisible = false; historySearch = "" }
+        if selection != "Library" { recordings.playback.stop(); selectedHistory = nil; historySearchVisible = false; historySearch = "" }
         settingsSelection = selection
     }
     func leaveLibrary() { historySearchVisible = false; historySearch = ""; selectSettings(previousSettingsSelection) }
@@ -204,12 +176,13 @@ import Darwin
     func start(trigger: RecordingTrigger) { start(pushToTalk: trigger == .pushToTalk) }
     func start(pushToTalk: Bool = false) {
         guard !quitting, state == "idle" || state == "done", historyMigration == nil else { return }
-        guard pendingHistoryPreparation < maximumPendingHistoryPreparation else {
+        guard recordings.canAcceptRecording else {
             fail("History is still saving. Try recording again in a moment."); return
         }
         copiedToClipboard = false
         recordingUsesPushToTalk = pushToTalk
         guard let current = session.begin() else { return }
+        recordings.playback.stop()
         Diagnostics.shared.record(.start)
         LaunchTrace.mark("recording-start-request")
         armPanelDeadline(seconds: 30, generation: current, message: "Recording could not start in time. Try again.")
@@ -297,7 +270,7 @@ import Darwin
         item.inputName = name
         item.recordingDuration = Double(samples.count) / 16000
         item.mode = "Interrupted recording"
-        recordHistory(item, samples: samples)
+        recordings.commit(item, samples: samples)
         fail(reason + " Check Library to recover the recording.")
     }
 
@@ -403,7 +376,7 @@ import Darwin
                 item.inputName = inputName; item.recordingDuration = recordDuration; item.modelName = model.name; item.processingDuration = Date().timeIntervalSince(processingStart); item.mode = "Voice to text"
                 stopFocus.receipt.onSubmit = { [weak self] in
                     guard let self, self.generation == current else { return }
-                    self.recordHistory(item, samples: self.isTestAudio ? nil : rawSamples)
+                    self.recordings.commit(item, samples: self.isTestAudio ? nil : rawSamples)
                 }
                 LaunchTrace.mark("paste-start")
                 let outcome = await insertionService.deliver(text, to: stopFocus, autoPaste: sessionAutoPaste) {
@@ -426,32 +399,8 @@ import Darwin
     // Delivery is the ownership boundary: cancellation after this point cannot
     // discard the transcript or its recording, even if another session starts.
     func commitDelivered(_ entry: HistoryEntry, samples: [Float]?, warning: String?, copied: Bool) {
-        recordHistory(entry, samples: samples)
+        recordings.commit(entry, samples: samples)
         finishDelivery(warning: warning, copied: copied)
-    }
-
-    private func recordHistory(_ entry: HistoryEntry, samples: [Float]?) {
-        var item = entry
-        if samples != nil { item.audioFile = item.id.uuidString + ".wav" }
-        history.insert(item, at: history.firstIndex(where: { $0.date <= item.date }) ?? history.endIndex)
-        if history.count > 500 { deleteRecordings(Array(history.dropFirst(500))); history.removeLast(history.count - 500) }
-        pruneHistory()
-        if let samples, let file = item.audioFile, history.contains(where: { $0.id == item.id }) {
-            pendingHistoryPreparation += 1
-            let id = item.id
-            archive.save(history, to: historyURL, fallback: historyFallback,
-                         recording: .init(id: id, file: file, samples: samples),
-                         prepare: historyPreparationHook) { [weak self] result in
-                guard let self else { return }
-                self.historySaved(result)
-                self.pendingHistoryPreparation -= 1
-                self.runPendingHistoryReprocess()
-                guard let index = self.history.firstIndex(where: { $0.id == id }) else { return }
-                self.history[index].segments = result.metadata?.segments
-                self.history[index].waveform = result.metadata?.waveform
-                if self.selectedHistory?.id == id { self.selectedHistory = self.history[index] }
-            }
-        } else { saveHistory() }
     }
 
     private func finishDelivery(warning: String?, copied: Bool) {
@@ -471,7 +420,7 @@ import Darwin
                 self.hide()
             }
         }
-        runPendingHistoryReprocess()
+        recordings.resumeIfReady()
         if isTestAudio { UserDefaults.standard.set("done", forKey: "testRecordingState") }
     }
 
@@ -497,7 +446,7 @@ import Darwin
         recordingUsesPushToTalk = false
         message = failure ?? ""
         if failure != nil { showPanel() } else { hide() }
-        runPendingHistoryReprocess()
+        recordings.resumeIfReady()
     }
 
     private func hide() {
@@ -541,131 +490,29 @@ import Darwin
         popup.show(state: state, message: message, copiedToClipboard: copiedToClipboard)
         if let signal = input.signal { popup.setSignal(signal) }
     }
-    func pruneHistory() { guard historyMigration == nil else { return }; let days = UserDefaults.standard.integer(forKey: "historyRetentionDays"); if days > 0, let cutoff = Calendar.current.date(byAdding: .day, value: -days, to: Date()) { let removed = history.filter { $0.date < cutoff }; deleteRecordings(removed); history.removeAll { $0.date < cutoff }; if !removed.isEmpty { saveHistory() } } }
     func refreshLoginStatus() { loginEnabled = SMAppService.mainApp.status == .enabled }
     func setLoginEnabled(_ enabled: Bool) {
         do { if enabled { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } }
         catch { message = error.localizedDescription }
         refreshLoginStatus()
     }
-    func historyAudioURL(_ item: HistoryEntry) -> URL? {
-        guard let file = item.audioFile, file == item.id.uuidString + ".wav" else { return nil }
-        let url = historyURL.deletingLastPathComponent().appendingPathComponent("Recordings", isDirectory: true).appendingPathComponent(file)
-        return FileManager.default.fileExists(atPath: url.path) ? url : nil
-    }
-    private var historyTask: Task<Void, Never>?
-    private var pendingHistoryReprocess: HistoryEntry?
-    private func runPendingHistoryReprocess() {
-        guard let item = pendingHistoryReprocess else { return }
-        guard pendingHistoryPreparation == 0 else { return }
-        pendingHistoryReprocess = nil; reprocessingHistoryID = nil
-        if history.contains(where: { $0.id == item.id }) { processHistoryAgain(item) }
-    }
-    func processHistoryAgain(_ item: HistoryEntry) {
-        guard !quitting, reprocessingHistoryID == nil, historyMigration == nil, let url = historyAudioURL(item) else { return }
-        reprocessingHistoryID = item.id; historyProcessingError = nil
-        if pendingHistoryPreparation > 0 || CancelRegistrationState.isActiveSession(state) { pendingHistoryReprocess = item; return }
-        let request = modelSession.selected()
-        modelSession.historyRequest = request
-        historyTask = Task {
-            defer {
-                reprocessingHistoryID = nil
-                modelSession.historyRequest = nil
-                historyTask = nil
-            }
-            do {
-                try Task.checkCancellation()
-                guard let request else { throw SpeechError.model("Download a model in Models settings first.") }
-                let model = request.model
-                let start = Date()
-                let remove = UserDefaults.standard.bool(forKey: "removeSilence"), normalize = UserDefaults.standard.bool(forKey: "normalizeAudio")
-                let samples = try await Task.detached(priority: .userInitiated) { AudioProcessing.apply(try AudioFileReader.read(url), removeSilence: remove, normalize: normalize) }.value
-                try Task.checkCancellation()
-                let text = try await modelSession.engine.transcribe(PCM16k(samples: samples), using: request.configuration, purpose: .history(entryID: item.id))
-                try Task.checkCancellation()
-                guard !text.isEmpty else { throw SpeechError.audio("No speech detected.") }
-                if let index = history.firstIndex(where: { $0.id == item.id }) {
-                    history[index].text = text; history[index].modelName = model.name; history[index].processingDuration = Date().timeIntervalSince(start)
-                    if selectedHistory?.id == item.id { selectedHistory = history[index] }
-                    saveHistory()
-                }
-            } catch { if !Task.isCancelled { historyProcessingError = (item.id, error.localizedDescription) } }
-        }
-    }
-    func stopHistoryPlayback() { segmentStop?.cancel(); segmentStop = nil; historyPlayer?.stop(); historyPlayer = nil; playingHistoryID = nil }
-    func toggleHistoryPlayback(_ item: HistoryEntry, segment: RecordingSegment? = nil) {
-        segmentStop?.cancel(); segmentStop = nil
-        if playingHistoryID == item.id { historyPlayer?.stop(); playingHistoryID = nil; return }
-        guard let url = historyAudioURL(item) else { return }
-        do {
-            historyPlayer = try AVAudioPlayer(contentsOf: url); historyPlayer?.delegate = self
-            if let segment { historyPlayer?.currentTime = segment.start }
-            historyPlayer?.play(); playingHistoryID = item.id
-            if let segment { let work = DispatchWorkItem { [weak self] in self?.historyPlayer?.stop(); self?.playingHistoryID = nil }; segmentStop = work; DispatchQueue.main.asyncAfter(deadline: .now() + max(0, segment.end - segment.start), execute: work) }
-        } catch { message = error.localizedDescription }
-    }
-    func revealHistory(_ item: HistoryEntry) { NSWorkspace.shared.activateFileViewerSelecting([historyAudioURL(item) ?? historyURL]) }
-    func deleteHistory(_ id: UUID) {
-        guard historyMigration == nil else { return }
-        if reprocessingHistoryID == id {
-            historyTask?.cancel()
-            if pendingHistoryReprocess?.id == id { pendingHistoryReprocess = nil; reprocessingHistoryID = nil }
-        }
-        if playingHistoryID == id { stopHistoryPlayback() }; if let item = history.first(where: { $0.id == id }) { deleteRecordings([item]) }; history.removeAll { $0.id == id }; saveHistory() }
-    private func deleteRecordings(_ entries: [HistoryEntry]) {
-        let directory = historyURL.deletingLastPathComponent().appendingPathComponent("Recordings", isDirectory: true)
-        let names = entries.compactMap { item -> String? in
-            guard let name = item.audioFile, name == item.id.uuidString + ".wav" else { return nil }
-            return name
-        }
-        archive.delete(names, in: directory)
-    }
-
-    private var historyFallback: URL? {
-        guard UserDefaults.standard.string(forKey: "historyFolder") != nil,
-              !CommandLine.arguments.contains("--ui-fixture"), !isTestAudio else { return nil }
-        return ModelStore.directory.deletingLastPathComponent()
-    }
-
-    private func saveHistory() {
-        archive.save(history, to: historyURL, fallback: historyFallback) { [weak self] result in
-            self?.historySaved(result)
-        }
-    }
-
-    private func historySaved(_ result: HistoryArchive.SaveResult) {
-            let url = result.url
-            let changedFolder = result.fellBack && UserDefaults.standard.string(forKey: "historyFolder") == url.deletingLastPathComponent().path
-            if changedFolder { UserDefaults.standard.removeObject(forKey: "historyFolder") }
-            Diagnostics.shared.record(result.error == nil ? .historySaved : .historyFailed)
-            if let error = result.error {
-                let prefix = changedFolder ? "History folder unavailable; using Application Support. " : ""
-                self.historyWarning = prefix + "History could not be saved: \(error.localizedDescription). It will be retried on the next save."
-            } else if changedFolder { self.historyWarning = "History folder unavailable. Using Application Support instead." }
-            else if !result.fellBack && self.historyWarning?.contains("History could not be saved:") == true { self.historyWarning = nil }
-    }
     func beginQuit() {
         guard !quitting else { return }
         quitting = true
         hotkey.stop()
         if let defaultsObserver { NotificationCenter.default.removeObserver(defaultsObserver) }
-        stopHistoryPlayback()
-        historyTask?.cancel()
+        recordings.close()
         modelSession.shutdown()
         library.cancelDownload(); processing?.cancel()
-        pendingHistoryReprocess = nil
         endDucking()
         if state != "idle" { cancel() }
     }
     func finishQuit() async {
         await audioDucking.waitForRestoration()
         await ClipboardSession.shared.finish()
-        await archive.flush()
+        await recordings.flush()
         await library.finishDownload()
         await modelSession.finishShutdown()
     }
 
-}
-extension AppController: AVAudioPlayerDelegate {
-    nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) { Task { @MainActor in self.playingHistoryID = nil } }
 }

@@ -15,8 +15,8 @@ struct LibraryPageView: View {
         ZStack(alignment: .trailing) {
             VStack(spacing: 0) {
                 header
-                if let warning = controller.historyWarning {
-                    HStack { Image(systemName: "exclamationmark.triangle"); Text(warning); Spacer(); Button { controller.historyWarning = nil } label: { Image(systemName: "xmark") }.buttonStyle(.responsive).help("Dismiss") }
+                if let warning = controller.recordings.warning {
+                    HStack { Image(systemName: "exclamationmark.triangle"); Text(warning); Spacer(); Button { controller.recordings.warning = nil } label: { Image(systemName: "xmark") }.buttonStyle(.responsive).help("Dismiss") }
                         .font(.system(size: 11)).padding(10).background(Color.orange.opacity(0.15))
                 }
                 content
@@ -26,10 +26,10 @@ struct LibraryPageView: View {
                 metadata(item).frame(width: 300).transition(.move(edge: .trailing))
             }
         }
-        .onReceive(Publishers.CombineLatest(controller.$history, controller.$historySearch)) { history, query in
+        .onReceive(Publishers.CombineLatest(controller.recordings.$entries, controller.$historySearch)) { history, query in
             if CommandLine.arguments.contains("--ui-fixture"), ProcessInfo.processInfo.environment["LIGHTTTS_LIBRARY_STRESS"] == "1", !history.isEmpty, history.count < 5000 {
                 let now = Date()
-                DispatchQueue.main.async { controller.history = (0..<5000).map { HistoryEntry(text: "Synthetic recording \($0): a sample transcription for scrolling and search.", date: now.addingTimeInterval(Double(-$0 * 60))) } }
+                DispatchQueue.main.async { controller.recordings.install((0..<5000).map { HistoryEntry(text: "Synthetic recording \($0): a sample transcription for scrolling and search.", date: now.addingTimeInterval(Double(-$0 * 60))) }) }
             } else {
                 if let current = selected { selected = history.first { $0.id == current.id } }
                 rebuildGroups(history, query: query)
@@ -120,7 +120,7 @@ struct LibraryPageView: View {
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 Button {
-                    controller.stopHistoryPlayback(); controller.historySegmented = false
+                    controller.recordings.playback.stop(); controller.historySegmented = false
                     selected = expanded ? nil : item
                 } label: {
                     Text(item.text.isEmpty ? "Interrupted recording · Process again to transcribe" : item.text).lineLimit(expanded ? nil : 2).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
@@ -137,8 +137,8 @@ struct LibraryPageView: View {
                 player(item)
                 HStack {
                     HStack(spacing: 0) {
-                        segmentButton("Original", selected: !controller.historySegmented) { controller.stopHistoryPlayback(); controller.historySegmented = false }
-                        segmentButton("Segmented", selected: controller.historySegmented) { controller.stopHistoryPlayback(); controller.historySegmented = true }.disabled(item.segments?.isEmpty ?? true)
+                        segmentButton("Original", selected: !controller.historySegmented) { controller.recordings.playback.stop(); controller.historySegmented = false }
+                        segmentButton("Segmented", selected: controller.historySegmented) { controller.recordings.playback.stop(); controller.historySegmented = true }.disabled(item.segments?.isEmpty ?? true)
                     }.padding(2).frame(width: 142, height: 28).background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
                     Spacer()
                     action("doc.on.doc.fill", "Copy") { copy(item) }
@@ -149,8 +149,8 @@ struct LibraryPageView: View {
                 if let error = controller.historyProcessingError, error.id == item.id { Text(error.message).font(.caption).foregroundStyle(.red) }
                 if controller.historySegmented, let segments = item.segments {
                     ForEach(Array(segments.enumerated()), id: \.offset) { index, segment in
-                        Button { controller.toggleHistoryPlayback(item, segment: segment) } label: {
-                            HStack { Image(systemName: "play.fill"); Text("Segment \(index + 1)"); Spacer(); Text("\(duration(segment.start)) – \(duration(segment.end))") }.font(.caption)
+                        Button { controller.recordings.togglePlayback(item, segment: segment) } label: {
+                            HStack { Image(systemName: controller.recordings.playback.playingID == item.id && controller.recordings.playback.segment == segment ? "pause.fill" : "play.fill"); Text("Segment \(index + 1)"); Spacer(); Text("\(duration(segment.start)) – \(duration(segment.end))") }.font(.caption)
                         }.buttonStyle(.responsive)
                     }
                 }
@@ -163,7 +163,7 @@ struct LibraryPageView: View {
     }
     private func player(_ item: HistoryEntry) -> some View {
         HStack(spacing: 10) {
-            Button { controller.toggleHistoryPlayback(item) } label: { Image(systemName: controller.playingHistoryID == item.id ? "pause.fill" : "play.fill") }.buttonStyle(.responsive).disabled(!audioAvailable)
+            Button { controller.recordings.togglePlayback(item) } label: { Image(systemName: controller.recordings.playback.playingID == item.id ? "pause.fill" : "play.fill") }.buttonStyle(.responsive).disabled(!audioAvailable || controller.historyMigration != nil)
             GeometryReader { geometry in
                 if let waveform = item.waveform, !waveform.isEmpty {
                     HStack(spacing: 0) {
@@ -204,7 +204,7 @@ struct LibraryPageView: View {
                 Spacer()
                 HStack(spacing: 8) {
                     Button("Report issue") { NSWorkspace.shared.open(URL(string: "https://github.com/imraghavojha/lighttts/issues/new")!) }.frame(maxWidth: .infinity, minHeight: 28).background(Color.primary.opacity(0.1), in: RoundedRectangle(cornerRadius: 7))
-                    Button("Open file location") { controller.revealHistory(item) }.frame(maxWidth: .infinity, minHeight: 28).background(Color.blue, in: RoundedRectangle(cornerRadius: 7)).foregroundStyle(.white)
+                    Button("Open file location") { NSWorkspace.shared.activateFileViewerSelecting([controller.historyAudioURL(item) ?? controller.historyURL]) }.frame(maxWidth: .infinity, minHeight: 28).background(Color.blue, in: RoundedRectangle(cornerRadius: 7)).foregroundStyle(.white)
                 }.buttonStyle(.responsive).font(.system(size: 11))
             }.padding(.horizontal, 16).padding(.top, 13).padding(.bottom, 16)
         }.frame(maxHeight: .infinity).background(drawerBackground).compositingGroup().shadow(color: .black.opacity(0.12), radius: 8, x: -3)
