@@ -342,3 +342,11 @@ precondition(failedRestore.begin(factor: 0))
 ended.reject = true
 precondition(failedRestore.end() == .unconfirmed)
 print("PASS rejected writes never create a volume claim or confirm a restoration")
+
+
+// An hour of verified positive zeros needs no allocation or scan at Stop.
+let hour = PCM16k(positiveZeroFrames: 3600 * 16_000)
+precondition(AudioProcessing.recordingError(samples:hour, duration:3600, pushToTalk:false)
+    == AudioProcessing.recordingError(samples:[0.0], duration:3600, pushToTalk:false))
+precondition(AudioProcessing.recordingError(samples:PCM16k(samples:[]),duration:3600,pushToTalk:false)?.contains("no audio") == true)
+precondition(AudioProcessing.recordingError(samples:PCM16k(samples:[0, .leastNonzeroMagnitude]),duration:3600,pushToTalk:false) == nil)
