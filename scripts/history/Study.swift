@@ -6,8 +6,17 @@ struct Study {
             text: String(n) + "\n"
                 + String(
                     repeating: "Words e\u{301} 🎵 \"test\" \\ // [], : { } . dictation проверка 资料",
-                    count: repeats),
+                    count: abs(repeats)),
             date: Date(timeIntervalSinceReferenceDate: 800000000 + Double(n)))
+        if repeats < 0 {
+            var state = UInt64(n + 16123)
+            var unique = [UInt8]()
+            for _ in 0..<(abs(repeats) * 76) {
+                state = state &* 6364136223846793005 &+ 1442695040888963407
+                unique.append(UInt8(45 + (state >> 32) % 78))
+            }
+            record.text = String(decoding: unique, as: UTF8.self)
+        }
         record.mode = "Voice to text"
         record.modelName = "Test"
         record.inputName = "Fixture"
@@ -26,6 +35,7 @@ struct Study {
         let repeats = Int(args[3])!
         let trials = Int(args[4])!
         let renderer = Batch(args[1])
+        let writer = Streams()
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -44,8 +54,7 @@ struct Study {
                 records[count - 1].mode = nil
             }
             let t = DispatchTime.now().uptimeNanoseconds
-            let data = try renderer.encode(records, from: file)
-            try data.write(to: file, options: .atomic)
+            try writer.save(records, file: file, batch: renderer)
             times.append(Double(DispatchTime.now().uptimeNanoseconds - t) / 1e6)
         }
         let bytes = (try FileManager.default.attributesOfItem(atPath: file.path)[.size]) as! Int
@@ -59,12 +68,14 @@ struct Study {
         try verify(Data(contentsOf: file), records)
         let collision = records[0].id
         records[0].text = "\u{00e9}"
-        try renderer.encode(records, from: file).write(to: file, options: .atomic)
+        try writer.save(records, file: file, batch: renderer)
         records[0].text = "e\u{301}"
         records[1].id = collision
         records[count - 1].text = "\\,}😀\n[]"
-        try verify(renderer.encode(records, from: file), records)
+        try writer.save(records, file: file, batch: renderer)
+        try verify(Data(contentsOf: file), records)
         try Data(repeating: 32, count: bytes).write(to: file)
-        try verify(renderer.encode(records, from: file), records)
+        try writer.save(records, file: file, batch: renderer)
+        try verify(Data(contentsOf: file), records)
     }
 }

@@ -68,7 +68,16 @@ final class Batch {
 
 func same(_ a: HistoryEntry, _ b: HistoryEntry) -> Bool {
     func exact(_ a: String?, _ b: String?) -> Bool {
-        if let a, let b { return a.utf8.elementsEqual(b.utf8) }
+        if let a, let b {
+            let match = a.utf8.withContiguousStorageIfAvailable { left in
+                b.utf8.withContiguousStorageIfAvailable { right in
+                    left.count == right.count
+                        && (left.isEmpty || left.baseAddress == right.baseAddress
+                            || memcmp(left.baseAddress!, right.baseAddress!, left.count) == 0)
+                } ?? a.utf8.elementsEqual(b.utf8)
+            }
+            return match ?? a.utf8.elementsEqual(b.utf8)
+        }
         return a == nil && b == nil
     }
     return a.id == b.id && a.date == b.date && exact(a.text, b.text) && exact(a.mode, b.mode)

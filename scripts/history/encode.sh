@@ -3,7 +3,7 @@ set -euo pipefail
 tmp=$(mktemp -d)
 src=Sources/LightTTS/HistoryArchive.swift
 { echo 'import Foundation'; sed -n '/^struct HistoryEntry:/,/^}/p' "$src"; } > "$tmp/Entry.swift"
-swiftc -O -parse-as-library "$tmp/Entry.swift" Sources/LightTTSRuntime/Audio/AudioProcessing.swift scripts/history/{Variants,Study}.swift -o "$tmp/study"
+swiftc -O -parse-as-library "$tmp/Entry.swift" Sources/LightTTSRuntime/Audio/AudioProcessing.swift scripts/history/{Variants,Study,Streams}.swift -o "$tmp/study"
 root=$PWD
 if [[ $(uname -s) == Darwin ]]; then
     [[ $RUNNER_ENVIRONMENT == github-hosted && $(uname -m) == arm64 ]]

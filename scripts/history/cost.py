@@ -13,8 +13,8 @@ else:
         fields=open(f'/proc/{pid}/stat').read().split()
         mem={k.strip(':'):int(v.split()[0])/1024 for k,v in (line.split(None,1) for line in open(f'/proc/{pid}/status') if line.startswith(('VmHWM:','VmRSS:')))}
         return [(int(fields[13])+int(fields[14]))*10,0,0,0,mem['VmRSS'],mem['VmHWM'],mem['VmRSS'],0,0]
-modes=['stock','fresh','memory','file']
-for size,repeats,trials in [(10,3,100),(100,4,60),(500,4,40),(500,100,16)]:
+modes=['stock','stream','bounded','verify']+(['compressed'] if sys.platform=='darwin' else [])
+for size,repeats,trials in [(10,3,60),(100,4,40),(500,4,40),(500,100,12),(500,-100,12)]:
     for n,mode in enumerate(modes+modes[::-1]):
         p=subprocess.Popen(['./study',mode,str(size),str(repeats),str(trials)],stdin=subprocess.PIPE,stdout=subprocess.PIPE)
         try:
