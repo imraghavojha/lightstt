@@ -14,15 +14,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - run: swift --version && scripts/portable.sh --mutate
-      - run: scripts/runtime-tests.sh
-      - run: scripts/journeys.sh --mutate
-      - run: scripts/compare-archive.sh
-      - run: scripts/compare-index.sh
-      - run: scripts/storage/run.sh
-      - run: scripts/worker.sh
-      - run: scripts/model-files.sh --mutate
-      - run: scripts/virtual/oracle.sh
+      - run: scripts/verify-linux.sh
   native:
     runs-on: macos-26
     timeout-minutes: 35
