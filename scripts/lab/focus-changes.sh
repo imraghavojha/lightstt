@@ -53,6 +53,8 @@ if os.environ.get("TARGET_RACE") == "1":
         ("final","guard DispatchTime.now() < deadline")
     ]:
         expr = 'fputs("FOCUS '+flag+'\\n", stderr); fputs("STAGE '+flag+' \\(DispatchTime.now().uptimeNanoseconds)\\n",stderr); '
+        if flag == "read":
+            expr = expr.split("; ", 1)[1]
         if flag == "lost":
             expr = 'if moved { '+expr+' }; '
         record("FocusTarget.swift",anchor,expr)

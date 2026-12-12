@@ -265,3 +265,71 @@ extension PasteObservationTests {
         XCTAssertLessThanOrEqual(recorder.calls, 4)
     }
 }
+
+extension PasteObservationTests {
+    @MainActor
+    func testReturnBudgetIncludesTheActualCostOfTheExactRead() async {
+        let recorder = Recorder()
+        let start = DispatchTime.now()
+        let proof = PasteObservation(duration: .milliseconds(2400)) { recorder.record($0) }
+        let ticket = SubmissionReceipt()
+        ticket.submit(observing: proof)
+        // Selection appeared early, but two subsequent calls to read the
+        // selection and verify the text can take more than 105 ms in total.
+        proof.observe(changed: { true }) { _ in
+            _ = recorder.next()
+            if DispatchTime.now() < start + .milliseconds(355) { return .unchanged }
+            Thread.sleep(forTimeInterval: 0.110)
+            return .observed
+        }
+        let allowed = await ticket.confirmedReturnDeadline()
+        XCTAssertNotNil(allowed, "time reserved for proof excluded actual read cost")
+        if let allowed { XCTAssertLessThan(DispatchTime.now(), allowed) }
+        let observed = await ticket.observedPaste()
+        XCTAssertTrue(observed)
+        XCTAssertEqual(recorder.results, [true])
+        XCTAssertLessThanOrEqual(recorder.calls, 4)
+    }
+}
+
+extension PasteObservationTests {
+    @MainActor
+    func testEarlyReservationPreservesLateButTimelyInsertion() async {
+        let recorder = Recorder()
+        let start = DispatchTime.now()
+        let proof = PasteObservation(duration: .milliseconds(2400)) { recorder.record($0) }
+        let ticket = SubmissionReceipt()
+        ticket.submit(observing: proof)
+        proof.observe(changed: { true }) { _ in
+            _ = recorder.next()
+            return DispatchTime.now() < start + .milliseconds(432) ? .unchanged : .observed
+        }
+        let allowed = await ticket.confirmedReturnDeadline()
+        XCTAssertNotNil(allowed)
+        if let allowed { XCTAssertLessThan(DispatchTime.now(), allowed) }
+        XCTAssertEqual(recorder.results, [true])
+        XCTAssertLessThanOrEqual(recorder.calls, 4)
+    }
+}
+
+extension PasteObservationTests {
+    func testConfirmationCannotGetAheadOfObservedOutcome() async {
+        let inside = DispatchSemaphore(value: 0)
+        let hold = DispatchSemaphore(value: 0)
+        let finished = DispatchSemaphore(value: 0)
+        let proof = PasteObservation(duration: .seconds(2)) { _ in
+            inside.signal()
+            _ = hold.wait(timeout: .now() + 2)
+            finished.signal()
+        }
+        proof.observe { _ in .observed }
+        XCTAssertEqual(inside.wait(timeout: .now() + 1), .success)
+        XCTAssertFalse(proof.current)
+        DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(80)) {
+            hold.signal()
+        }
+        let matching = await proof.confirmation()
+        XCTAssertTrue(matching)
+        XCTAssertEqual(finished.wait(timeout: .now()), .success, "Outcome still unpublished")
+    }
+}
