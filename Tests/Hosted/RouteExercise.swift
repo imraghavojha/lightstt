@@ -88,7 +88,9 @@ enum RouteExercise {
         app.cancel()
         check(app.state == "idle")
         evidence("missing", [1])
-        for (round, index) in [0, 1, 2, 1, 0, 2, 1, 2, 0, 1, 2, 0].enumerated() {
+        let order = [0, 1, 2, 1, 0, 2, 1, 2, 0, 1, 2, 0]
+        for round in 0..<144 {
+            let index = order[round % order.count]
             choose(keys[index])
             guard
                 let expected = AudioSettings.device(
@@ -125,7 +127,7 @@ enum RouteExercise {
             choose(keys[(index + 1) % 3])
             await wait { app.observedSignal != .waiting || app.state == "error" }
             let first = Int((ProcessInfo.processInfo.systemUptime - began) * 1000)
-            await pause(510)
+            await pause(round < 12 ? 510 : UInt64(round % 3) * 40)
             if app.state == "error" {
                 faults.append(round)
                 evidence("lost", [round, index, first])
@@ -155,7 +157,62 @@ enum RouteExercise {
             takes += 1
         }
         evidence("total", [takes, faults.count])
-        check(takes == 12 && faults.isEmpty)
+        check(takes == 144 && faults.isEmpty)
+
+        // A private aggregate has no effect on the system default. Destroying
+        // our own object makes the driver disappear mid-stream. Recreate the
+        // same UID to test a returning pin with a new device ID.
+        let pin = "test.lighttts." + UUID().uuidString
+        for iteration in 0..<4 {
+            let subdevice = inputs[iteration % 2].id
+            let description: [String: Any] = [
+                kAudioAggregateDeviceNameKey: "LightTTS disposable fixture",
+                kAudioAggregateDeviceUIDKey: pin,
+                kAudioAggregateDeviceMainSubDeviceKey: subdevice,
+                kAudioAggregateDeviceIsPrivateKey: true,
+                kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: subdevice]],
+            ]
+            var fixture = AudioObjectID(kAudioObjectUnknown)
+            check(
+                AudioHardwareCreateAggregateDevice(description as CFDictionary, &fixture) == noErr)
+            check(fixture != kAudioObjectUnknown)
+            evidence("created", [iteration])
+            await wait {
+                InputCatalogue.shared.choices(for: "").contains { $0.id == pin }
+                    && AudioSettings.device(for: pin, scope: kAudioDevicePropertyScopeInput)
+                        == fixture
+            }
+            choose(pin)
+            app.start()
+            await wait { app.state == "recording" && app.observedSignal == .silent }
+            check(app.observedDevice == fixture)
+            let removed = ProcessInfo.processInfo.systemUptime
+            check(AudioHardwareDestroyAggregateDevice(fixture) == noErr)
+            await wait { app.state == "error" }
+            let elapsed = Int((ProcessInfo.processInfo.systemUptime - removed) * 1000)
+            check(InputSelection.current == pin && app.observedDevice == nil)
+            check(initial.id == InputDevice.systemDefault?.id)
+            check(
+                app.history.count == initialHistory
+                    && NSPasteboard.general.changeCount == firstCount)
+            await wait {
+                let current = InputCatalogue.shared.choices(for: pin)
+                return current.contains { $0.id == pin && $0.name == "Unavailable microphone" }
+            }
+            app.cancel()
+            choose("")
+            app.start()
+            await wait { app.state == "recording" && app.observedSignal == .silent }
+            check(
+                app.observedDevice
+                    == AudioSettings.device(for: "", scope: kAudioDevicePropertyScopeInput))
+            app.cancel()
+            check(
+                app.state == "idle" && app.history.count == initialHistory
+                    && NSPasteboard.general.changeCount == firstCount)
+            evidence("recovered", [iteration, elapsed])
+        }
+        evidence("unplug", [4])
         RunLoop.main.perform { MainActor.assumeIsolated { NSApp.terminate(nil) } }
     }
 }

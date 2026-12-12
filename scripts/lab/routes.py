@@ -33,11 +33,13 @@ def prop(name):
 virtual=prop('hw.model').startswith(b'VirtualMac') or prop('kern.hv_vmm_present')==b'1'
 env=dict(os.environ,VIRTUAL_RUNNER='yes' if virtual else 'no', LIGHTTTS_TEST_MODEL='uninstalled')
 r=subprocess.run([sys.argv[2],'--ui-fixture','-soundEffects','Off','-recordingSound','None',
-    '-increaseMicVolume','NO','-recordingWindow','Mini'],capture_output=True,env=env,timeout=120)
-total=None
+    '-increaseMicVolume','NO','-recordingWindow','Mini'],capture_output=True,env=env,timeout=240)
+unplug = total = None
 for line in r.stdout.splitlines():
     if re.fullmatch(rb'LAB route\.[a-z]+ \[[0-9, ]+\]',line):
         print(line.decode())
+        if b'.unplug' in line:
+            unplug=json.loads(line.split(b' ',2)[2])
         if b'.total' in line:
             total=json.loads(line.split(b' ',2)[2])
-assert r.returncode==0 and total==[12,0], ('route exercise',r.returncode)
+assert r.returncode==0 and total==[144,0] and unplug==[4], ('route exercise',r.returncode)
