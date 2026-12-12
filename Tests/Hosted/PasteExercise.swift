@@ -5,6 +5,14 @@ import QuartzCore
 
 private final class FaultReceiver: NSTextView {
     var posts = 0
+    var returns = 0
+    var correctWhenSent = false
+    var expectedField = ""
+
+    override func insertNewline(_ sender: Any?) {
+        returns += 1
+        correctWhenSent = string.utf8.elementsEqual(expectedField.utf8)
+    }
     override func paste(_ sender: Any?) {
         posts += 1
         switch PasteExercise.mode {
@@ -44,9 +52,11 @@ enum PasteExercise {
         "A first line.\nAnother line.\n\n終わり",
     ]
 
-    static let mode = ProcessInfo.processInfo.environment["LAB_PASTE"]!
+    static let caseName = ProcessInfo.processInfo.environment["LAB_PASTE"]!
+    static var send: Bool { caseName.hasPrefix("send") }
+    static var mode: String { send ? String(caseName.dropFirst(4)) : caseName }
     static var native: Bool { mode != "action" }
-    static var fault: Bool { ["drop", "late", "corrupt"].contains(mode) }
+    static var fault: Bool { ["drop", "late", "corrupt", "normal", "cancel"].contains(mode) }
 
     static func sendKeys() async {
         let index = Int(CommandLine.arguments[2])!
@@ -59,12 +69,27 @@ enum PasteExercise {
         require(NSWorkspace.shared.frontmostApplication?.processIdentifier == pid)
         let board = NSPasteboard.general
         let initial = board.changeCount
+        if send {
+            var arguments = UserDefaults.standard.volatileDomain(
+                forName: UserDefaults.argumentDomain)
+            arguments["sendOnShift"] = true
+            UserDefaults.standard.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
+        }
         let service = makeNativeInsertionService()
-        let focus = service.captureAtStop()
+        let captured = service.captureAtStop()
+        let focus =
+            send
+            ? FocusTicket(shiftHeldAtStop: true, receipt: captured.receipt) {
+                await captured.result()
+            } : captured
+        var allowed = true
         var commits = 0
-        focus.receipt.onSubmit = { commits += 1 }
+        focus.receipt.onSubmit = {
+            commits += 1
+            if mode == "cancel" { allowed = false }
+        }
         let outcome = await service.deliver(samples[index], to: focus, autoPaste: true) {
-            NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+            allowed && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
         }
         require(outcome.delivery == .posted && commits == 1 && focus.receipt.submitted)
         let duplicate = await service.deliver(samples[index], to: focus, autoPaste: true) { true }
@@ -83,7 +108,16 @@ enum PasteExercise {
         fflush(stdout)
         require(count("pastePosted") == 1 && count("clipboardRestored") == 1)
         require(count("pasteObserved") + count("pasteUnconfirmed") == 1)
-        if fault { require(count("pasteObserved") == (mode == "late" ? 1 : 0)) }
+        if fault {
+            require(
+                count("pasteObserved") == (["late", "normal", "cancel"].contains(mode) ? 1 : 0))
+        }
+        if send {
+            let sent = ["normal", "late"].contains(mode)
+            require(count("returnPosted") == (sent ? 1 : 0))
+            require(count("returnWithheld") == (["drop", "corrupt"].contains(mode) ? 1 : 0))
+            if mode == "drop" || mode == "corrupt" { require(outcome.warning != nil) }
+        }
         exit(0)
     }
 
@@ -162,6 +196,7 @@ enum PasteExercise {
         for (index, expected) in samples.enumerated() {
             if kind == "field" && expected.contains("\n") { continue }
             if fault && index != 0 { break }
+            view.expectedField = prefix + expected + suffix
             editor.string = prefix + replacement + suffix
             editor.setSelectedRange(selected)
             let start = PasteReadback(
@@ -206,7 +241,16 @@ enum PasteExercise {
             require(window.isVisible && editor.window === window && board.changeCount == sent)
             if fault {
                 require(view.posts == 1)
-                if Self.mode != "late" {
+                if send {
+                    print(
+                        "LAB paste.return",
+                        "[\(view.posts),\(view.returns),\(view.correctWhenSent ? 1:0)]")
+                    fflush(stdout)
+                    let shouldSend = ["normal", "late"].contains(Self.mode)
+                    require(view.returns == (shouldSend ? 1 : 0))
+                    require(view.correctWhenSent == shouldSend)
+                }
+                if ["drop", "corrupt"].contains(Self.mode) {
                     let replacementText =
                         Self.mode == "drop"
                         ? replacement : String(repeating: "x", count: expected.utf16.count)
