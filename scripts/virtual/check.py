@@ -5,12 +5,15 @@ from pathlib import Path
 
 assert os.environ["RUNNER_ENVIRONMENT"] == "github-hosted"
 assert subprocess.check_output(["sysctl", "-n", "hw.model"]).startswith(b"VirtualMac")
+levels = os.getenv("LEVELS") == "1"
 profile = os.getenv("PROFILE") == "1"
 if len(sys.argv) == 2:
     app = Path(sys.argv[1]) / "Sources/LightTTS"
     for file in ["Exercise.swift", "Signature.swift"]:
         shutil.copy(Path("Tests/VirtualInput") / file, app)
 
+    if levels:
+        shutil.copy(Path("Tests/VirtualInput/Levels.swift"), app)
     if profile:
         shutil.copy(Path("Tests/VirtualInput/Profile.swift"), app)
 
@@ -42,7 +45,7 @@ if len(sys.argv) == 2:
         tag
         + """
             if let controller { Task { @MainActor in await SignalExercise.run(controller, menu: menu) } }""".replace(
-            "SignalExercise", "Profile" if profile else "SignalExercise"
+            "SignalExercise", "Levels" if levels else "Profile" if profile else "SignalExercise"
         ),
     )
     patch(
@@ -152,6 +155,10 @@ rows = [
 ]
 for line in rows:
     print(line.decode())
+if levels:
+    assert result.returncode == 0 and rows[-1] == b"LAB signals.levels [36, 0]", result.returncode
+    assert len([line for line in rows if line.startswith(b"LAB signals.adjusted ")]) == 36
+    sys.exit(0)
 if profile:
     assert result.returncode == 0 and rows[-1] == b"LAB signals.profile [6, 0]", result.returncode
     assert len([line for line in rows if line.startswith(b"LAB signals.recovered ")]) == 4
