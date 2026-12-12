@@ -28,6 +28,7 @@ for file, before, after, invariant in [
     ('InsertionService.swift', 'guard focus.receipt.mayPublish()', 'guard true', 'overwrote newer clipboard'),
     ('RecordingSession.swift', ', !claimed else', ' else', 'duplicate claim'),
     ('RecordingTriggerRouter.swift', 'recording.snapshot.sessionID == session', 'true', 'release stopped another take'),
+    ('MediaPauseSession.swift', 'confirmed == "paused", players.ownershipValid(player)', 'confirmed == "paused"', 'changed item while awaiting paused reply'),
     ('MediaPauseSession.swift', 'state == "paused", players.ownershipValid(player)', 'state == "paused"', 'unintended or missing resume'),
     ('MediaPauseSession.swift', 'guard fresh == "playing" else', 'guard fresh != "dummy" else', 'claimed a manual pause'),
     ('MediaPauseSession.swift', 'guard confirmed == "paused" else', 'guard confirmed != "dummy" else', 'played after a manual change'),
