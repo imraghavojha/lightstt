@@ -24,7 +24,9 @@ code = code.replace(old, '''if data == Data([85]) {
                     return
                 }
                 if data == Data([81]) {
-                    DispatchQueue.main.async { NSApp.terminate(nil) }
+                    // The delegate replies from a MainActor task. Let the dispatch
+                    // callback return before AppKit enters its termination loop.
+                    RunLoop.main.perform { MainActor.assumeIsolated { NSApp.terminate(nil) } }
                     return
                 }
                 ''' + old)

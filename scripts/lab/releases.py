@@ -219,7 +219,13 @@ class App:
     def quit(self):
         self.command(b'Q')
         self.process.stdin.close()
-        assert self.process.wait(timeout=20) == 0
+        try:
+            assert self.process.wait(timeout=20) == 0
+        except subprocess.TimeoutExpired:
+            report(self.name + '.quit_stages', [key for key, _ in self.trace()[-14:]])
+            self.process.kill()
+            self.process.wait(timeout=10)
+            raise
         deadline = clock() + 10
         while self.helper:
             try:

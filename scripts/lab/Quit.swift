@@ -13,7 +13,9 @@ private final class Observer: NSObject, NSApplicationDelegate {
         mark("launched")
         switch CommandLine.arguments[1] {
         case "dispatch":
-            DispatchQueue.main.async { self.request() }
+            DispatchQueue.main.async {
+                RunLoop.main.perform { MainActor.assumeIsolated { self.request() } }
+            }
         case "loop":
             RunLoop.main.perform { MainActor.assumeIsolated { self.request() } }
         case "event":
