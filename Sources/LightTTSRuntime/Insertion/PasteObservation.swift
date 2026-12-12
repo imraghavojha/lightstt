@@ -15,6 +15,9 @@ public final class PasteObservation: @unchecked Sendable {
     private let reservedSendCheck: DispatchTime
     private let finalSendCheck: DispatchTime
     private let record: @Sendable (Bool) -> Void
+    // Seal evidence before recording it. Waiters that arrive during the
+    // callback join its queue and cannot publish a Return ahead of the result.
+    private var sealed = false
     private var confirmed: Bool?
     private var waiters: [Purpose: Waiter] = [:]
     private let queue = DispatchQueue.global(qos: .userInteractive)
@@ -27,7 +30,7 @@ public final class PasteObservation: @unchecked Sendable {
         let posted = DispatchTime.now()
         deadline = posted + duration
         deferredCheck = posted + .milliseconds(1500)
-        reservedSendCheck = posted + .milliseconds(359)
+        reservedSendCheck = posted + .milliseconds(356)
         finalSendCheck = posted + .milliseconds(470)
         sendDeadline = min(deadline, posted + .milliseconds(550))
         timeout = DispatchSource.makeTimerSource(queue: queue)
@@ -37,21 +40,23 @@ public final class PasteObservation: @unchecked Sendable {
     }
 
     public var current: Bool {
-        lock.withLock { confirmed == nil && DispatchTime.now() < deadline }
+        lock.withLock { !sealed && DispatchTime.now() < deadline }
     }
 
     private func finish(_ observed: Bool) {
-        var pending: [Purpose: Waiter] = [:]
         let result: Bool? = lock.withLock {
-            guard confirmed == nil else { return nil }
-            let matched = observed && DispatchTime.now() < deadline
-            confirmed = matched
-            swap(&pending, &waiters)
-            return matched
+            guard !sealed else { return nil }
+            sealed = true
+            return observed && DispatchTime.now() < deadline
         }
         guard let result else { return }
         timeout.cancel()
         record(result)
+        var pending: [Purpose: Waiter] = [:]
+        lock.withLock {
+            confirmed = result
+            swap(&pending, &waiters)
+        }
         for waiter in pending.values { waiter.resume(returning: result) }
     }
 
@@ -118,8 +123,8 @@ public final class PasteObservation: @unchecked Sendable {
         }
     }
 
-    /// Each check that can authorize Return uses a single precise timer.
-    /// Give the last AX call room to finish before the send deadline. The deadline after proof is unchanged.
+    /// Reserve time for the final AX request even when the OS delays a
+    /// scheduled wakeup. No recurring timer, polling or sleep assertion.
     private func scheduleProof(at target: DispatchTime, _ work: @escaping @Sendable () -> Void) {
         let timer = DispatchSource.makeTimerSource(flags: .strict, queue: queue)
         timer.setEventHandler { [timer] in

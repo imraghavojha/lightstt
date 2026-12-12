@@ -311,3 +311,25 @@ extension PasteObservationTests {
         XCTAssertLessThanOrEqual(recorder.calls, 4)
     }
 }
+
+extension PasteObservationTests {
+    func testConfirmationCannotGetAheadOfObservedOutcome() async {
+        let inside = DispatchSemaphore(value: 0)
+        let hold = DispatchSemaphore(value: 0)
+        let finished = DispatchSemaphore(value: 0)
+        let proof = PasteObservation(duration: .seconds(2)) { _ in
+            inside.signal()
+            _ = hold.wait(timeout: .now() + 2)
+            finished.signal()
+        }
+        proof.observe { _ in .observed }
+        XCTAssertEqual(inside.wait(timeout: .now() + 1), .success)
+        XCTAssertFalse(proof.current)
+        DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(80)) {
+            hold.signal()
+        }
+        let matching = await proof.confirmation()
+        XCTAssertTrue(matching)
+        XCTAssertEqual(finished.wait(timeout: .now()), .success, "Outcome still unpublished")
+    }
+}
