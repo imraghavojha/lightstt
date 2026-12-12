@@ -27,7 +27,6 @@ jobs:
           swift --version
       - run: scripts/ci-model.sh
       - run: scripts/portable.sh
-      - run: scripts/check-format.sh
       - run: Tests/LightTTSTests/run-checks.sh
       - id: build
         run: swift build
@@ -35,6 +34,8 @@ jobs:
       - run: scripts/ci-inference.sh
       - if: always() && steps.build.outcome == 'success'
         run: LIGHTTTS_TEST_ADHOC=1 scripts/build-app.sh
+      - if: always()
+        run: scripts/check-format.sh
   original-speech:
     runs-on: macos-26
     timeout-minutes: 20

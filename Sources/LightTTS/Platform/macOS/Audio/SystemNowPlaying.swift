@@ -13,12 +13,10 @@ final class SystemNowPlaying: NowPlayingClient {
     private var observers: [NSObjectProtocol] = []
     private static let framework = dlopen(
         "/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_LAZY)
-    private typealias IsPlaying = @convention(c) (
-        DispatchQueue, @escaping @convention(block) (Bool) -> Void
-    ) -> Void
-    private typealias GetClient = @convention(c) (
-        DispatchQueue, @escaping @convention(block) (UnsafeRawPointer?) -> Void
-    ) -> Void
+    private typealias Status = @convention(block) (Bool) -> Void
+    private typealias Client = @convention(block) (UnsafeRawPointer?) -> Void
+    private typealias IsPlaying = @convention(c) (DispatchQueue, @escaping Status) -> Void
+    private typealias GetClient = @convention(c) (DispatchQueue, @escaping Client) -> Void
     private typealias GetBundle = @convention(c) (UnsafeRawPointer) -> Unmanaged<CFString>?
     private typealias SendCommand = @convention(c) (UInt32, CFDictionary?) -> Bool
     private typealias RegisterNotifications = @convention(c) (DispatchQueue) -> Void
