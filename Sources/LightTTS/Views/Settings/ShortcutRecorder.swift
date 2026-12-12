@@ -3,7 +3,7 @@ import SwiftUI
 import Carbon
 
 enum SettingsDefaults {
-    static var store: UserDefaults { CommandLine.arguments.contains("--ui-fixture") ? (UserDefaults(suiteName: "com.lighttts.ui-fixture") ?? .standard) : .standard }
+    static let store: UserDefaults = CommandLine.arguments.contains("--ui-fixture") ? (UserDefaults(suiteName: "com.lighttts.ui-fixture") ?? .standard) : .standard
 }
 
 struct ShortcutRecorder: NSViewRepresentable {
