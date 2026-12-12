@@ -116,6 +116,12 @@ final class HALInput: @unchecked Sendable {
                 LaunchTrace.mark("capture-clock-gap")
                 Diagnostics.shared.record(.inputClockGap)
             }
+            switch render.clock.longest {
+            case .none: break
+            case .atLeast10ms: Diagnostics.shared.record(.hostGap10ms)
+            case .atLeast100ms: Diagnostics.shared.record(.hostGap100ms)
+            case .atLeast1s: Diagnostics.shared.record(.hostGap1s)
+            }
             if render.clock.reversed {
                 LaunchTrace.mark("capture-clock-reset")
                 Diagnostics.shared.record(.inputClockReset)
@@ -364,6 +370,8 @@ private final class InputRender {
         delivered: @escaping @Sendable (Bool) -> Void
     ) throws {
         self.unit = unit
+        clock = InputClock(
+            sampleRate: format.sampleRate, hostFrequency: AudioGetHostClockFrequency())
         var maximum: UInt32 = 0
         var size: UInt32 = 4
         let slice: UInt32
@@ -443,7 +451,8 @@ private final class InputRender {
             guard block.append(frames, render: render) else { return .failed }
             let stamp = time.pointee
             clock.observe(
-                stamp.mFlags.contains(.sampleTimeValid) ? stamp.mSampleTime : nil, frames: frames)
+                stamp.mFlags.contains(.sampleTimeValid) ? stamp.mSampleTime : nil, frames: frames,
+                host: stamp.mFlags.contains(.hostTimeValid) ? stamp.mHostTime : nil)
             publish = first || block.full || block.length >= stride
             first = false
             return publish ? .publish : .buffered
