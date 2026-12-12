@@ -12,6 +12,23 @@ VERIFICATION = "886c66ec04aaa6634c20a275f1dae2ed187683f4"
 PREVIOUS = "b2012aa8b7b4486831ee4e6dcfe49cc6db526b74"
 
 
+COMPLETIONS = {"legacy-finished", "clipboard-verified", "delivery-finished"}
+
+
+def delivery_stage(name, visible):
+    # A stage only distinguishes code paths. Even a matching stage must
+    # have an independent exact clipboard or rendered-text observation.
+    if name in ("main", "verification"):
+        return "legacy-finished"
+    return "delivery-finished" if visible else "clipboard-verified"
+
+
+def require_completion(tags, name, visible):
+    assert [tag for tag in tags if tag in COMPLETIONS] == [delivery_stage(name, visible)], (
+        "missing, duplicate or wrong delivery path"
+    )
+
+
 def schedule(visible):
     plan = ["brief", "short", "short", "medium", "brief", "short", "short"] * 5
     if visible:
