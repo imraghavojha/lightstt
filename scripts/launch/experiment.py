@@ -11,7 +11,7 @@ import wave
 
 assert os.environ["RUNNER_ENVIRONMENT"] == "github-hosted" and os.environ["GITHUB_ACTIONS"] == "true"
 assert subprocess.check_output(["sysctl", "-n", "hw.model"]).startswith(b"VirtualMac")
-for flag in ["MallocLargeCache", "MallocSpaceEfficient", "MallocAggressiveMadvise"]:
+for flag in ["MallocXzoneThreadCaching", "MallocSpaceEfficient"]:
     assert flag not in os.environ
 
 if len(sys.argv) == 2:
@@ -31,12 +31,10 @@ if len(sys.argv) == 2:
     menu.write_text(menu.read_text() + "\n" + Path("scripts/launch/Launch.swift").read_text())
     for arm in range(5):
         launch = {"LIGHTTTS_SENTINEL": "present"}
-        if arm == 1:
+        if arm in (1, 3):
             launch["MallocSpaceEfficient"] = "1"
-        if arm == 2:
-            launch["MallocLargeCache"] = "0"
-        if arm == 3:
-            launch["MallocAggressiveMadvise"] = "1"
+        if arm in (2, 3):
+            launch["MallocXzoneThreadCaching"] = "0"
         info = dict(
             CFBundleName="Probe",
             CFBundleExecutable="LightTTS",

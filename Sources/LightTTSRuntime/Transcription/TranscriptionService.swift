@@ -20,6 +20,7 @@ public final class TranscriptionService: TranscriptionServicing {
         let configuration: EngineConfiguration?
     }
     private var deferredSelection: Selection?
+    private var replacement: (model: EngineConfiguration, ticket: any ScheduledCancellation)?
     private var borrowed: EngineConfiguration?
     private var liveUses = 0
     private var historyClients: [UUID: any EngineClient] = [:]
@@ -77,11 +78,31 @@ public final class TranscriptionService: TranscriptionServicing {
             clearLive()
             return
         }
-        if phase == .starting || phase == .recording || policy.onACPower {
+        if phase == .starting || phase == .recording {
             warm(configuration)
-        } else if loaded != configuration && warming != configuration {
-            clearLive()
+        } else if !policy.onACPower {
+            if loaded != configuration && warming != configuration { clearLive() }
+        } else if warming != nil || replacement != nil {
+            guard warming != configuration, replacement?.model != configuration else { return }
+            coalesceReplacement(configuration)
+        } else {
+            warm(configuration)
         }
+    }
+
+    /// Only coalesce another idle selection while a speculative load is
+    /// already being replaced. Retire the obsolete child immediately.
+    /// A normal switch, recording, prepare or transcribe never waits here.
+    private func coalesceReplacement(_ model: EngineConfiguration) {
+        clearLive()
+        let token = generation
+        let ticket = scheduler.schedule(after: 0.08) { [weak self] in
+            guard let self, self.generation == token, self.replacement?.model == model else {
+                return
+            }
+            self.warm(model)
+        }
+        replacement = (model, ticket)
     }
 
     /// Starts a speculative load. Reusing a load does not extend its idle timeout.
@@ -294,6 +315,13 @@ public final class TranscriptionService: TranscriptionServicing {
     public func updateResidency(policy: ModelResidencyPolicy, phase: RecordingPhase) {
         self.policy = policy
         self.phase = phase
+        if let model = replacement?.model {
+            if phase == .starting || phase == .recording {
+                warm(model)
+            } else if !policy.onACPower {
+                clearLive()
+            }
+        }
         if let change = deferredSelection {
             select(change.configuration)
         }
@@ -303,7 +331,7 @@ public final class TranscriptionService: TranscriptionServicing {
     public func invalidate(modelID: String?) {
         guard
             modelID == nil || loaded?.modelID == modelID || warming?.modelID == modelID
-                || borrowed?.modelID == modelID
+                || borrowed?.modelID == modelID || replacement?.model.modelID == modelID
         else {
             return
         }
@@ -334,6 +362,8 @@ public final class TranscriptionService: TranscriptionServicing {
     private func clearLive() {
         generation = UUID()
         borrowed = nil
+        replacement?.ticket.cancel()
+        replacement = nil
         cancelTimer()
         warmTask?.cancel()
         warmTask = nil

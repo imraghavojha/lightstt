@@ -12,6 +12,7 @@ struct HistoryEntry: Codable, Identifiable, Equatable {
     var recordingDuration: Double? = nil
     var processingDuration: Double? = nil
     var mode: String? = nil
+    var inputGapMinimumMS: UInt16? = nil
     var segments: [RecordingSegment]? = nil
     var waveform: [Float]? = nil
 }

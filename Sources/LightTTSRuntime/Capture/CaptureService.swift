@@ -10,7 +10,14 @@ public enum CaptureServiceError: Error, Equatable {
 public final class CaptureService: CaptureServicing {
     private let factory: any CaptureDriverFactory
     private var driver: (any CaptureDriver)?
-    private var draining: (any CaptureDriver)?
+    // The driver may keep its reply or call it twice. The completion may
+    // own the delivered recording, which in turn owns its driver. Release
+    // the completion here on cancel, restart or the first valid reply.
+    private struct Drain {
+        let driver: any CaptureDriver
+        let completion: @MainActor (CapturedAudio?) -> Void
+    }
+    private var draining: Drain?
     private var deviceUID = ""
     private var generation: UInt64 = 0
 
@@ -85,11 +92,12 @@ public final class CaptureService: CaptureServicing {
         self.driver = nil
         generation &+= 1
         let token = generation
-        draining = driver
+        draining = Drain(driver: driver, completion: completion)
         driver.finish { [weak self] pcm in
             guard let self, self.generation == token, let finished = self.draining else { return }
             self.draining = nil
-            completion(CapturedAudio(pcm: pcm, deviceUID: self.deviceUID, driver: finished))
+            finished.completion(
+                CapturedAudio(pcm: pcm, deviceUID: self.deviceUID, driver: finished.driver))
         }
     }
 

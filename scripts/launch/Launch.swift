@@ -23,8 +23,7 @@ extension MenuBarController {
         let marker = env["LIGHTTTS_SENTINEL"] == "present" ? 1 : 0
         var compact = 0
         if env["MallocSpaceEfficient"] == "1" { compact = 1 }
-        if env["MallocLargeCache"] == "0" { compact = 2 }
-        if env["MallocAggressiveMadvise"] == "1" { compact = 3 }
+        if env["MallocXzoneThreadCaching"] == "0" { compact += 2 }
         let defaults = UserDefaults.standard
         precondition(defaults.string(forKey: "soundEffects") == "Off")
         precondition(defaults.string(forKey: "recordingSound") == "None")
