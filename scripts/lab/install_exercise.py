@@ -64,3 +64,14 @@ replace('../LightTTSEngine/Helper.swift', 'trace("helper-pcm-read-end")',
                         try FileManager.default.moveItem(at: marker, to: marker.appendingPathExtension("read"))
                         exit(65)
                     }''')
+copyfile('Tests/Hosted/DeliveryStall.swift', root/'DeliveryStall.swift')
+replace('InteractionExercise.swift', 'let defaults = UserDefaults.standard',
+        '''if env["LAB_STALL"] == "1" {
+            await DeliveryStall.run(app)
+            return
+        }
+        let defaults = UserDefaults.standard''')
+replace('Platform/macOS/Insertion/NativeInsertionBridge.swift',
+        'let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier',
+        '''if DeliveryStall.armed { return DeliveryStall.ticket() }
+        let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier''')

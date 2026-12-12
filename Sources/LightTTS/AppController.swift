@@ -444,7 +444,7 @@ import Darwin
         input.cancel()
         retireTake()
         endDucking()
-        if abortInference { unloadEngine() }
+        if abortInference && !session.delivering { unloadEngine() }
         session.invalidate(failed: failure != nil)
         processing?.cancel()
         processing = nil
@@ -488,6 +488,7 @@ import Darwin
         case .disconnected: message = "Microphone disconnected or changed."
         case .draining: message = "Microphone could not finish. Try recording again."
         case .transcribing: message = "Transcription timed out. Try recording again."
+        case .delivering: message = "Text insertion timed out. Check the destination before pasting again."
         }
         Diagnostics.shared.record(.timeout)
         self.fail(message)
