@@ -48,7 +48,7 @@ extension AppController {
     edit(setting+'LibraryPageView.swift','    private func rebuildGroups(_ history: [HistoryEntry], query: String) {','''    private func rebuildGroups(_ history: [HistoryEntry], query: String) {
         Trial.groups += 1''')
     edit(header,'        HStack {','''        let _ = Trial.header += 1
-        HStack {''')
+        return HStack {''')
     if sys.argv[2]=='scoped':
         for field in ['private var session =', 'var started =', 'var copiedToClipboard =']:
             edit(ctrl,'@Published '+field,field)
