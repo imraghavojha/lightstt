@@ -31,8 +31,8 @@ extension AppController {
     edit('AudioCapture.swift','        try unit.start()',
         '        try unit.start()\n        FrameCount.shared.opened(routeNumber, unit: unit)')
     edit('AudioCapture.swift','        let result = samples','        FrameCount.shared.record(routeNumber, samples.count)\n        let result = samples')
-    edit('Platform/macOS/Capture/RouteMonitor.swift', 'if AudioObjectAddPropertyListenerBlock(',
-         'if !FrameCount.shared.reject && AudioObjectAddPropertyListenerBlock(')
+    edit('Platform/macOS/Capture/RouteMonitor.swift', 'if let observation = LTHALObservation(',
+         'if !FrameCount.shared.reject, let observation = LTHALObservation(')
     edit('InputDevices.swift','guard let device = active, device == expected.device else',
          'guard !FrameCount.shared.changed, let device = active, device == expected.device else')
     sys.exit()
