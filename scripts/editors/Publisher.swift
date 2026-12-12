@@ -43,15 +43,59 @@ import LightTTSRuntime
     static func document(_ pid: pid_t, _ source: URL) -> AXUIElement? {
         let target = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(target, 0.5)
-        guard active(pid, editorBundle),
-            let win = element(target, kAXFocusedWindowAttribute),
-            let path = read(win, kAXDocumentAttribute) as? String,
-            let open = URL(string: path), open.isFileURL,
-            open.resolvingSymlinksInPath().path == source.resolvingSymlinksInPath().path,
-            let field = element(target, kAXFocusedUIElementAttribute),
+        guard active(pid, editorBundle) else {
+            failure = 1
+            return nil
+        }
+        guard let win = element(target, kAXFocusedWindowAttribute)
+        else {
+            failure = 2
+            return nil
+        }
+        guard let path = read(win, kAXDocumentAttribute) as? String,
+            let open = URL(string: path), open.isFileURL
+        else {
+            failure = 3
+            return nil
+        }
+        guard open.resolvingSymlinksInPath().path == source.resolvingSymlinksInPath().path
+        else {
+            failure = 4
+            return nil
+        }
+        guard let field = element(target, kAXFocusedUIElementAttribute),
             read(field, kAXRoleAttribute) as? String == "AXTextArea"
-        else { return nil }
+        else {
+            failure = 5
+            return nil
+        }
+        failure = 0
         return field
+    }
+    static var failure = 0
+    static func waitForField(_ pid: pid_t, source: URL, expected: String, code: Int) async
+        -> AXUIElement
+    {
+        let deadline = DispatchTime.now() + .seconds(2)
+        var faults = [Int](repeating: 0, count: 7)
+        while true {
+            if let field = document(pid, source) {
+                if exact(field, expected) {
+                    if faults.contains(where: { $0 > 0 }) {
+                        EditorInput.reply("RETRIED", [code] + faults)
+                    }
+                    return field
+                }
+                failure = 6
+            }
+            faults[failure] += 1
+            // Never write into an unexpected document or a different application.
+            if failure == 1 || failure == 4 || DispatchTime.now() >= deadline {
+                EditorInput.reply("UNEXPECTED", [code] + faults)
+                exit(8)
+            }
+            try? await Task.sleep(nanoseconds: 15_000_000)
+        }
     }
     static func exact(_ field: AXUIElement, _ expected: String) -> Bool {
         guard let value = read(field, kAXValueAttribute) as? String else { return false }
@@ -74,7 +118,8 @@ import LightTTSRuntime
             exit(3)
         }
         for code in 0..<4 {
-            guard let field = document(pid, source) else { exit(7) }
+            let field = await waitForField(
+                pid, source: source, expected: EditorInput.original, code: 3 * code)
             EditorInput.verify(exact(field, EditorInput.original))
             var selection = CFRange(location: 6, length: 3)
             let cursor = AXValueCreate(.cfRange, &selection)!
@@ -83,7 +128,9 @@ import LightTTSRuntime
                     field, kAXSelectedTextRangeAttribute as CFString, cursor) == .success)
             EditorInput.verify(read(field, kAXSelectedTextAttribute) as? String == "OLD")
             await exercise(pid, editorBundle, code: code)
-            guard let changed = document(pid, source) else { exit(8) }
+            let changed = await waitForField(
+                pid, source: source, expected: "start " + EditorInput.payload(code) + " end",
+                code: 3 * code + 1)
             EditorInput.verify(exact(changed, "start " + EditorInput.payload(code) + " end"))
             // One undo must reverse exactly the single paste, preserving both neighbors.
             EditorInput.verify(active(pid, editorBundle) && document(pid, source) != nil)
@@ -97,6 +144,8 @@ import LightTTSRuntime
                 try? await Task.sleep(nanoseconds: 10_000_000)
             }
             EditorInput.verify(exact(changed, EditorInput.original))
+            _ = await waitForField(
+                pid, source: source, expected: EditorInput.original, code: 3 * code + 2)
             EditorInput.reply("UNDO", [code, 1])
         }
         EditorInput.verify(active(pid, editorBundle) && document(pid, source) != nil)
@@ -108,8 +157,21 @@ import LightTTSRuntime
         let sentinel = "unmodified-" + String(code)
         EditorInput.verify(board.setString(sentinel, forType: .string))
         let original = board.changeCount
+        let challenge = bundle == webBundle && CommandLine.arguments.contains("--challenge")
+        if challenge {
+            var arguments = UserDefaults.standard.volatileDomain(
+                forName: UserDefaults.argumentDomain)
+            arguments["sendOnShift"] = true
+            UserDefaults.standard.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
+        }
         let service = makeNativeInsertionService()
-        let ticket = service.captureAtStop()
+        let initial = service.captureAtStop()
+        let ticket =
+            challenge
+            ? FocusTicket(shiftHeldAtStop: true, receipt: initial.receipt) {
+                await initial.result()
+            }
+            : initial
         let captured = await ticket.result()
         var writes = 0
         ticket.receipt.onSubmit = { writes += 1 }
@@ -140,6 +202,11 @@ import LightTTSRuntime
         EditorInput.verify(
             outcome.delivery == .posted && duplicate.delivery == .skipped && writes == 1)
         EditorInput.verify(restored && ticket.receipt.submitted)
+        if challenge {
+            EditorInput.reply("SAFETY", [code, count("returnPosted"), count("returnWithheld")])
+            EditorInput.verify(
+                !observed && count("returnPosted") == 0 && count("returnWithheld") == 1)
+        }
         if code >= 12 { EditorInput.verify(!observed) }
         if bundle == editorBundle { EditorInput.verify(editable && observed) }
     }

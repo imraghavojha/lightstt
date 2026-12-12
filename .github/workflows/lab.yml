@@ -552,3 +552,14 @@ jobs:
       - run: scripts/editors/run.sh textedit
       - if: always()
         run: scripts/editors/run.sh web
+  editor-parity:
+    if: contains(github.event.head_commit.message, '[editor-parity]')
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/editors/run.sh textedit
+      - if: always()
+        run: EDITOR_TEST=parity scripts/editors/run.sh web

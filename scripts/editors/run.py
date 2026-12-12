@@ -14,6 +14,7 @@ assert subprocess.check_output(["sysctl", "-n", "hw.model"]).startswith(b"Virtua
 assert __debug__
 label = sys.argv[1]
 assert label in ("textedit", "web")
+parity = os.getenv("EDITOR_TEST", "raw") == "parity"
 
 
 def report(key, data):
@@ -34,14 +35,21 @@ def read(p, kind, code=None):
 def publish(*args):
     out = subprocess.run(["./Publisher", label, *args], capture_output=True, timeout=54)
     signals = []
+    challenged = []
     for line in out.stdout.splitlines():
-        if re.fullmatch(rb"(?:FAULT|NOEDITOR|EVIDENCE|UNDO)(?: \d+)+", line):
+        if re.fullmatch(
+            rb"(?:FAULT|NOEDITOR|EVIDENCE|UNDO|UNEXPECTED|RETRIED|SAFETY)(?: \d+)+", line
+        ):
             kind, *numbers = line.split()
             values = list(map(int, numbers))
             report(kind.decode().lower(), values)
+            if kind == b"SAFETY":
+                challenged.append(values)
             if kind == b"EVIDENCE":
                 signals.append(values)
     report("publisher", [out.returncode])
+    if "--challenge" in args:
+        assert challenged == [[int(args[1]), 0, 1]], "Return decision missing or incorrect"
     return signals, out.returncode
 
 
@@ -79,20 +87,31 @@ def web():
         assert read(editor, b"ONLINE") == [editor.pid]
         count = 0
         errors = []
+        normalized = []
         for i in [0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 16, 20]:
             assert read(editor, b"READY", i) == [i]
             assert read(editor, b"STOCK", 200 + i) == [i]
             direct = read(editor, b"RESULT", 100 + i)
             report("stock", direct)
             assert read(editor, b"READY", i) == [i]
-            rows, status = publish(str(editor.pid), str(i))
+            expected_change = i in (1, 5, 9)
+            flags = ["--challenge"] if parity and (expected_change or i >= 12) else []
+            rows, status = publish(str(editor.pid), str(i), *flags)
             time.sleep(0.1)
             result = read(editor, b"RESULT", 100 + i)
             report("dom", result)
             ok = int(i < 12)
+            width = [11, 14, 3360, 16][i % 4]
+            final = width + 10 if ok else 13
+            exact = [i, 1, ok, 0, 1, 1, 1, 1, 1, 1, width, width, final, final, 0]
+            # WebKit's stock plain-text path normalizes these three fixture strings.
+            # Track this receiver property separately. Raw equality remains a hard check.
+            nfc = [i, 1, 1, 0, 0, 1, 1, 0, 1, 1, 13, 14, 23, 24, 0]
+            if direct == result == nfc:
+                normalized.append(i)
             if (
                 status != 0
-                or result[:8] != [i, 1, ok, 0, 1, 1, 1, 1]
+                or result != (nfc if parity and expected_change else exact)
                 or len(rows) != 1
                 or direct != result
             ):
@@ -100,6 +119,8 @@ def web():
                 continue
             (entry,) = rows
             observed = entry[5]
+            if parity and expected_change:
+                ok = 0
             if (
                 entry != [i, entry[1], 1, 1, 1, observed, 1, 1, observed, 1 - observed, 1]
                 or observed > ok
@@ -111,7 +132,10 @@ def web():
                 count += 1
         editor.stdin.write(b"-1\n")
         assert editor.wait(timeout=15) == 0
+        report("normalized", normalized)
         report("failures", errors)
+        if parity:
+            assert normalized == [1, 5, 9]
         assert not errors and count == 14
         report("checked", count)
     finally:
