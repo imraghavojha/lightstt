@@ -112,6 +112,7 @@ private func checkManualChanges() throws {
 
 func checkMediaScenarios() throws {
     try checkManualChanges()
+    try checkRemoteHandoff()
     for value: Any in ["", "0", NSNumber(value: 0), NSNull(), ["ignored"]] {
         let metadata: NSDictionary = [
             "kMRMediaRemoteNowPlayingInfoUniqueIdentifier": value, "title": "test",
@@ -248,4 +249,45 @@ func checkMediaScenarios() throws {
         precondition(!invalid.begin(factor: 0) && badMixer.writes == 0)
     }
     print("PASS simulated system players, callbacks, track replacement and volume ownership")
+}
+
+private func checkRemoteHandoff() throws {
+    // The app stopped A, then started B before the audio queue could
+    // deliver end(). A and B must never consume each other's ownership.
+    for which in 0..<5 {
+        let player = PlaybackFixture()
+        let gate = MediaGate()
+        var resumed = 0
+        let remote = RemotePlayback(client: player, gate: gate, update: {}) { event in
+            if case .resumed = event { resumed += 1 }
+        }
+        let session = MediaPauseSession(controller: remote)
+        gate.setOperation(gate.start())
+        try session.begin()
+        precondition(!player.playing && player.commands == [false])
+        gate.stop()
+        let next = gate.start()
+        session.end()
+        precondition(!player.playing && player.commands == [false])
+        gate.setOperation(next)
+        if which != 2 {
+            player.item = 2
+            player.playing = which != 4
+            if which == 1 { player.identity[0] = "other" }
+        }
+        try session.begin()
+        if which == 3 || which == 4 {
+            // The original paused item reappears without another notification.
+            player.item = 1
+        }
+        gate.stop()
+        session.end()
+        let play = which < 3
+        let expected = which == 2 || which == 4 ? [false] : [false, false]
+        precondition(
+            player.commands == expected + (play ? [true] : []),
+            "another player took the remote pause")
+        precondition(resumed == (play ? 1 : 0) && player.playing == play)
+        precondition(player.observer == nil)
+    }
 }
