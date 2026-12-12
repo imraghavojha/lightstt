@@ -15,15 +15,16 @@ rng = random.Random(7728)
 
 
 class Engine:
-    def __init__(self, path, width):
-        self.out = Path(f'{width}.features')
+    def __init__(self, path, width, role):
+        self.role = role
+        self.out = Path(f'{role}.features')
         self.width = width
         self.times = []
         start = time.monotonic()
         self.proc = subprocess.Popen(['./probe', root, path, self.out], stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         assert self.read() == b'ready\n'
-        report(str(width) + '.load', [time.monotonic()-start, sample(self.proc.pid)])
+        report(role + '.load', [time.monotonic()-start, sample(self.proc.pid)])
 
     def read(self):
         assert select.select([self.proc.stdout], [], [], 120)[0], 'encoder hung'
@@ -63,8 +64,9 @@ def trials():
         yield signal.tobytes()
 
 
-original = Engine(root / 'Encoder.mlmodelc', 188)
-short = Engine(Path('Short.mlmodelc').resolve(), 48)
+original = Engine(root / 'Encoder.mlmodelc', 188, 'default')
+short = Engine(Path('Short.mlmodelc').resolve(), int(sys.argv[2]), 'trial')
+changed_lengths = []
 different = 0
 diff_values = 0
 values = 0
@@ -77,11 +79,13 @@ try:
         values += len(a) // 4
         if a != b:
             different += 1
+            changed_lengths.append(len(a)//4096)
             diff_values += sum(x != y for x, y in zip(array('I', a), array('I', b)))
             worst = max(worst, max(abs(x-y) for x, y in zip(array('f', a), array('f', b))))
     for engine in (original, short):
-        report(str(engine.width) + '.first', engine.times[0])
-        report(str(engine.width) + '.warm_encoder_wall_resources', summary(engine.times[1:]))
+        report(engine.role + '.first', engine.times[0])
+        report(engine.role + '.warm_encoder_wall_resources', summary(engine.times[1:]))
+    report('differing_lengths', sorted(changed_lengths))
     report('total_calls_differing_calls_values_differing_values_max_abs', [i+1, different, values, diff_values, worst])
 finally:
     original.close()

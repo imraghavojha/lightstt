@@ -138,7 +138,8 @@ def specialize(source, model, dest, steps):
     weights = checked(model / 'Encoder.mlmodelc/weights/weight.bin', weight_hash)
     spec = coreml.Model()
     spec.ParseFromString(graph.read_bytes())
-    transform(spec, steps)
+    from variants import variant
+    variant(spec, str(steps))
     directory = dest / 'Data/com.apple.CoreML'
     (directory / 'weights').mkdir(parents=True)
     shutil.copyfile(manifest, dest / 'Manifest.json')
@@ -150,4 +151,4 @@ def specialize(source, model, dest, steps):
 
 
 if __name__ == '__main__':
-    specialize(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), int(sys.argv[4]))
+    specialize(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4])
