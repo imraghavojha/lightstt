@@ -4,8 +4,8 @@ import Foundation
 public final class Diagnostics: @unchecked Sendable {
     public static let shared = Diagnostics()
     public enum Event: String, Codable, Sendable {
-        case start, permissionDenied, pinned, followingDefault, routeVerified, routeFailed, routeRetry
-        case routeWatchUnavailable
+        case start, permissionDenied, pinned, followingDefault, routeVerified, routeFailed
+        case routeRetry, routeWatchUnavailable
         case waiting, silent, receiving, inputStalled, disconnected, stop, cancel, failure
         case warming, ready, inference, reply, engineFailure, timeout, unloaded
         case pauseRequested, pauseObserved, pauseUnconfirmed, resumeRequested, resumeObserved
