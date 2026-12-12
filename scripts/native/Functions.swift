@@ -38,9 +38,10 @@ final class Quiet: NSWindow {
         }, types.count, &types, nil, &handler)
         precondition(installed == 0)
         var count = 0
-        for mode in [false,true] {
+        let exclusive = CommandLine.arguments.contains("--exclusive")
+        for mode in [exclusive] {
             for code in [79,64,106,80,49,0] {
-                for mods: CGEventFlags in [[],.maskSecondaryFn, .maskAlternate] {
+                for mods: CGEventFlags in [[],.maskAlternate, .maskSecondaryFn] {
                     var ref: EventHotKeyRef?
                     let id = UInt32(code+1)
                     let flags = mods.contains(.maskAlternate) ? UInt32(optionKey) : 0
@@ -55,7 +56,10 @@ final class Quiet: NSWindow {
                                 w.makeKeyAndOrderFront(nil)
                                 try! await Task.sleep(nanoseconds:200_000_000)
                             }
-                            precondition(NSApp.isActive && w.isKeyWindow)
+                            if !NSApp.isActive || !w.isKeyWindow {
+                                print("LAB keys.focus", [count,down ? 1:0,NSApp.isActive ? 1:0,w.isKeyWindow ? 1:0])
+                                exit(2)
+                            }
                             let e=CGEvent(keyboardEventSource:CGEventSource(stateID:.hidSystemState), virtualKey:CGKeyCode(code),keyDown:down)!
                             e.flags=mods
                             e.post(tap:.cghidEventTap)
@@ -69,7 +73,7 @@ final class Quiet: NSWindow {
                 }
             }
         }
-        precondition(count == 36)
+        precondition(count == 18)
         exit(0)
     }
 }
