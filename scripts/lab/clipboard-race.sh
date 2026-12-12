@@ -11,7 +11,7 @@ from pathlib import Path
 import sys
 src=Path('Sources/LightTTS/Platform/macOS/Insertion/ClipboardSession.swift')
 code=src.read_text()
-anchor='let count = board.changeCount\n        guard let actual'
+anchor='let count = board.changeCount\n        guard count == cleared, let actual'
 assert code.count(anchor)==1
 (Path(sys.argv[1])/src.name).write_text(code.replace(anchor,'ClipboardRace.interrupt(board)\n        '+anchor))
 PY
