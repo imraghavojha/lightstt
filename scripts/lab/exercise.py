@@ -97,6 +97,9 @@ try:
             os.kill(pid, 0)
         except ProcessLookupError:
             continue
+        state = subprocess.run(['ps', '-o', 'state=', '-p', str(pid)], capture_output=True)
+        report('exercise.childAfterQuit', dict(visible=True, zombie=state.stdout.strip().startswith(b'Z'),
+                                             stillPresent=state.returncode == 0))
         raise AssertionError('left a child running')
     data = json.loads(Path('history/history.json').read_text())
     assert len(data) == 3

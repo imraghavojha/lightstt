@@ -36,7 +36,7 @@ final class HelperEngine: TranscriptionEngine, @unchecked Sendable {
     private let stopState = HelperStopState()
     private let warmTimeout: TimeInterval
     private let transcribeTimeout: TimeInterval
-    init(executableURL: URL? = nil, warmTimeout: TimeInterval = 120, transcribeTimeout: TimeInterval = 300, onCrash: @escaping @Sendable () -> Void = {}) throws {
+    init(executableURL: URL? = nil, warmTimeout: TimeInterval = 120, transcribeTimeout: TimeInterval = 300, lifetime: DispatchGroup? = nil, onCrash: @escaping @Sendable () -> Void = {}) throws {
         self.warmTimeout = warmTimeout; self.transcribeTimeout = transcribeTimeout
         directory = FileManager.default.temporaryDirectory.appendingPathComponent("lighttts-" + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -76,6 +76,7 @@ final class HelperEngine: TranscriptionEngine, @unchecked Sendable {
         var pid: pid_t = 0
         let status = posix_spawn(&pid, executable.path, &actions, &attributes, &argv, &envp)
         guard status == 0 else { throw POSIXError(POSIXErrorCode(rawValue: status) ?? .EIO) }
+        lifetime?.enter()
         processState.pid = pid
         processState.running = true
         try? input.fileHandleForReading.close()
@@ -93,6 +94,7 @@ final class HelperEngine: TranscriptionEngine, @unchecked Sendable {
             while waitpid(child, &status, 0) < 0 && errno == EINTR {}
             processState.running = false
             processState.lock.unlock()
+            lifetime?.leave()
             if !stopState.wasIntentional() { onCrash() }
         }
         LaunchTrace.mark("helper-spawned")
@@ -112,8 +114,9 @@ final class HelperEngine: TranscriptionEngine, @unchecked Sendable {
             state.lock.lock(); if state.running { kill(state.pid, SIGKILL) }; state.lock.unlock()
         }
     }
-    static func load(_ model: Model, language: String = "en", onCrash: @escaping @Sendable () -> Void = {}) async throws -> HelperEngine {
-        let helper = try HelperEngine(onCrash: onCrash)
+    static func load(_ model: Model, language: String = "en", lifetime: DispatchGroup, onCrash: @escaping @Sendable () -> Void = {}) async throws -> HelperEngine {
+        try Task.checkCancellation()
+        let helper = try HelperEngine(lifetime: lifetime, onCrash: onCrash)
         LaunchTrace.mark("model-load-start")
         _ = try await helper.request(action: "warm", model: model, language: language)
         LaunchTrace.mark("model-load-finished")

@@ -102,6 +102,16 @@ enum LaunchTrace { static func mark(_ text: String) {} }
         do { _ = try await task.value; fatalError("expected cancellation") } catch is CancellationError {}
         try await Task.sleep(nanoseconds: 1_500_000_000)
         precondition(!next.isRunning, "cancelled helper must be killed")
+        let children = DispatchGroup()
+        let stubborn = try HelperEngine(executableURL: url, warmTimeout: 0.2, lifetime: children)
+        do { _ = try await stubborn.request(action: "warm"); fatalError("expected timeout") }
+        catch { precondition(error.localizedDescription.contains("timed out")) }
+        precondition(children.wait(timeout: .now()) == .timedOut, "TERM is not a reap")
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            children.notify(queue: .main) { done.resume() }
+        }
+        precondition(!stubborn.isRunning && children.wait(timeout: .now()) == .success)
+        print("shutdown barrier waited for unresponsive child")
         let replacement = try HelperEngine(executableURL: url)
         precondition(replacement.isRunning); replacement.terminate()
         let wav = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")

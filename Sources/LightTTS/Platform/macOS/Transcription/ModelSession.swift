@@ -18,6 +18,7 @@ final class ModelSession {
 
     private let library: ModelLibrary
     let engine: TranscriptionService
+    private let lifetime = DispatchGroup()
     private let defaults = UserDefaults.standard
     private let testModel = ProcessInfo.processInfo.environment["LIGHTTTS_TEST_MODEL"]
     private var source: CFRunLoopSource?
@@ -31,6 +32,7 @@ final class ModelSession {
     init(library: ModelLibrary, onFailure: @escaping @MainActor (String) -> Void) {
         self.library = library
         engine = makeNativeTranscriptionService(
+            lifetime: lifetime,
             resolveModel: { [weak library] id in
                 guard let model = library?.models.first(where: { $0.id == id }),
                     ModelStore.exists(model)
@@ -125,6 +127,14 @@ final class ModelSession {
         default: active = nil
         }
         engine.updateResidency(policy: nextPolicy, phase: next)
+    }
+
+    /// Includes detached history, cancelled warm-ups and clients previously
+    /// retired on a model switch. Ignore signal delivery and await waitpid.
+    func finishShutdown() async {
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            lifetime.notify(queue: .main) { done.resume() }
+        }
     }
 
     func shutdown() {

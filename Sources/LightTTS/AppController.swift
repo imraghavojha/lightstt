@@ -662,6 +662,7 @@ import Darwin
         await ClipboardSession.shared.finish()
         await archive.flush()
         await library.finishDownload()
+        await modelSession.finishShutdown()
     }
 
 }
