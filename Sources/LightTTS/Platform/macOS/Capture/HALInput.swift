@@ -124,7 +124,10 @@ final class HALInput: @unchecked Sendable {
                 // An AUHAL property query racing AudioOutputUnitStop may have to
                 // wait for the entire device teardown. Take the final reading
                 // on the teardown lane, before stopping, and publish it once.
-                finalDevice = device
+                // An unchanged UID can still publish a new sample rate or
+                // channel count. The listener may be in flight when Stop
+                // seals the producer. Recheck the negotiated format too.
+                finalDevice = running && !healthy ? nil : device
                 readback.leave()
                 if running {
                     let result = stopDevice()
