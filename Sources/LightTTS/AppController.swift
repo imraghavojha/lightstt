@@ -387,7 +387,7 @@ import Darwin
                 let pasteWarning = outcome.warning
                 let copied = outcome.delivery == .copied
 
-                LaunchTrace.mark(outcome.delivery == .copied ? "text-inserted" : "delivery-finished")
+                LaunchTrace.mark(outcome.delivery == .copied ? "clipboard-verified" : "delivery-finished")
                 if !stopFocus.receipt.submitted { stopFocus.receipt.submit() }
                 finishDelivery(warning: pasteWarning, copied: copied)
 

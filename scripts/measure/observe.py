@@ -26,6 +26,10 @@ helper.write_text(code.replace(anchor, anchor + '''
 # Measure the app from the same toggle handler using a process-scoped input.
 controller = app / 'AppController.swift'
 code = controller.read_text()
+# Normalize legacy trace spelling for both benchmark readers. Their finish
+# timestamp comes from the separate text view, never from this marker.
+assert code.count('"clipboard-verified"') + code.count('"text-inserted"') == 1
+code = code.replace('"clipboard-verified"', '"text-inserted"')
 anchor = '        if isTestAudio { DistributedNotificationCenter.default().addObserver'
 assert code.count(anchor) == 1
 controller.write_text(code.replace(anchor, '''        if isTestAudio {

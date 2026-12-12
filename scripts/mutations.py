@@ -8,6 +8,7 @@ files = list(map(pathlib.Path, sys.argv[2:]))
 for file, before, after, invariant in [
     ('RecordingTriggerRouter.swift', 'mouseDownTime = nil\n            mouseSession = nil',
      'if mouseDownTime != nil { return }\n            mouseSession = nil', 'oracle lifecycle'),
+    ('PasteReadback.swift', 'return content.utf16.elementsEqual(text.utf16)', 'return true', 'false paste confirmation'),
     ('VolumeOwnership.swift', '!changed.contains(channel) && ', '', 'overwrote user volume'),
     ('RemotePlayback.swift', 'sent && observed(players, playing: true)', 'sent', 'resume reported without readback'),
     ('RouteIdentity.swift', ' && self.uid == uid', '', 'wrong microphone accepted'),

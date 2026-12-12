@@ -130,6 +130,7 @@ private func checkMedia(_ scenario: Int) throws {
 struct Sequences {
     @MainActor static func main() async throws {
         checkTransitions()
+        checkReadback()
         if CommandLine.arguments.dropFirst().first == "--trace" {
             let steps = CommandLine.arguments[2].split(separator: ",").map {
                 Interaction(rawValue: UInt8($0)!)!

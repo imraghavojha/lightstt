@@ -43,12 +43,18 @@ final class FocusTarget: @unchecked Sendable {
         let app = AXUIElementCreateApplication(pid); AXUIElementSetMessagingTimeout(app, 0.5)
         if opaque {
             cacheLock.lock()
-            if enabledPIDs.insert(pid).inserted {
-                AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-            }
+            // Do not hold a shared lock across an IPC to an unresponsive target.
+            if enabledPIDs.count >= 16 { enabledPIDs.removeAll(keepingCapacity: true) }
+            let needsEnable = enabledPIDs.insert(pid).inserted
             cacheLock.unlock()
+            if needsEnable, AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue) != .success {
+                cacheLock.lock()
+                enabledPIDs.remove(pid)
+                cacheLock.unlock()
+            }
         }
         let element = focused(app)
+        if let element { AXUIElementSetMessagingTimeout(element, 0.25) }
         let role = element.flatMap { attribute($0, kAXRoleAttribute) as? String }
         let subrole = element.flatMap { attribute($0, kAXSubroleAttribute) as? String }
         let disposition = focusDisposition(
@@ -69,6 +75,7 @@ final class FocusTarget: @unchecked Sendable {
         let currentElement = Self.focused(app)
         guard focusMatches(capturedElement: element, currentElement: currentElement, capturedWindow: window, currentWindow: Self.focusedWindow(app), equal: { CFEqual($0, $1) }) else { throw FocusError.changed }
         if let element = currentElement {
+            AXUIElementSetMessagingTimeout(element, 0.25)
             let role = Self.attribute(element, kAXRoleAttribute) as? String
             let subrole = Self.attribute(element, kAXSubroleAttribute) as? String
             if role == "AXSecureTextField" || subrole == "AXSecureTextField" { throw FocusError.secure }
@@ -107,6 +114,7 @@ final class FocusTarget: @unchecked Sendable {
         guard let keyDown = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: true),
               let keyUp = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: false) else { throw FocusError.eventCreationFailed }
         keyDown.flags = .maskCommand; keyUp.flags = .maskCommand
+        let before = stopDisposition == .editable ? element.flatMap(AccessibilityReadback.snapshot) : nil
         try DispatchQueue.main.sync {
             guard isCurrent() else { throw FocusError.cancelled }
             guard frontmostPID() == pid, !IsSecureEventInputEnabled() else { throw FocusError.changed }
@@ -118,5 +126,19 @@ final class FocusTarget: @unchecked Sendable {
         }
         Thread.sleep(forTimeInterval: 0.01)
         keyUp.post(tap: .cgAnnotatedSessionEventTap)
+        guard let before, element != nil else {
+            Diagnostics.shared.record(.pasteUnconfirmed)
+            return
+        }
+        // Observe once, off the delivery path. Never repost a command on an
+        // uncertain result or delay the next recording while waiting for AX.
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.045) { [self] in
+            guard let element, (try? requireSafeFocus()) != nil, frontmostPID() == pid,
+                  AccessibilityReadback.matches(before: before, text: text, element: element) else {
+                Diagnostics.shared.record(.pasteUnconfirmed)
+                return
+            }
+            Diagnostics.shared.record(.pasteObserved)
+        }
     }
 }

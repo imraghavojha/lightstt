@@ -12,7 +12,8 @@ public final class Diagnostics: @unchecked Sendable {
         case resumeUnconfirmed, playbackIdle, playbackChanged
         case volumeChanged, volumeAdjusted, volumeRestored, volumeUnconfirmed
         case clipboardRestored, clipboardSuperseded
-        case clipboardVerified, clipboardConflict, pastePosted, historySaved, historyFailed
+        case clipboardVerified, clipboardConflict, pastePosted, pasteObserved, pasteUnconfirmed
+        case historySaved, historyFailed
         case popupShown, popupHidden, fileInput
     }
 
