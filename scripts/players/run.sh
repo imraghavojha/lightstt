@@ -1,0 +1,35 @@
+#!/bin/bash
+set -euo pipefail
+[[ "$GITHUB_ACTIONS" == true && "$RUNNER_ENVIRONMENT" == github-hosted && $(uname -m) == arm64 ]]
+tmp=$(mktemp -d)
+# Only fixture identifiers can be discovered or addressed. No Automation prompts.
+sed -e '/^import LightTTSRuntime/d' -e 's/com\.apple\.Music/test.lighttts.solo/g' \
+    -e 's/com\.spotify\.client/test.lighttts.ensemble/g' \
+    Sources/LightTTS/Platform/macOS/Audio/SystemPlayerController.swift > "$tmp/Adapter.swift"
+swiftc -O -parse-as-library Sources/LightTTS/MediaPauseSession.swift Sources/LightTTSRuntime/Support/Diagnostics.swift \
+    "$tmp/Adapter.swift" scripts/players/Observe.swift -o "$tmp/Observe"
+clang -O2 -framework AppKit -fobjc-arc scripts/players/Player.m -o "$tmp/Player"
+for id in solo ensemble; do
+    app="$tmp/$id.app/Contents"
+    mkdir -p "$app/MacOS"
+    cp "$tmp/Player" "$app/MacOS/Player"
+    cat > "$app/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>test.lighttts.$id</string>
+<key>CFBundleExecutable</key><string>Player</string>
+<key>CFBundleName</key><string>Lab $id</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>LSUIElement</key><true/>
+</dict></plist>
+PLIST
+    codesign --force --sign - "$tmp/$id.app"
+done
+python3 - "$tmp/Observe" "$tmp/solo.app/Contents/MacOS/Player" "$tmp/ensemble.app/Contents/MacOS/Player" <<'PY'
+import subprocess, sys, re
+out=subprocess.run(sys.argv[1:],capture_output=True,timeout=75)
+for line in out.stdout.splitlines():
+    if re.fullmatch(rb'LAB player\.[a-z]+ \[[0-9, ]+\]',line):
+        print(line.decode(),flush=True)
+assert out.returncode==0, f'player state comparison {out.returncode}'
+PY

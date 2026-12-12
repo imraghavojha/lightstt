@@ -1,0 +1,109 @@
+import AppKit
+import Foundation
+
+func report(_ label: String, _ values: [Int]) {
+    print("LAB player." + label, values)
+    fflush(stdout)
+}
+
+final class Receiver {
+    let process = Process()
+    let input = Pipe()
+    let output = Pipe()
+    init(_ path: String) throws {
+        process.executableURL = URL(fileURLWithPath: path)
+        process.standardInput = input
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        _ = status()
+    }
+    func status() -> [Int] {
+        let bytes = output.fileHandleForReading.readData(ofLength: 5)
+        guard bytes.count == 5 else { exit(35) }
+        return bytes.map(Int.init)
+    }
+    @discardableResult func command(_ key: Character) -> [Int] {
+        input.fileHandleForWriting.write(Data([key.asciiValue!]))
+        return status()
+    }
+    func quit() {
+        try? input.fileHandleForWriting.close()
+        process.waitUntilExit()
+    }
+}
+
+@main
+enum Observe {
+    static func run() throws -> Int32 {
+        let first = try Receiver(CommandLine.arguments[1])
+        defer { first.quit() }
+        let second = try Receiver(CommandLine.arguments[2])
+        defer { second.quit() }
+        let controller = SystemPlayerController()
+        let gate = MediaGate()
+        let player = PlayerMediaController(players: controller, gate: gate) {
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        let session = MediaPauseSession(controller: player)
+        let targets = controller.runningPlayers().sorted()
+        report("registered", [targets.count])
+        guard targets.count == 2 else { return 41 }
+        let authorization = targets.map { controller.authorized($0) ? 1 : 0 }
+        report("authorized", authorization)
+        guard authorization == [1, 1] else { return 42 }
+        var errors = 0
+        for code: Character in ["a", "d", "p", "u", "t", "s", "r", "e", "i", "j", "n", "a"] {
+            var paused = 0
+            var resumed = 0
+            var unconfirmed = 0
+            player.onObservedPause = { paused += 1 }
+            player.onObservedResume = { resumed += 1 }
+            player.onUnconfirmedResume = { unconfirmed += 1 }
+            let name = String(code)
+            let mode: Character = ["u", "t", "s"].contains(code) ? "a" : code
+            first.command(mode)
+            second.command(code == "a" ? "a" : "p")
+            Thread.sleep(forTimeInterval: 0.08)
+            gate.setOperation(gate.start())
+            var failed = false
+            do { try session.begin() } catch { failed = true }
+            let active = first.command("?")
+            let other = second.command("?")
+            if ["u", "t", "s"].contains(code) { first.command(code) }
+            Thread.sleep(forTimeInterval: 0.12)
+            gate.setOperation(gate.stop())
+            session.end()
+            session.end()
+            let end = first.command("?")
+            let otherEnd = second.command("?")
+            let expectedFailure = code == "e" || code == "i"
+            let changed = !expectedFailure && code != "p"
+            let shouldResume = changed && !["u", "t", "s"].contains(code)
+            let paired = code == "a" ? 1 : 0
+            let requested = shouldResume ? 1 : 0
+            let restored = shouldResume && code != "j" ? 1 : 0
+            var ok = failed == expectedFailure && paused == (changed ? 1 : 0) + paired
+            ok = ok && resumed == restored + paired && unconfirmed == (code == "j" ? 1 : 0)
+            ok = ok && active[0] == (expectedFailure ? 1 : 0) && active[2] == 0
+            ok = ok && active[1] == ((changed || code == "i") ? 1 : 0)
+            ok = ok && end[2] == requested && end[4] == 0
+            ok = ok && end[0] == (code == "s" ? 2 : expectedFailure ? 1 : restored)
+            ok = ok && other[0] == 0 && other[1] == paired && other[2] == 0
+            ok = ok && otherEnd[0] == paired && otherEnd[2] == paired && otherEnd[4] == 0
+            let counts = [ok ? 1 : 0, failed ? 1 : 0, paused, resumed, unconfirmed]
+            report(name, counts + active + end + other + otherEnd)
+            if !ok { errors += 1 }
+        }
+        return errors == 0 ? 0 : 43
+    }
+    static func main() {
+        precondition(ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted")
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+        DispatchQueue.global(qos: .userInitiated).async {
+            do { exit(try run()) } catch { exit(40) }
+        }
+        NSApp.run()
+    }
+}
