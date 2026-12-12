@@ -241,7 +241,13 @@ final class FocusTarget: @unchecked Sendable {
             Diagnostics.shared.record(.pasteUnconfirmed, attempt: attempt)
             return
         }
-        observation.observe { [self] ticket in
+        observation.observe(changed: { [self] in
+            guard let element, frontmostPID() == pid, !IsSecureEventInputEnabled() else {
+                return true
+            }
+            guard let current = AccessibilityReadback.snapshot(element) else { return false }
+            return current != before
+        }) { [self] ticket in
             guard let element, ticket.current, frontmostPID() == pid else { return .rejected }
             do { try requireSafeFocus(timeout: 0.55) } catch FocusError.secure {
                 return .rejected

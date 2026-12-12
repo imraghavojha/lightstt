@@ -26,7 +26,7 @@ public final class PasteObservation: @unchecked Sendable {
         let posted = DispatchTime.now()
         deadline = posted + duration
         deferredCheck = posted + .milliseconds(1500)
-        lastSendCheck = posted + .milliseconds(395)
+        lastSendCheck = posted + .milliseconds(445)
         sendDeadline = min(deadline, posted + .milliseconds(550))
         timeout = DispatchSource.makeTimerSource(queue: queue)
         timeout.schedule(deadline: deadline)
@@ -85,40 +85,47 @@ public final class PasteObservation: @unchecked Sendable {
         return sendDeadline
     }
 
+    /// A quick metadata change can bring the second check forward, but can
+    /// never authorize Return. Only a full exact read can do that.
     public func observe(
+        changed: (@Sendable () -> Bool)? = nil,
         _ attempt: @escaping @Sendable (PasteObservation) -> Result
     ) {
         queue.asyncAfter(deadline: .now() + .milliseconds(45)) { [self] in
             guard current else { return finish(false) }
-            let first = attempt(self)
-            switch first {
+            switch attempt(self) {
             case .observed: finish(true)
             case .rejected: finish(false)
             case .pending, .unchanged:
-                // Two reads before 200 ms miss a deferred paste even when
-                // the editor finishes well inside the original Return window.
-                // Reserve the second read for that window only if the cursor
-                // did not move and send-on-Shift is actually awaiting proof.
-                let sending =
-                    first == .unchanged && lastSendCheck < sendDeadline
-                    && lock.withLock { waiters[.send] != nil }
-                let retry = sending ? lastSendCheck : DispatchTime.now() + .milliseconds(135)
-                queue.asyncAfter(deadline: retry) { [self] in
+                queue.asyncAfter(deadline: .now() + .milliseconds(135)) { [self] in
                     guard current else { return finish(false) }
-                    let result = attempt(self)
-                    // A responsive editor can queue a paste without changing
-                    // selection or length. Protect that clipboard until one
-                    // late read. A mismatch or a secure field is always final.
-                    guard result == .unchanged, deferredCheck < deadline, .now() < deferredCheck
-                    else {
-                        return finish(result == .observed)
-                    }
-                    queue.asyncAfter(deadline: deferredCheck) { [self] in
-                        guard current else { return finish(false) }
-                        finish(attempt(self) == .observed)
+                    // Two reads before 200 ms miss deferred editors. Reserve
+                    // the second for the Return window if the cursor has not
+                    // moved and send-on-Shift is actually awaiting proof.
+                    if .now() < lastSendCheck, lastSendCheck < sendDeadline,
+                        lock.withLock({ waiters[.send] != nil }), changed?() != true
+                    {
+                        queue.asyncAfter(deadline: lastSendCheck) { [self] in retry(attempt) }
+                    } else {
+                        retry(attempt)
                     }
                 }
             }
+        }
+    }
+
+    private func retry(_ attempt: @escaping @Sendable (PasteObservation) -> Result) {
+        guard current else { return finish(false) }
+        let result = attempt(self)
+        // A responsive editor can queue a paste without changing selection
+        // or length. Protect that clipboard until one late read. A mismatch
+        // or a secure field is always final.
+        guard result == .unchanged, deferredCheck < deadline, .now() < deferredCheck else {
+            return finish(result == .observed)
+        }
+        queue.asyncAfter(deadline: deferredCheck) { [self] in
+            guard current else { return finish(false) }
+            finish(attempt(self) == .observed)
         }
     }
 }
