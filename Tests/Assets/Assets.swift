@@ -23,7 +23,7 @@ import Foundation
             ("canary", "Preprocessor EncoderInt4 DecoderInt4 Projection"),
         ]
         for (layout, names) in cases {
-            let folder = root.appendingPathComponent(layout)
+            let folder = root.appendingPathComponent("é #%🎧 " + layout)
             let canary = layout == "canary"
             func complete(_ local: Bool = false) -> Bool {
                 LocalModelAssets.coreML(
@@ -59,6 +59,14 @@ import Foundation
                 try some.write(to: url)
                 expect(complete(), "failed to recover")
             }
+            let moved = root.appendingPathComponent(UUID().uuidString)
+            try fm.moveItem(at: folder, to: moved)
+            expect(!complete(), "cached a missing directory")
+            try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+            expect(!complete(), "cached files after directory replacement")
+            try fm.removeItem(at: folder)
+            try fm.moveItem(at: moved, to: folder)
+            expect(complete(), "could not reuse reinstalled model")
             for url in urls where ["model.mil", "weight.bin"].contains(url.lastPathComponent) {
                 try fm.removeItem(at: url)
             }
