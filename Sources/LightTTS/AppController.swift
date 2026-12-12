@@ -70,12 +70,11 @@ import IOKit.ps
     private let insertionService = makeNativeInsertionService()
     private let isTestAudio = !(ProcessInfo.processInfo.environment["LIGHTTTS_TEST_AUDIO"] ?? "").isEmpty
 
-    private var panel: RecordingPanel?
-    private var hud: RecordingHUDView?
-    private var panelHide: DispatchWorkItem?
+    private let popup = PopupPresenter()
     private var panelDeadline: Task<Void, Never>?
-    var recordingPanelVisible: Bool { panel?.isVisible == true && panelHide == nil }
-    var recordingPanelTransparent: Bool { panel?.isOpaque == false && panel?.contentView?.layer?.isOpaque == false }
+    var recordingPanelVisible: Bool { popup.visible }
+    var recordingPanelTransparent: Bool { popup.transparent }
+    var recordingPanelJoinsSpaces: Bool { popup.joinsSpaces }
     private let hotkey = HotkeyMonitor()
     private var processing: Task<Void, Never>?
     private var sessionAutoPaste = true
@@ -84,11 +83,7 @@ import IOKit.ps
     private var powerSource: CFRunLoopSource?
     private var recordingUsesPushToTalk = false
     @Published var historyMigration: Progress?
-    private let historyQueue = DispatchQueue(label: "com.lighttts.history", qos: .utility)
-    private let historyPersistence = HistoryPersistence()
-    // Accessed only on historyQueue. Snapshots queued before preparation completes
-    // are augmented there, so they cannot overwrite prepared metadata.
-    nonisolated(unsafe) private var preparedHistory: [UUID: (segments: [RecordingSegment], waveform: [Float])] = [:]
+    private let archive = HistoryArchive()
     private var pendingHistoryPreparation = 0
     var historyPreparationHook: (() -> Void)? // deterministic test seam
     private let maximumPendingHistoryPreparation = 8
@@ -108,46 +103,7 @@ import IOKit.ps
         let progress = Progress(totalUnitCount: 0)
         progress.isCancellable = true
         historyMigration = progress
-        historyQueue.async { [weak self] in
-            let fm = FileManager.default
-            let names = ["history.json", "Recordings"]
-            var created: [URL] = []
-            let result: Result<Void, Error> = Result {
-                for name in names where fm.fileExists(atPath: destination.appendingPathComponent(name).path) {
-                    throw NSError(domain: "LightTTS", code: 1, userInfo: [NSLocalizedDescriptionKey: "The selected folder already contains \(name). Choose an empty folder."])
-                }
-                do {
-                    var items: [(URL, URL, Bool)] = []
-                    for name in names {
-                        let from = source.appendingPathComponent(name), to = destination.appendingPathComponent(name)
-                        var directory: ObjCBool = false
-                        guard fm.fileExists(atPath: from.path, isDirectory: &directory) else { continue }
-                        items.append((from, to, directory.boolValue))
-                        var enumerationError: Error?
-                        if directory.boolValue, let enumerator = fm.enumerator(at: from, includingPropertiesForKeys: [.isDirectoryKey], options: [], errorHandler: { _, error in enumerationError = error; return false }) {
-                            var pathComponents: [String] = []
-                            for case let url as URL in enumerator {
-                                pathComponents = Array(pathComponents.prefix(max(0, enumerator.level - 1)))
-                                pathComponents.append(url.lastPathComponent)
-                                let relative = pathComponents.joined(separator: "/")
-                                let isDirectory = try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true
-                                items.append((url, to.appendingPathComponent(relative), isDirectory))
-                            }
-                            if let error = enumerationError { throw error }
-                        } else if directory.boolValue { throw CocoaError(.fileReadUnknown) }
-                    }
-                    progress.totalUnitCount = Int64(max(items.count, 1))
-                    for (from, to, directory) in items {
-                        if progress.isCancelled { throw CancellationError() }
-                        if to.deletingLastPathComponent() == destination { created.append(to) }
-                        if directory { try fm.createDirectory(at: to, withIntermediateDirectories: false) }
-                        else { try fm.copyItem(at: from, to: to) }
-                        progress.completedUnitCount += 1
-                    }
-                    if progress.isCancelled { throw CancellationError() }
-                } catch { for url in created { try? fm.removeItem(at: url) }; throw error }
-            }
-            DispatchQueue.main.async { [weak self] in
+        archive.copyFolder(from: source, to: destination, progress: progress) { [weak self] result in
                 guard let self else { return }
                 switch result {
                 case .success: UserDefaults.standard.set(destination.path, forKey: "historyFolder"); self.saveHistory()
@@ -155,7 +111,6 @@ import IOKit.ps
                 }
                 self.historyMigration = nil
                 self.pruneHistory()
-            }
         }
     }
     func refreshModelIdleTimeout() { if state == "idle" || state == "error" { scheduleEngineUnload() } }
@@ -196,12 +151,13 @@ import IOKit.ps
             Task { @MainActor in controller.powerChanged() }
         }, Unmanaged.passUnretained(self).toOpaque())?.takeRetainedValue()
         if let powerSource { CFRunLoopAddSource(CFRunLoopGetMain(), powerSource, .defaultMode) }
-        preparePanel()
+        popup.cancel = { [weak self] in self?.cancel() }
+        popup.redisplay = { [weak self] in self?.showPanel() }
         defaultsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.state == "idle", ProcessInfo.processInfo.environment["LIGHTTTS_UI_SHOT_STATE"] == nil else { return }
                 if !self.onACPower && !self.keepModelLoaded { self.updateResidency() }
-                self.dismissPanel()
+                self.popup.hide()
             }
         }
         NotificationCenter.default.addObserver(self, selector: #selector(shortcutsChanged), name: .shortcutsChanged, object: nil)
@@ -362,7 +318,7 @@ import IOKit.ps
     private func observeInput(_ level: Float) {
         guard let route = inputRoute, let previous = inputHealth?.signal else { return }
         inputHealth?.receive(level: level, now: ProcessInfo.processInfo.systemUptime)
-        hud?.setLevel(level)
+        popup.setLevel(level)
         guard let signal = inputHealth?.signal, previous != signal else { return }
         let silent = signal == .silent
         inputStatus = route.name + (silent ? " · Silent samples" : " · Receiving audio")
@@ -394,7 +350,7 @@ import IOKit.ps
         let deviceUID = UserDefaults.standard.string(forKey: "inputDeviceUID") ?? ""
         Diagnostics.shared.record(.fileInput)
         try captureService.start(deviceUID: deviceUID) { [weak self] value in
-            self?.hud?.setLevel(value)
+            self?.popup.setLevel(value)
         }
     }
 
@@ -530,27 +486,20 @@ import IOKit.ps
         history.insert(item, at: history.firstIndex(where: { $0.date <= item.date }) ?? history.endIndex)
         if history.count > 500 { deleteRecordings(Array(history.dropFirst(500))); history.removeLast(history.count - 500) }
         pruneHistory()
-        if let samples, history.contains(where: { $0.id == item.id }) {
+        if let samples, let file = item.audioFile, history.contains(where: { $0.id == item.id }) {
             pendingHistoryPreparation += 1
-            let snapshot = history, hook = historyPreparationHook
-            let url = historyURL, fallback = ModelStore.directory.deletingLastPathComponent()
-            let configured = UserDefaults.standard.string(forKey: "historyFolder") != nil && !CommandLine.arguments.contains("--ui-fixture") && !isTestAudio
-            historyQueue.async { [self] in
-                hook?()
-                let segments = AudioProcessing.speechSegments(samples), waveform = AudioProcessing.waveform(samples)
-                let recording = RecordingWAV.encode(samples)
-                preparedHistory[item.id] = (segments, waveform)
-                historyPersistence.enqueueRecording(recording, named: item.audioFile!)
-                persistHistory(snapshot, url: url, fallback: configured ? fallback : nil)
-                DispatchQueue.main.async { [weak self] in
-                    guard let self else { return }
-                    self.pendingHistoryPreparation -= 1
-                    self.runPendingHistoryReprocess()
-                    if let index = self.history.firstIndex(where: { $0.id == item.id }) {
-                        self.history[index].segments = segments; self.history[index].waveform = waveform
-                        if self.selectedHistory?.id == item.id { self.selectedHistory = self.history[index] }
-                    }
-                }
+            let id = item.id
+            archive.save(history, to: historyURL, fallback: historyFallback,
+                         recording: .init(id: id, file: file, samples: samples),
+                         prepare: historyPreparationHook) { [weak self] result in
+                guard let self else { return }
+                self.historySaved(result)
+                self.pendingHistoryPreparation -= 1
+                self.runPendingHistoryReprocess()
+                guard let index = self.history.firstIndex(where: { $0.id == id }) else { return }
+                self.history[index].segments = result.metadata?.segments
+                self.history[index].waveform = result.metadata?.waveform
+                if self.selectedHistory?.id == id { self.selectedHistory = self.history[index] }
             }
         } else { saveHistory() }
     }
@@ -558,7 +507,7 @@ import IOKit.ps
     private func finishDelivery(warning: String?, copied: Bool) {
         panelDeadline?.cancel()
         processing = nil
-        hideImmediately()
+        popup.hide()
         copiedToClipboard = copied
         if let warning { fail(warning) }
         else if UserDefaults.standard.bool(forKey: "closeAfterTranscription") { hide() }
@@ -601,31 +550,18 @@ import IOKit.ps
         runPendingHistoryReprocess()
     }
 
-    private func hideImmediately() {
-        panel?.orderOut(nil)
-        Diagnostics.shared.record(.popupHidden)
-    }
-
     private func hide() {
         if session.stage != .idle { session.invalidate() }
         processing = nil
         if onACPower { warmSelected() }
-        if case .island = hud?.style, panel?.isVisible == true {
-            // Let the island retract into the notch before the panel goes away.
-            let work = DispatchWorkItem { [weak self] in self?.panelHide = nil; if self?.state == "idle" { self?.panel?.orderOut(nil) } }
-            panelHide = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
-        } else { panel?.orderOut(nil) }
+        popup.hide(animated: true)
     }
-    func refreshRecordingWindow() { if state != "idle" { showPanel() } else { panel?.orderOut(nil) } }
-    func resetRecordingWindowPosition() {
-        UserDefaults.standard.removeObject(forKey: RecordingPanelPlacement.key)
-        if let p = panel, p.isVisible, hud?.style == .mini, let origin = RecordingPanelPlacement.origin(for: p.frame.size) { p.setFrameOrigin(origin) }
-    }
-    func showPreviewState(_ previewState: String) { session = .preview(.init(rawValue: previewState) ?? .idle, generation: generation); message = "Microphone access is required."; showPanel() }
-    private func dismissPanel() {
-        panel?.orderOut(nil)
-        Diagnostics.shared.record(.popupHidden)
+    func refreshRecordingWindow() { showPanel() }
+    func resetRecordingWindowPosition() { popup.resetPosition() }
+    func showPreviewState(_ previewState: String) {
+        session = .preview(.init(rawValue: previewState) ?? .idle, generation: generation)
+        message = "Microphone access is required."
+        showPanel()
     }
     private var keepModelLoaded: Bool {
         UserDefaults.standard.object(forKey: "keepModelLoaded") as? Bool ?? true
@@ -651,47 +587,12 @@ import IOKit.ps
             self.fail(message)
         }
     }
-    private func preparePanel() {
-        if panel == nil {
-            let p = RecordingPanel(contentRect: NSRect(x: 0, y: 0, width: 400, height: 160), styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: true)
-            p.isFloatingPanel = true; p.level = NSWindow.Level(rawValue: 27); p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]; p.backgroundColor = .clear; p.isOpaque = false; p.hasShadow = false
-            // AppKit otherwise animates panel ordering for ~0.5 s, so a cancelled popup lingers.
-            p.animationBehavior = .none
-            p.onMoved = { center in RecordingPanelPlacement.save(center: center) }
-            let view = RecordingHUDView(frame: NSRect(x: 0, y: 0, width: 400, height: 160))
-            view.autoresizingMask = [.width, .height]
-            view.onCancel = { [weak self] in self?.cancel() }
-            p.contentView = view; panel = p; hud = view
-        }
-    }
     private func refreshHUD() {
-        guard let hud, panel?.isVisible == true else { return }
-        hud.apply(state: state, message: message, copied: copiedToClipboard, appearing: false)
+        popup.refresh(state: state, message: message, copiedToClipboard: copiedToClipboard)
     }
+
     private func showPanel() {
-        guard state != "idle" else { panel?.orderOut(nil); return }
-        let style = UserDefaults.standard.string(forKey: "recordingWindow") ?? "Mini"
-        if style == "None", state != "error" { panel?.orderOut(nil); return }
-        preparePanel()
-        guard let p = panel, let hud else { return }
-        let wasHiding = panelHide != nil
-        panelHide?.cancel(); panelHide = nil
-        let appearing = !p.isVisible || wasHiding
-        if style == "Island", let island = IslandMetrics.current() {
-            p.allowsDragging = false
-            if p.frame != island.panelFrame { p.setFrame(island.panelFrame, display: false) }
-            hud.setStyle(.island(island))
-        } else {
-            p.allowsDragging = true
-            let size = NSSize(width: 400, height: 160)
-            if !p.isVisible || hud.style != .mini || p.frame.size != size {
-                // Only position on appearance, so a window the user is dragging stays put.
-                if let origin = RecordingPanelPlacement.origin(for: size) { p.setFrame(NSRect(origin: origin, size: size), display: false) }
-            }
-            hud.setStyle(.mini)
-        }
-        hud.apply(state: state, message: message, copied: copiedToClipboard, appearing: appearing)
-        if !p.isVisible { p.alphaValue = 1; p.orderFrontRegardless(); Diagnostics.shared.record(.popupShown); LaunchTrace.mark("panel-ordered-front") }
+        popup.show(state: state, message: message, copiedToClipboard: copiedToClipboard)
     }
     func pruneHistory() { guard historyMigration == nil else { return }; let days = UserDefaults.standard.integer(forKey: "historyRetentionDays"); if days > 0, let cutoff = Calendar.current.date(byAdding: .day, value: -days, to: Date()) { let removed = history.filter { $0.date < cutoff }; deleteRecordings(removed); history.removeAll { $0.date < cutoff }; if !removed.isEmpty { saveHistory() } } }
     func refreshLoginStatus() { loginEnabled = SMAppService.mainApp.status == .enabled }
@@ -754,33 +655,23 @@ import IOKit.ps
             guard let name = item.audioFile, name == item.id.uuidString + ".wav" else { return nil }
             return name
         }
-        historyQueue.async { [self] in
-            for name in names {
-                historyPersistence.discardRecording(named: name)
-                if let id = UUID(uuidString: String(name.dropLast(4))) { preparedHistory.removeValue(forKey: id) }
-                try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
-            }
-        }
+        archive.delete(names, in: directory)
     }
+
+    private var historyFallback: URL? {
+        guard UserDefaults.standard.string(forKey: "historyFolder") != nil,
+              !CommandLine.arguments.contains("--ui-fixture"), !isTestAudio else { return nil }
+        return ModelStore.directory.deletingLastPathComponent()
+    }
+
     private func saveHistory() {
-        let snapshot = history, url = historyURL
-        let fallback = ModelStore.directory.deletingLastPathComponent()
-        let configured = UserDefaults.standard.string(forKey: "historyFolder") != nil && !CommandLine.arguments.contains("--ui-fixture") && !isTestAudio
-        historyQueue.async { [self] in persistHistory(snapshot, url: url, fallback: configured ? fallback : nil) }
-    }
-    // Runs on historyQueue, including serialization and retryable recording writes.
-    nonisolated private func persistHistory(_ snapshot: [HistoryEntry], url: URL, fallback: URL?) {
-        var entries = snapshot
-        for index in entries.indices {
-            if let prepared = preparedHistory[entries[index].id] {
-                entries[index].segments = prepared.segments; entries[index].waveform = prepared.waveform
-            }
+        archive.save(history, to: historyURL, fallback: historyFallback) { [weak self] result in
+            self?.historySaved(result)
         }
-        let result: (folder: URL, fellBack: Bool, error: Error?)
-        do { result = historyPersistence.save(try JSONEncoder().encode(entries), in: url.deletingLastPathComponent(), fallback: fallback) }
-        catch { result = (url.deletingLastPathComponent(), false, error) }
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
+    }
+
+    private func historySaved(_ result: HistoryArchive.SaveResult) {
+            let url = result.url
             let changedFolder = result.fellBack && UserDefaults.standard.string(forKey: "historyFolder") == url.deletingLastPathComponent().path
             if changedFolder { UserDefaults.standard.removeObject(forKey: "historyFolder") }
             Diagnostics.shared.record(result.error == nil ? .historySaved : .historyFailed)
@@ -789,7 +680,6 @@ import IOKit.ps
                 self.historyWarning = prefix + "History could not be saved: \(error.localizedDescription). It will be retried on the next save."
             } else if changedFolder { self.historyWarning = "History folder unavailable. Using Application Support instead." }
             else if !result.fellBack && self.historyWarning?.contains("History could not be saved:") == true { self.historyWarning = nil }
-        }
     }
     func importLocalModel(engine: String = "whisper", version: String = "") {
         let panel = NSOpenPanel(); panel.canChooseDirectories = engine != "whisper"; panel.canChooseFiles = true; panel.allowsMultipleSelection = false
@@ -920,7 +810,7 @@ import IOKit.ps
     }
     func finishQuit() async {
         await audioDucking.waitForRestoration()
-        await withCheckedContinuation { continuation in historyQueue.async { continuation.resume() } }
+        await archive.flush()
         await downloadTask?.value
     }
 
@@ -936,8 +826,6 @@ import IOKit.ps
     }
 
 }
-struct HistoryEntry: Codable, Identifiable { var id = UUID(); var text: String; let date: Date; var audioFile: String? = nil; var inputName: String? = nil; var modelName: String? = nil; var recordingDuration: Double? = nil; var processingDuration: Double? = nil; var mode: String? = nil; var segments: [RecordingSegment]? = nil; var waveform: [Float]? = nil }
-
 extension AppController: AVAudioPlayerDelegate {
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) { Task { @MainActor in self.playingHistoryID = nil } }
 }

@@ -128,6 +128,11 @@ public final class TranscriptionService: TranscriptionServicing {
     ) async throws -> String {
         switch purpose {
         case .history:
+            // Reuse an idle resident helper. A concurrent live request must keep
+            // independent cancellation and must never wait behind history work.
+            if liveUses == 0, loaded == configuration, phase == .idle || phase == .done {
+                return try await transcribe(audio, using: configuration, purpose: .live)
+            }
             return try await transcribeHistory(audio, configuration: configuration)
         case .live:
             liveUses += 1

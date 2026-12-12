@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+"""Fail at the boundary where a new dependency or duplicate owner is introduced."""
+from pathlib import Path
+import re
+
+sources = Path('Sources')
+app = sources/'LightTTS'
+runtime = sources/'LightTTSRuntime'
+for path in runtime.rglob('*.swift'):
+    imports = set(re.findall(r'\bimport\s+(\w+)', path.read_text()))
+    allowed = {'Foundation'}
+    if path == runtime/'Insertion/TranscriptPasteboardItem.swift':
+        allowed.add('AppKit')
+    if imports - allowed:
+        raise SystemExit(f'{path}: platform imports belong in the native bridge')
+
+def forbid(path, patterns):
+    for pattern in patterns:
+        if re.search(pattern, path.read_text()):
+            raise SystemExit(f'{path}: unexpected ownership of {pattern}')
+
+forbid(app/'AppController.swift', [
+    'AVAudioEngine\\(', 'NSPanel\\(', 'RecordingPanel\\(', 'NSPasteboard',
+    'HistoryPersistence\\(', 'nonisolated\\(unsafe\\)', 'pushOwnsRecording', 'mouseOwnsRecording',
+    r'\bgeneration\s*\+=', r'\bstate\s*=\s*"',
+])
+for path in (app/'Views').rglob('*.swift'):
+    forbid(path, [r'InputDevice\.(available|systemDefault)', r'AudioUnit(Set|Get)Property',
+                  r'\bHelperEngine\(', r'\bHistoryPersistence\('])
+forbid(runtime/'Support/Diagnostics.swift', [
+    r'\brecord\([^)]*\b(String|Data|Error|URL|Any)\b', 'UserDefaults', 'ProcessInfo',
+    r'\b(print|NSLog|fputs)\(',
+])
+print('PASS native boundaries, single lifecycle owner and diagnostic input types')

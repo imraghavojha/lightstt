@@ -28,10 +28,14 @@ jobs:
       - run: scripts/portable.sh
       - run: scripts/check-format.sh
       - run: Tests/LightTTSTests/run-checks.sh
-      - run: swift build
+      - id: build
+        run: swift build
       - run: swift test
       - run: scripts/ci-inference.sh
-      - run: LIGHTTTS_TEST_ADHOC=1 scripts/build-app.sh
+      - if: always() && steps.build.outcome == 'success'
+        run: scripts/voice-control.sh
+      - if: always() && steps.build.outcome == 'success'
+        run: LIGHTTTS_TEST_ADHOC=1 scripts/build-app.sh
   release-pair:
     if: contains(github.event.head_commit.message, '[measure]')
     runs-on: macos-26

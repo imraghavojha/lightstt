@@ -45,7 +45,8 @@ with tempfile.TemporaryDirectory(prefix='lighttts-transcription-') as temp:
         words = re.findall(r'\w+', result.get('text', '').lower())
         expected = 'the quick brown fox jumps over the lazy dog'.split()
         if not any(words[i:i + len(expected)] == expected for i in range(len(words))):
-            raise RuntimeError("Incomplete sentence")
+            mismatches = [i for i, word in enumerate(expected) if words[i:i+1] != [word]]
+            raise RuntimeError(f"Incomplete sentence. Word count {len(words)}, differing positions {mismatches}")
         print('Whisper Tiny EN: complete sentence passed')
         process.stdin.close()
         process.wait(timeout=10)

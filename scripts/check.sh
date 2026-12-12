@@ -8,3 +8,4 @@ swift test
 scripts/test-audio-processing.sh
 Tests/LightTTSTests/run-checks.sh
 scripts/ci-inference.sh
+scripts/voice-control.sh
