@@ -8,7 +8,7 @@ verification=886c66ec04aaa6634c20a275f1dae2ed187683f4
 previous=b2012aa8b7b4486831ee4e6dcfe49cc6db526b74
 export LAB_CLOSE=true
 case "$1" in
-    census) names=(candidate); revisions=(HEAD); export LAB_VISIBLE=1 LAB_CLOSE=false LAB_CENSUS=1 ;;
+    census) names=(twin candidate); revisions=(199e26b88cebedf47cce2b3f3532fd810719aa52 HEAD); export LAB_VISIBLE=1 LAB_CLOSE=false LAB_CENSUS=1 ;;
     confirmation) names=(main candidate); revisions=("$base" HEAD); export LAB_VISIBLE=1 LAB_CLOSE=false ;;
     series) names=(main candidate); revisions=("$base" HEAD); export LAB_VISIBLE=1 LAB_SERIES=2 ;;
     flip) names=(candidate main); revisions=(HEAD "$base"); export LAB_VISIBLE=1 ;;

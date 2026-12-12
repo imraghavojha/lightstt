@@ -72,6 +72,16 @@ final class RecordingHUDTests: XCTestCase {
             hud.didHide()
             XCTAssertNil(spinner.animation(forKey: "spin"))
             XCTAssertNil(meter.animation(forKey: "path"))
+            XCTAssertEqual(hud.accessibilityLabel(), "Idle")
+            hud.apply(state: "error", message: "Error details", copied: false, appearing: true)
+            hud.didHide()
+            XCTAssertEqual(hud.accessibilityLabel(), "Idle")
+            XCTAssertEqual(label.stringValue, "")
+            XCTAssertNil(label.toolTip)
+            hud.apply(state: "recording", message: "", copied: false, appearing: true)
+            hud.setSignal(.silent)
+            hud.didHide()
+            XCTAssertEqual(meter.strokeColor, NSColor.white.cgColor)
         }
         XCTAssertEqual(cancels, 3)
     }
