@@ -88,8 +88,17 @@ import LightTTSRuntime
                 name: NSApplication.didChangeScreenParametersNotification, object: nil)
         }
     }
+    // Restart the appearance animation while keeping the same panel in its
+    // Space. Suppress partial refreshes from the two synchronous state changes.
+    private var restarting = false
+    func presentConfirmation(_ present: () -> Void) {
+        restarting = true
+        defer { restarting = false }
+        if visible { hud?.didHide() }
+        present()
+    }
     func refresh(state: String, message: String, copiedToClipboard: Bool) {
-        guard visible, let hud else { return }
+        guard !restarting, visible, let hud else { return }
         hud.apply(state: state, message: message, copied: copiedToClipboard, appearing: false)
     }
     func show(state: String, message: String, copiedToClipboard: Bool) {
@@ -108,7 +117,7 @@ import LightTTSRuntime
         let wasHiding = panelHide != nil
         panelHide?.cancel()
         panelHide = nil
-        let appearing = !p.isVisible || wasHiding
+        let appearing = !p.isVisible || wasHiding || restarting
         if style == "Island", let island = IslandMetrics.current() {
             p.allowsDragging = false
             if p.frame != island.panelFrame { p.setFrame(island.panelFrame, display: false) }
@@ -116,7 +125,7 @@ import LightTTSRuntime
         } else {
             p.allowsDragging = true
             let size = NSSize(width: 400, height: 160)
-            if !p.isVisible || hud.style != .mini || p.frame.size != size {
+            if restarting || !p.isVisible || hud.style != .mini || p.frame.size != size {
                 // Only position on appearance, so a window the user is dragging stays put.
                 if let origin = RecordingPanelPlacement.origin(for: size) {
                     p.setFrame(NSRect(origin: origin, size: size), display: false)

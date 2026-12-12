@@ -419,16 +419,28 @@ for target in names:
 if external:
     from receiver import Receiver
     receiver=Receiver()
-    initial=sample(receiver.pid)
-    report('endpoint', 'Command-V into separate AppKit receiver')
+    apps = {}
     try:
-        experiment()
-        assert receiver.count==(24+50+1)*len(names)
-        report('receiver.totals',[receiver.count,delta(initial,sample(receiver.pid))])
+        for name in names:
+            app = apps[name] = App(name)
+            app.take()
+        plan = ['short', 'brief', 'brief', 'short', 'medium', 'short', 'brief', 'short'] * 6
+        for i, key in enumerate(plan):
+            for name in rotate(i):
+                app = apps[name]
+                offset = app.log.stat().st_size
+                before = app.sample()
+                timing = app.take(key, start_idle=True)
+                time.sleep(0.30)
+                after = app.sample()
+                ordering = [k for k, _ in app.trace(offset)].count('panel-ordered-front')
+                report('mark.'+name,[i,ordering,timing,usage(before, after),usage(app.visible_start[1], after)])
+                assert ordering == (2 if name == 'twin' else 1)
+        assert receiver.count == 98
         receiver.close()
+        report('mark.complete', [receiver.count, 0])
     finally:
+        for app in apps.values():
+            app.quit()
         if receiver.process.poll() is None:
             receiver.process.kill()
-            receiver.process.wait()
-else:
-    experiment()

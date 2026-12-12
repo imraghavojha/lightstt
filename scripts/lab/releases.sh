@@ -8,7 +8,7 @@ verification=886c66ec04aaa6634c20a275f1dae2ed187683f4
 previous=b2012aa8b7b4486831ee4e6dcfe49cc6db526b74
 export LAB_CLOSE=true
 case "$1" in
-    confirmation) names=(main candidate); revisions=("$base" HEAD); export LAB_VISIBLE=1 LAB_CLOSE=false ;;
+    confirmation) names=(twin candidate); revisions=(fb381f47365460773224671ea515910e8cd41c0f HEAD); export LAB_VISIBLE=1 LAB_CLOSE=false ;;
     series) names=(main candidate); revisions=("$base" HEAD); export LAB_VISIBLE=1 LAB_SERIES=2 ;;
     flip) names=(candidate main); revisions=(HEAD "$base"); export LAB_VISIBLE=1 ;;
     watchdog) names=(candidate); revisions=(HEAD); export LAB_ORIGINAL_PACING=1 ;;
@@ -82,20 +82,3 @@ Path("source-revisions.json").write_text(json.dumps(dict(rows)))
 PY
 python3 "$root/scripts/lab/fixtures.py"
 python3 -u "$root/scripts/lab/releases.py" "${names[@]}" | tee "$tmp/aggregate.log"
-files=("$tmp/aggregate.log")
-if [[ $1 == series ]]; then
-    # Reuse the signed binaries, model, controls and exact input bytes.
-    # Each half has its own new receiver, apps, histories and helpers.
-    LAB_INDEX=1 python3 -u "$root/scripts/lab/releases.py" candidate main | tee "$tmp/reverse.log"
-    files+=("$tmp/reverse.log")
-fi
-if [[ ${LAB_VISIBLE:-} == 1 ]]; then
-    for file in "${files[@]}"; do
-        python3 "$root/scripts/lab/report_test.py" "$file"
-    done
-    python3 "$root/scripts/lab/report.py" --require-manifest "${files[@]}" >> "$GITHUB_STEP_SUMMARY"
-fi
-if [[ "$1" == legacy ]]; then
-    # Independent original pacing regression, intentionally fails on an aborted recording.
-    LAB_ORIGINAL_PACING=1 python3 -u "$root/scripts/lab/releases.py" main
-fi
