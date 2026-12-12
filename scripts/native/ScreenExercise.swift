@@ -12,10 +12,15 @@ extension MenuBarController {
         }
         func click(_ title: String) {
             menuNeedsUpdate(menu)
-            let index = menu.indexOfItem(withTitle: title)
-            precondition(index >= 0, "missing menu item")
+            stage("step-menu-built")
+            guard let index = menu.items.firstIndex(where: { item in
+                let displayed = item.attributedTitle?.string ?? item.title
+                return displayed.split(separator: "\t").first.map(String.init) == title
+            }) else { preconditionFailure("missing menu item") }
+            stage("step-found")
             precondition(menu.item(at: index)?.isEnabled == true)
             menu.performActionForItem(at: index)
+            stage("step-clicked")
         }
         func record() {
             let before = DispatchTime.now().uptimeNanoseconds
@@ -46,12 +51,14 @@ extension MenuBarController {
         await settle()
         stage("after-repeats")
         await settle(100)
+        stage("step-start")
         click("Start Recording")
         await settle(180)
         precondition(app.recordingPanelVisible && app.state == "recording")
         NSWorkspace.shared.notificationCenter.post(
             name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
         precondition(app.recordingPanelVisible && app.state == "recording")
+        stage("step-cancel")
         click("Cancel Recording")
         await settle()
         precondition(app.state == "idle" && !app.recordingPanelVisible)
@@ -77,6 +84,6 @@ extension MenuBarController {
         precondition(app.state == "idle")
         stage("end")
         await settle(200)
-        NSApp.terminate(nil)
+        RunLoop.main.perform { MainActor.assumeIsolated { NSApp.terminate(nil) } }
     }
 }

@@ -17,6 +17,7 @@ for i in range(3):
             env=settings, stdout=subprocess.PIPE, stderr=stderr, bufsize=0) as app:
             times = []
             observed = []
+            step = None
             while True:
                 if not select.select([app.stdout], [], [], 20)[0]:
                     app.kill()
@@ -27,13 +28,16 @@ for i in range(3):
                 if not line.startswith(b'PATH '):
                     continue
                 name = line.split()[1].decode()
+                if name.startswith('step-'):
+                    step = name
+                    continue
                 if name.startswith('record-'):
                     times.append(int(name.split('-')[1]) / 1e6)
                     continue
                 records[policy+'.'+name].append(sample(app.pid))
                 observed.append(name)
                 report(policy+'.'+name+'.'+str(i), rounded(records[policy+'.'+name][-1]))
-            assert app.wait(timeout=5) == 0, 'UI flow crashed after ' + str(observed[-1:])
+            assert app.wait(timeout=5) == 0, 'UI flow crashed after ' + str((observed[-1:], step, app.returncode))
             assert len(times) == 13 and observed == ['ready', 'active', 'after-cancel', 'after-repeats',
                 'menu', 'settings-0', 'closed-0', 'settings-1', 'closed-1', 'settings-2', 'closed-2', 'end']
             records[policy + '.first_ms'].append(times[:1])
