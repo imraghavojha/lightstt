@@ -1,6 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 [[ $RUNNER_ENVIRONMENT == github-hosted && "$GITHUB_ACTIONS" == true && $(uname -m) == arm64 ]]
+if [[ ${1:-} == sound ]]; then export SLICE=sound; fi
 tmp=$(mktemp -d)
 root="$PWD"
 src="$tmp/source"
@@ -11,6 +12,7 @@ clang -O2 -fobjc-arc -dynamiclib -framework Foundation scripts/lab/resources.m -
 cp scripts/lab/resources.py scripts/regions/probe.py "$tmp"
 python3 scripts/regions/probe.py "$src"
 for mode in speed size; do
+    if [[ ${SLICE:-} == sound && $mode == size ]]; then break; fi
     opts=()
     if [[ $mode == size ]]; then opts=(-Xswiftc -Osize); fi
     if [[ $mode == speed ]]; then
