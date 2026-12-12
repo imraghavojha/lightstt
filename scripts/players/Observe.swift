@@ -120,7 +120,7 @@ enum Observe {
         var errors = 0
         for code: Character in [
             "a", "d", "p", "u", "t", "s", "r", "e", "i", "j", "n", "v", "z", "m", "k", "b", "c",
-            "w", "o", "h", "g", "y", "a",
+            "w", "o", "h", "g", "y", "x", "a",
         ] {
             var paused = 0
             var resumed = 0
@@ -150,7 +150,7 @@ enum Observe {
             let changed = !expectedFailure && !["p", "o", "h"].contains(code)
             let shouldResume =
                 changed
-                && !["u", "t", "s", "v", "z", "m", "k", "b", "c", "w", "g", "y"].contains(code)
+                && !["u", "t", "s", "v", "z", "m", "k", "b", "c", "w", "g", "y", "x"].contains(code)
             let paired = code == "a" ? processes - 1 : 0
             let requested = shouldResume ? 1 : 0
             let restored = shouldResume && code != "j" ? 1 : 0

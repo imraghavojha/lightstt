@@ -266,6 +266,24 @@ for changesPlayer in [false, true] {
     precondition(player.pauses == ["first"] && waits == 1)
     player.onPause = nil
 }
+// An item can change during either transport read, with state still
+// paused and without a distributed notification.
+for edge in 1...2 {
+    let player = FakePlayers(), gate = MediaGate()
+    player.states["first"] = "playing"
+    let controller = PlayerMediaController(players: player, gate: gate)
+    gate.setOperation(gate.start())
+    let held = try controller.pausePlaying()
+    gate.stop()
+    var reads = 0
+    player.onState = {
+        reads += 1
+        if reads == edge { player.invalidated.insert("first") }
+    }
+    precondition(controller.resume(held).isEmpty)
+    precondition(reads >= edge && player.resumes.isEmpty, "resumed a replacement item on transport read")
+    player.onState = nil
+}
 print("Delayed pause readback and player replacement checks passed")
 
 for permission in [false, true] {
