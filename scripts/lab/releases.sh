@@ -8,6 +8,7 @@ verification=886c66ec04aaa6634c20a275f1dae2ed187683f4
 previous=b2012aa8b7b4486831ee4e6dcfe49cc6db526b74
 export LAB_CLOSE=true
 case "$1" in
+    launches) names=(twin candidate); revisions=(HEAD HEAD); export LAB_VISIBLE=1 LAB_CLOSE=false ;;
     confirmation) names=(main candidate); revisions=("$base" HEAD); export LAB_VISIBLE=1 LAB_CLOSE=false ;;
     series) names=(main candidate); revisions=("$base" HEAD); export LAB_VISIBLE=1 LAB_SERIES=2 ;;
     flip) names=(candidate main); revisions=(HEAD "$base"); export LAB_VISIBLE=1 ;;
@@ -54,6 +55,11 @@ for i in "${!names[@]}"; do
         echo inherited > "$tmp/$name.policy"
     fi
     python3 scripts/lab/observe.py "$src"
+    cp scripts/lab/LaunchBridge.swift "$src/Sources/LightTTS/"
+    sed -i '' 's/@MainActor static func main() {/@MainActor static func main() { LaunchBridge.install()/' "$src/Sources/LightTTS/LightTTSApp.swift"
+    sed -i '' '/var environment = ProcessInfo.processInfo.environment/a\
+        environment.removeValue(forKey: "MallocSpaceEfficient")
+' "$src/Sources/LightTTS/Platform/macOS/Transcription/HelperLauncher.swift"
     app="$tmp/$name.app"
     LIGHTTTS_APP_OUTPUT="$app" LIGHTTTS_TEST_ADHOC=1 "$src/scripts/build-app.sh"
     if /usr/libexec/PlistBuddy -c 'Print :LightTTSRevision' "$app/Contents/Info.plist" &>/dev/null; then
@@ -62,6 +68,10 @@ for i in "${!names[@]}"; do
     fi
     domain="com.lighttts.measure.$name"
     /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $domain" "$app/Contents/Info.plist"
+    /usr/libexec/PlistBuddy -c "Add :LSEnvironment dict" -c "Add :LSEnvironment:LAB_HOSTED_APP string 1" "$app/Contents/Info.plist"
+    if [[ "$name" == candidate ]]; then
+        /usr/libexec/PlistBuddy -c "Add :LSEnvironment:MallocSpaceEfficient string 1" "$app/Contents/Info.plist"
+    fi
     codesign --force --deep --sign - "$app"
     codesign --verify --deep --strict "$app"
     if [[ ${LAB_VISIBLE:-} == 1 ]]; then

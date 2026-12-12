@@ -121,9 +121,8 @@ class App:
             env['LAB_RECEIVER_PID'] = str(receiver.pid)
         self.launch = clock()
         with self.log.open('xb') as file:
-            self.process = subprocess.Popen([f'./{name}.app/Contents/MacOS/LightTTS',
-                '-modelIdleTimeoutSeconds', '300', '-soundEffects', 'Off'],
-                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=file, env=env)
+            from ls_bridge import Launched
+            self.process = Launched(name, self.folder, env)
         self.until(self.marker.exists, 'launch', 40)
         self.ready = (clock() - self.launch) * 1000
 
