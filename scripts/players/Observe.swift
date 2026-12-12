@@ -170,6 +170,36 @@ enum Observe {
             report(name, counts + active + end + other + otherEnd)
             if !ok { errors += 1 }
         }
+        // The first Stop is still queued when the next Start arrives.
+        // Simulate a Play between takes, then a manual pause during
+        // track lookup. The player sends no notifications on either edge.
+        for replacement in [false, true] {
+            first.command("n")
+            second.command("p")
+            gate.setOperation(gate.start())
+            try session.begin()
+            let held = first.command("?")
+            let stopped = gate.stop()
+            let next = gate.start()
+            gate.setOperation(stopped)
+            session.end()
+            let deferred = first.command("?")
+            first.command("o")
+            if replacement { first.command("v") }
+            gate.setOperation(next)
+            try session.begin()
+            let user = first.command("?")
+            gate.setOperation(gate.stop())
+            session.end()
+            session.end()
+            let end = first.command("?")
+            let ok =
+                held[0] == 0 && held[1] == 1 && deferred[2] == 0
+                && user[0] == 0 && user[1] == 0 && end[0] == 0
+                && end[1] == 0 && end[2] == 0 && end[4] == 0
+            report("handoff", [ok ? 1 : 0, replacement ? 1 : 0] + held + deferred + user + end)
+            if !ok { errors += 1 }
+        }
         return errors == 0 ? 0 : 43
     }
     static func main() {

@@ -66,6 +66,7 @@ private final class ManualTransport: PlayerControlling {
     var commands = [String]()
     var onItemLookup: (() -> Void)?
     var onVerification: (() -> Void)?
+    var lostReply: (() -> Void)?
     func runningPlayers() -> [String] { ["direct"] }
     func authorized(_ player: String) -> Bool { true }
     func state(_ player: String) -> String? { playback }
@@ -81,6 +82,10 @@ private final class ManualTransport: PlayerControlling {
     }
     func resume(_ player: String) -> Bool {
         commands.append("play")
+        if let lostReply {
+            lostReply()
+            return false
+        }
         playback = "playing"
         return true
     }
@@ -113,6 +118,8 @@ private func checkManualChanges() throws {
 
 func checkMediaScenarios() throws {
     try checkManualChanges()
+    try checkRestartAfterManualPause()
+    try checkLostReplyDuringRestart()
     for value: Any in ["", "0", NSNumber(value: 0), NSNull(), ["ignored"]] {
         let metadata: NSDictionary = [
             "kMRMediaRemoteNowPlayingInfoUniqueIdentifier": value, "title": "test",
@@ -292,4 +299,57 @@ private func checkRemoteHandoff() throws {
         precondition(resumed == (play ? 1 : 0) && player.playing == play)
         precondition(player.observer == nil)
     }
+}
+
+/// Stop was queued before the next Start. We saw the old player playing
+/// again, and the user paused it before our second command. Notifications
+/// can be missing. Its old pause claim must not authorize a later Play.
+private func checkRestartAfterManualPause() throws {
+    for transition in ["playing", "stopped"] {
+        let gate = MediaGate()
+        let player = ManualTransport()
+        let session = MediaPauseSession(
+            controller: PlayerMediaController(players: player, gate: gate))
+        gate.setOperation(gate.start())
+        try session.begin()
+        precondition(player.commands == ["pause"] && player.playback == "paused")
+        let stop = gate.stop()
+        let next = gate.start()
+        gate.setOperation(stop)
+        session.end()
+        player.playback = transition
+        player.onItemLookup = { [unowned player] in player.playback = "paused" }
+        gate.setOperation(next)
+        try session.begin()
+        player.playback = "paused"
+        gate.setOperation(gate.stop())
+        session.end()
+        session.end()
+        precondition(
+            player.commands == ["pause"] && player.playback == "paused",
+            "reused a superseded pause after rapid restart")
+    }
+}
+
+private func checkLostReplyDuringRestart() throws {
+    let gate = MediaGate()
+    let player = ManualTransport()
+    let controller = PlayerMediaController(players: player, gate: gate)
+    let session = MediaPauseSession(controller: controller)
+    var failures = 0
+    controller.onUnconfirmedResume = { failures += 1 }
+    gate.setOperation(gate.start())
+    try session.begin()
+    var next = 0
+    player.lostReply = { next = gate.start() }
+    gate.setOperation(gate.stop())
+    session.end()
+    player.lostReply = nil
+    gate.setOperation(next)
+    try session.begin()
+    gate.setOperation(gate.stop())
+    session.end()
+    precondition(
+        player.commands == ["pause", "play"] && failures == 1,
+        "issued a second Play after a lost reply")
 }
