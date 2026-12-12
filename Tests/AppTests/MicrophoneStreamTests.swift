@@ -64,3 +64,78 @@ final class MicrophoneStreamTests: XCTestCase {
         XCTAssertTrue(pcm.isEmpty)
     }
 }
+
+extension MicrophoneStreamTests {
+    func testCanonicalBypassAndDelayedLargePacketsShareOneOrderedStream() throws {
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1))
+        let stream = try XCTUnwrap(MicrophoneStream(format))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 8192))
+        let data = try XCTUnwrap(buffer.floatChannelData?[0])
+        var expected = [Float]()
+        var pcm = [Float]()
+        for frames in [7, 512, 1024, 113, 4800, 1, 128, 8192, 1024, 31] {
+            buffer.frameLength = AVAudioFrameCount(frames)
+            for i in 0..<frames {
+                data[i] = Float((expected.count &* 31) % 8191) / 8192
+                expected.append(data[i])
+            }
+            let start = pcm.count
+            let meter = stream.receive(buffer, into: &pcm)
+            if let meter {
+                let rms = sqrt(pcm[start...].reduce(0) { $0 + $1 * $1 } / Float(pcm.count - start))
+                XCTAssertEqual(meter, min(1, rms * 8), accuracy: 0.0001)
+            }
+        }
+        stream.finish(into: &pcm)
+        stream.finish(into: &pcm)
+        XCTAssertFalse(stream.failed)
+        XCTAssertEqual(pcm.count, expected.count)
+        XCTAssertTrue(pcm.elementsEqual(expected))
+    }
+
+    func testBadBufferPreservesOnlyVerifiedPrefix() throws {
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1))
+        for corrupt in [Float.nan, Float.infinity, -Float.infinity] {
+            let stream = try XCTUnwrap(MicrophoneStream(format))
+            let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 512))
+            let data = try XCTUnwrap(buffer.floatChannelData?[0])
+            data.update(repeating: 0.05, count: 512)
+            buffer.frameLength = 512
+            var pcm = [Float]()
+            let level = try XCTUnwrap(stream.receive(buffer, into: &pcm))
+            XCTAssertEqual(level, 0.4, accuracy: 0.0001)
+            data[17] = corrupt
+            XCTAssertNil(stream.receive(buffer, into: &pcm))
+            stream.finish(into: &pcm)
+            XCTAssertTrue(stream.failed)
+            XCTAssertTrue(pcm.count == 512 && pcm.allSatisfy { $0 == 0.05 })
+        }
+    }
+
+    func testOddBluetoothAndHardwarePacketsPreserveEndpoints() throws {
+        for rate in [8000, 16000, 24000, 32000, 44100, 48000, 96000] {
+            for packet in [113, 4800] {
+                let format = try XCTUnwrap(
+                    AVAudioFormat(standardFormatWithSampleRate: Double(rate), channels: 1))
+                let stream = try XCTUnwrap(MicrophoneStream(format))
+                let buffer = try XCTUnwrap(
+                    AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(packet)))
+                let data = try XCTUnwrap(buffer.floatChannelData?[0])
+                var pcm: [Float] = []
+                var remaining = rate
+                while remaining > 0 {
+                    let count = min(remaining, packet)
+                    buffer.frameLength = AVAudioFrameCount(count)
+                    data.update(repeating: remaining == rate ? 0.2 : -0.2, count: count)
+                    _ = stream.receive(buffer, into: &pcm)
+                    remaining -= count
+                }
+                stream.finish(into: &pcm)
+                XCTAssertFalse(stream.failed)
+                XCTAssertEqual(pcm.count, 16000)
+                XCTAssertGreaterThan(pcm.prefix(120).max() ?? 0, 0.1)
+                XCTAssertLessThan(pcm.suffix(120).min() ?? 0, -0.1)
+            }
+        }
+    }
+}

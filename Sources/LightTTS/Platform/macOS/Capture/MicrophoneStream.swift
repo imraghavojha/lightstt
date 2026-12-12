@@ -1,8 +1,11 @@
 import AVFoundation
+import Accelerate
 
 /// One converter per hardware stream. The audio tap and stop boundary serialize access.
 /// Reuse the scratch buffer and drain the resampler's delayed frames exactly once.
 final class MicrophoneStream {
+    private let format: AVAudioFormat
+    private var direct: Bool
     private let converter: AVAudioConverter
     private var output: AVAudioPCMBuffer
     private var received = false
@@ -16,17 +19,30 @@ final class MicrophoneStream {
             let converter = AVAudioConverter(from: format, to: target),
             let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: 2048)
         else { return nil }
+        self.format = format
+        direct =
+            format.commonFormat == .pcmFormatFloat32 && format.sampleRate == 16000
+            && format.channelCount == 1 && !format.isInterleaved
         self.converter = converter
         self.output = output
     }
 
     func receive(_ buffer: AVAudioPCMBuffer, into samples: inout [Float]) -> Float? {
         guard !finished, !failed, buffer.frameLength > 0 else { return nil }
-        guard buffer.format == converter.inputFormat else {
+        guard buffer.format == format else {
             failed = true
             return nil
         }
-        let capacity = ceil(Double(buffer.frameLength) * 16000 / buffer.format.sampleRate) + 128
+        // Even a nominally identical converter may stage a large callback
+        // across two meter updates. Once buffering starts, stay on that path
+        // through Stop so later callbacks can never overtake delayed audio.
+        if buffer.frameLength > 1024 { direct = false }
+        received = true
+        if direct, let data = buffer.floatChannelData?[0] {
+            return append(data, count: Int(buffer.frameLength), into: &samples)
+        }
+        direct = false
+        let capacity = ceil(Double(buffer.frameLength) * 16000 / format.sampleRate) + 128
         if capacity > Double(output.frameCapacity) {
             guard capacity < Double(UInt32.max),
                 let larger = AVAudioPCMBuffer(
@@ -37,21 +53,35 @@ final class MicrophoneStream {
             }
             output = larger
         }
-        received = true
-        let start = samples.count
-        convert(buffer, into: &samples)
-        guard samples.count > start else { return nil }
-        let sum = samples[start...].reduce(Float.zero) { $0 + $1 * $1 }
-        return min(1, sqrt(sum / Float(samples.count - start)) * 8)
+        return convert(buffer, into: &samples)
     }
 
     func finish(into samples: inout [Float]) {
         guard !finished, !failed, received else { return }
         finished = true
-        convert(nil, into: &samples)
+        if !direct { _ = convert(nil, into: &samples) }
     }
 
-    private func convert(_ input: AVAudioPCMBuffer?, into samples: inout [Float]) {
+    static func meter(_ data: UnsafePointer<Float>, count: Int) -> Float {
+        var rms: Float = 0
+        vDSP_rmsqv(data, 1, &rms, vDSP_Length(count))
+        return rms
+    }
+
+    private func append(_ data: UnsafePointer<Float>, count: Int, into samples: inout [Float])
+        -> Float?
+    {
+        guard count > 0 else { return nil }
+        let rms = Self.meter(data, count: count)
+        guard rms.isFinite else {
+            failed = true
+            return nil
+        }
+        samples.append(contentsOf: UnsafeBufferPointer(start: data, count: count))
+        return min(1, rms * 8)
+    }
+
+    private func convert(_ input: AVAudioPCMBuffer?, into samples: inout [Float]) -> Float? {
         var supplied = false
         var error: NSError?
         output.frameLength = 0
@@ -70,8 +100,8 @@ final class MicrophoneStream {
         }
         guard error == nil, status != .error, let data = output.floatChannelData?[0] else {
             failed = true
-            return
+            return nil
         }
-        samples.append(contentsOf: UnsafeBufferPointer(start: data, count: Int(output.frameLength)))
+        return append(data, count: Int(output.frameLength), into: &samples)
     }
 }

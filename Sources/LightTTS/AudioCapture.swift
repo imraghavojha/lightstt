@@ -115,7 +115,7 @@ final class AudioCapture: @unchecked Sendable {
         guard active else { lock.unlock(); return }
         samples.append(contentsOf: chunk)
         lock.unlock()
-        let rms = sqrt(chunk.reduce(Float(0)) { $0 + $1 * $1 } / Float(max(chunk.count, 1)))
+        let rms = MicrophoneStream.meter(chunk.baseAddress!, count: chunk.count)
         onLevel(min(1, rms * 8))
     }
     var isActive: Bool { lock.lock(); defer { lock.unlock() }; return active }
