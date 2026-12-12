@@ -1,0 +1,59 @@
+name: LightSTT verification
+on:
+  push:
+    branches: [cloud/lightstt-verification]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lightstt-verify-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  portable:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: bash scripts/check-portable.sh
+
+  mac:
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Record toolchain and check for hosted virtual inputs without recording
+        run: |
+          sw_vers
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+          swift --version
+          system_profiler SPAudioDataType | awk '/Input Channels:/ {n++} END {print "Input devices:",n+0}'
+      - name: Build and test with locked dependencies
+        run: |
+          swift build --disable-automatic-resolution
+          swift test --disable-automatic-resolution
+          bash scripts/test-audio-processing.sh
+      - name: Write speech to a file and test mocked providers
+        run: |
+          say -v Samantha -o "$RUNNER_TEMP/fox.aiff" 'The quick brown fox jumps over the lazy dog.'
+          afconvert "$RUNNER_TEMP/fox.aiff" "$RUNNER_TEMP/fox.wav" -f WAVE -d LEI16@16000 -c 1
+          shasum -a 256 "$RUNNER_TEMP/fox.wav"
+          python3 scripts/test-helper-cloud.py "$(swift build --show-bin-path)/LightTTSEngine" "$RUNNER_TEMP/fox.wav"
+      - name: Test Whisper Tiny EN with the release helper
+        env:
+          LIGHTSTT_REQUIRE_MODEL: '1'
+          LIGHTSTT_WARM_RUNS: '30'
+        run: |
+          "$(swift build --show-bin-path)/lighttts-cli" download whisper-tiny.en
+          swift build --disable-automatic-resolution -c release --product LightTTSEngine
+          engine="$(swift build -c release --show-bin-path)/LightTTSEngine"
+          python3 scripts/test-helper-transcription.py "$engine" "$RUNNER_TEMP/fox.wav"
