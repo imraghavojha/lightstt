@@ -1,7 +1,7 @@
 name: Apple Silicon experiments
 on:
   push:
-    branches: [cloud/lightstt-lab-dec12, cloud/lightstt-encoder-dec12, cloud/lightstt-native-dec12, cloud/lightstt-dictation-dec12, cloud/lightstt-media-dec12]
+    branches: [cloud/lightstt-replies-dec12, cloud/lightstt-lab-dec12, cloud/lightstt-encoder-dec12, cloud/lightstt-native-dec12, cloud/lightstt-dictation-dec12, cloud/lightstt-media-dec12]
 permissions:
   contents: read
 jobs:
@@ -421,3 +421,15 @@ jobs:
       - run: LIGHTTTS_SOAK=extended scripts/virtual/speech.sh
       - if: always()
         run: python3 scripts/lab/model.py
+
+  reply-protocol:
+    if: contains(github.event.head_commit.message, '[reply-protocol]')
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: test "$(uname -m)" = arm64
+      - run: scripts/ci-model.sh
+      - run: Tests/LightTTSTests/run-checks.sh

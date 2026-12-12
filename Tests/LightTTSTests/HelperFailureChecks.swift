@@ -45,11 +45,16 @@ enum LaunchTrace { static func mark(_ text: String) {} }
         exec /usr/bin/python3 -c '
         import json, os, sys, time
         out = os.fdopen(int(os.environ["LIGHTTTS_REPLY_FD"]), "wb", buffering=0)
+        answered = 0
         for line in sys.stdin:
             command = json.loads(line)
             action = command["action"]
             os.write(1, b"log before\n{}\n")
-            if action == "invalid":
+            if action == "transcribe":
+                body = [{}, {"text": None}, {"text": ""}, {"text": "recovered"}][answered]
+                answered += 1
+                out.write(json.dumps(dict(body, id=command["id"])).encode() + b"\n")
+            elif action == "invalid":
                 out.write(b"\xff\n")
             elif action == "oversized":
                 out.write(b"x" * (17 * 1024 * 1024) + b"\n")
@@ -73,6 +78,24 @@ enum LaunchTrace { static func mark(_ text: String) {} }
             let recovered = try await responsive.request(action: "warm")
             precondition(recovered == "ok", "reader must recover after bad frame")
         }
+        // Warm-up succeeds without a transcript. A matching transcription
+        // reply must explicitly say what it produced, including real silence.
+        var acceptedMissing = 0
+        for _ in 0..<2 {
+            do {
+                _ = try await responsive.transcribe(samples: [0.25])
+                acceptedMissing += 1
+            } catch {
+                precondition(error.localizedDescription.contains("missing text"))
+            }
+            precondition(responsive.isRunning)
+        }
+        let silent = try await responsive.transcribe(samples: [0.25])
+        let recovered = try await responsive.transcribe(samples: [0.25])
+        precondition(silent.isEmpty && recovered == "recovered")
+        print("LAB reply.missing", [acceptedMissing, 2])
+        fflush(stdout)
+        guard acceptedMissing == 0 else { exit(4) }
         responsive.terminate()
         let audioScript = try script(#"""
         exec /usr/bin/python3 -c '
