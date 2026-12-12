@@ -20,8 +20,18 @@ ids, previous = {}, {}
 
 
 def scan(pid, info):
-    p = subprocess.run(["/usr/bin/heap", "-sortByCount", str(pid)], capture_output=True, timeout=25)
+    p = subprocess.run(["/usr/bin/heap", str(pid)], capture_output=True, timeout=25)
     data = p.stdout.decode(errors="ignore")
+    if not previous:
+        # Probe the installed format without exposing any paths or object values.
+        numbers = {}
+        for line in data.splitlines():
+            if not line.strip()[:1].isdigit():
+                continue
+            first = [int(bool(re.fullmatch(r"[0-9.,]+", k))) for k in line.split()[:6]]
+            shape = "".join(map(str, first))
+            numbers[shape] = numbers.get(shape, 0) + 1
+        report("pages.parser", [len(p.stderr), numbers])
     groups = {}
     for line in data.splitlines():
         match = re.match(r"^\s*([\d,]+)\s+([\d,]+)\s+([\d,.]+)\s+(.+)$", line)
@@ -46,9 +56,11 @@ def scan(pid, info):
     )
     previous.clear()
     previous.update(groups)
-    if info[0] == 13:
+    if info[0] in (13, 14, 0):
         result = subprocess.run(["/usr/bin/leaks", str(pid)], capture_output=True, timeout=20)
         found = re.findall(rb"(\d+) leaks? for (\d+) total leaked bytes", result.stdout)
+        out = result.stdout.decode(errors="ignore")
+        report("pages.classes", [*info, [[k, out.count(k)] for k in labels if out.count(k) > 0]])
         report(
             "pages.leaks",
             [*info, result.returncode, len(result.stdout), [list(map(int, pair)) for pair in found]],

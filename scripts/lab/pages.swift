@@ -1,12 +1,37 @@
 import SwiftUI
 
 @_silgen_name("growth_snapshot") private func snapshot()
+private struct PreferencesProbe: View {
+    @AppStorage("theme") var a = "Auto"
+    @AppStorage("soundVolume") var b = 0.8
+    @AppStorage("modelIdleTimeoutSeconds") var c = 300
+    @AppStorage("mouseShortcut") var d = -1
+    var body: some View { Text(a + String(b) + String(c) + String(d)) }
+}
+private struct PageSwitch: View {
+    @ObservedObject var controller: AppController
+    let observe: Bool
+    var body: some View {
+        switch controller.settingsSelection {
+        case "Models": label(1)
+        case "Configuration": label(2)
+        case "Sound": label(3)
+        default: label(4)
+        }
+    }
+    @ViewBuilder func label(_ id: Int) -> some View {
+        if observe { PreferencesProbe() } else { Text(String(id)) }
+    }
+}
+
 @MainActor enum PageRetention {
     static var mode = 0
 
     static func content(_ app: AppController) -> AnyView {
         let root = SettingsView(controller: app)
         switch mode {
+        case 14: return AnyView(root.ignoresSafeArea())
+        case 15, 16: return AnyView(PageSwitch(controller: app, observe: mode == 16))
         case 1: return AnyView(EmptyView())
         case 2: return AnyView(Text("Sample"))
         case 3: return AnyView(root.header)
@@ -22,7 +47,7 @@ import SwiftUI
     static func run(_ app: AppController, _ menu: MenuBarController) async {
         await pause(600)
         let pages = ["Models", "Configuration", "Sound", "Library"]
-        for phase in [13, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 0] {
+        for phase in [13, 14, 15, 16, 14, 13, 0] {
             mode = phase
             app.selectSettings(pages[max(0, (phase - 9) % 4)])
             await pause(260)
@@ -31,11 +56,11 @@ import SwiftUI
                     menu.rebuildProbe()
                     await pause(12)
                 } else {
-                    menu.openSettingsWindow()
+                    if phase != 14 || i == 1 { menu.openSettingsWindow() }
                     await pause(80)
                     let w = menu.probeWindow
                     precondition(w.isVisible && w.contentView != nil)
-                    if phase == 13 {
+                    if phase >= 13 {
                         for page in pages {
                             app.selectSettings(page)
                             await pause(70)
@@ -43,16 +68,16 @@ import SwiftUI
                             precondition(app.settingsSelection == page && w.isVisible)
                         }
                     }
-                    w.performClose(nil)
+                    if phase != 14 || i == 60 { w.performClose(nil) }
                     await pause(90)
-                    precondition(!w.isVisible)
+                    precondition(w.isVisible == (phase == 14 && i != 60))
                 }
                 if i % 10 == 0 {
                     await pause(460)
                     print("PAGES", phase, i)
                     snapshot()
                     fflush(stdout)
-                    if i == 60 || (phase == 13 && i == 20) {
+                    if i == 60 || i == 20 {
                         let began = ProcessInfo.processInfo.systemUptime
                         while !FileManager.default.fileExists(atPath: "sampled") {
                             precondition(ProcessInfo.processInfo.systemUptime - began < 50)
