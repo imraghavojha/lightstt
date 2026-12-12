@@ -8,6 +8,7 @@ import Foundation
     private var hotkeyReady = false
     private var catalogReady = false
     private var terminating = false
+    private let unsavedDecision: () -> HistoryLibrary.UnsavedDecision
     private let terminationReply: ((Bool) -> Void)?
     private var isUITest: Bool {
         let env = ProcessInfo.processInfo.environment
@@ -21,7 +22,11 @@ import Foundation
         else { return }
         try? Data("ready".utf8).write(to: URL(fileURLWithPath: marker), options: .atomic)
     }
-    init(controller: AppController, terminationReply: ((Bool) -> Void)? = nil) {
+    init(
+        controller: AppController, terminationReply: ((Bool) -> Void)? = nil,
+        unsavedDecision: (() -> HistoryLibrary.UnsavedDecision)? = nil
+    ) {
+        self.unsavedDecision = unsavedDecision ?? { UnsavedHistoryAlert.ask() }
         self.controller = controller
         self.terminationReply = terminationReply
     }
@@ -55,12 +60,12 @@ import Foundation
         terminating = true
         controller.beginQuit()
         Task {
-            await controller.finishQuit()
+            let quit = await controller.resolveQuit(onFailure: unsavedDecision)
             terminating = false
             if let terminationReply {
-                terminationReply(true)
+                terminationReply(quit)
             } else {
-                sender.reply(toApplicationShouldTerminate: true)
+                sender.reply(toApplicationShouldTerminate: quit)
             }
         }
         return .terminateLater

@@ -66,7 +66,7 @@ import Darwin
     private var defaultsObserver: NSObjectProtocol?
     private(set) lazy var recordings = HistoryLibrary(
         models: modelSession,
-        recording: { [weak self] in self.map { CancelRegistrationState.isActiveSession($0.state) } ?? true },
+        recording: { [weak self] in self.map { $0.quitting || CancelRegistrationState.isActiveSession($0.state) } ?? true },
         report: { [weak self] in self?.message = $0 },
         changed: { [weak self] in self?.objectWillChange.send() })
     var history: [HistoryEntry] { recordings.entries }
@@ -103,13 +103,13 @@ import Darwin
                 return catalog + custom
             }.value
 
-            guard !self.quitting else { return }
+            guard !self.modelSession.closed else { return }
             self.library.installCatalog(catalog)
             await self.recordings.finishLoading()
-            guard !self.quitting else { return }
+            guard !self.modelSession.closed else { return }
             if CommandLine.arguments.contains("--history-detail") { self.selectedHistory = self.history.first }
             LaunchTrace.mark("catalog-ready"); self.onCatalogReady?()
-            if !CommandLine.arguments.contains("--ui-fixture") { self.modelSession.warmOnAC() }
+            if !self.quitting && !CommandLine.arguments.contains("--ui-fixture") { self.modelSession.warmOnAC() }
 
             await ModelStore.refreshAppleStatus(); self.objectWillChange.send()
 
@@ -471,12 +471,24 @@ import Darwin
         quitting = true
         Diagnostics.shared.record(.closing)
         hotkey.stop()
+        recordings.stopPlaybackAndReprocessing()
+        endDucking()
+        if state != "idle" { cancel() }
+    }
+
+    func resolveQuit(onFailure: () -> HistoryLibrary.UnsavedDecision) async -> Bool {
+        guard await recordings.mayQuit(onFailure: onFailure) else {
+            quitting = false
+            installHotkey()
+            if !CommandLine.arguments.contains("--ui-fixture") { modelSession.warmOnAC() }
+            return false
+        }
         if let defaultsObserver { NotificationCenter.default.removeObserver(defaultsObserver) }
         recordings.close()
         modelSession.shutdown()
         library.cancelDownload()
-        endDucking()
-        if state != "idle" { cancel() }
+        await finishQuit()
+        return true
     }
     func finishQuit() async {
         await audioDucking.waitForRestoration()

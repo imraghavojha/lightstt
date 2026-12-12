@@ -25,16 +25,46 @@ enum LaunchTrace { static func mark(_ text: String) {} }
         let samples: [Float] = [0, 0.5, -0.25, 0.125, 0]
         controller.recordings.commit(take, samples: samples)
         var replies: [Bool] = []
-        let delegate = AppDelegate(controller: controller, terminationReply: { replies.append($0) })
-        precondition(delegate.applicationShouldTerminate(.shared) == .terminateLater)
-        precondition(delegate.applicationShouldTerminate(.shared) == .terminateLater)
-        for _ in 0..<5000 where replies.isEmpty { try await Task.sleep(nanoseconds: 1_000_000) }
-        precondition(replies == [true], "termination must reply once")
+        var prompts = 0
+        let delegate = AppDelegate(controller: controller, terminationReply: { replies.append($0) },
+                                   unsavedDecision: {
+            prompts += 1
+            precondition(controller.recordings.needsRetry)
+            switch prompts {
+            case 1:
+                precondition(replies.isEmpty)
+                return .stay
+            case 2:
+                precondition(replies == [false])
+                return .retry // Drive still unavailable.
+            case 3:
+                precondition(replies == [false])
+                try! fm.moveItem(at: blocked, to: folder.appendingPathComponent("previous"))
+                return .retry
+            default: preconditionFailure("unexpected quit prompt")
+            }
+        })
+        for attempt in 1...2 {
+            precondition(delegate.applicationShouldTerminate(.shared) == .terminateLater)
+            precondition(delegate.applicationShouldTerminate(.shared) == .terminateLater)
+            controller.start()
+            precondition(controller.state == "idle")
+            for _ in 0..<5000 where replies.count < attempt { try await Task.sleep(nanoseconds: 1_000_000) }
+            if attempt == 1 {
+                precondition(replies == [false] && controller.recordings.needsRetry)
+                controller.start()
+                precondition(controller.state == "recording", "cancel quit must re-arm capture")
+                controller.cancel()
+            }
+        }
+        precondition(replies == [false, true] && prompts == 3, "termination must reply once per request")
         precondition(!controller.recordings.needsRetry, "quit allowed with unsaved audio")
         let saved = try JSONDecoder().decode([HistoryEntry].self, from: Data(contentsOf: controller.historyURL))
-        precondition(saved.map(\.id) == [take.id])
+        // The UI fixture supplies three entries at launch. Check all four.
+        precondition(saved.count == 4 && saved.first?.id == take.id && Set(saved.map(\.id)).count == 4)
         let read = try AudioFileReader.read(controller.historyAudioURL(saved[0])!)
         precondition(read == samples)
+        print("failed quit, resume, repeated writes, prior history and exact audio passed")
     }
 
     @MainActor static func main() async throws {
