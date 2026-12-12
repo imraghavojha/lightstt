@@ -162,7 +162,8 @@ struct Study {
         let new = entry(501, repeats: 1)
         let extra = entry(502, repeats: 1)
         let original = try JSONEncoder().encode(prior)
-        for undo in [false, true] {
+        for run in 0..<4 {
+            let undo = run.isMultiple(of: 2)
             let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             defer { try? fm.removeItem(at: folder) }
             let directory = folder.appendingPathComponent("Recordings", isDirectory: true)
@@ -189,9 +190,11 @@ struct Study {
             }
             submit([extra, new])
             if undo { submit([new]) }
-            _ = await archive.loaded()
-            archive.installed()
-            await archive.flush()
+            if run <= 1 {
+                _ = await archive.loaded()
+                archive.installed()
+            }
+            await archive.flush(final: run > 1)
             precondition(acks == (undo ? 2 : 1))
             let additions = undo ? [new] : [extra, new]
             try verify(Data(contentsOf: file), additions + prior.prefix(500 - additions.count))
@@ -235,6 +238,46 @@ struct Study {
         print("PASS audio cleanup waits for successful matching index")
     }
 
+    @MainActor
+    static func unsafeRemoval() async throws {
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: folder) }
+        let files = folder.appendingPathComponent("Recordings", isDirectory: true)
+        let index = folder.appendingPathComponent("history.json")
+        let name = UUID().uuidString + ".wav"
+        let stranger = folder.appendingPathComponent("elsewhere", isDirectory: true)
+        let marker = stranger.appendingPathComponent(name)
+        try fm.createDirectory(at: stranger, withIntermediateDirectories: true)
+        try Data([1]).write(to: marker)
+        try fm.createSymbolicLink(at: files, withDestinationURL: stranger)
+        var failures = 0
+        let archive = HistoryArchive { failures += 1 }
+        func save() {
+            archive.save([], to: index, fallback: nil) { precondition($0.error == nil) }
+        }
+        archive.delete([name, "../elsewhere/" + name, "../history.json"], in: files)
+        save()
+        await archive.flush()
+        precondition(failures == 1 && fm.fileExists(atPath: marker.path))
+        try fm.removeItem(at: files)
+        let directory = files.appendingPathComponent(name, isDirectory: true)
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        let unrelated = directory.appendingPathComponent("unrelated")
+        try Data([2]).write(to: unrelated)
+        save()
+        await archive.flush()
+        precondition(failures == 2 && fm.fileExists(atPath: unrelated.path))
+        try fm.moveItem(at: directory, to: folder.appendingPathComponent("preserved"))
+        try Data([1]).write(to: files.appendingPathComponent(name))
+        save()
+        await archive.flush()
+        precondition(
+            failures == 2 && !fm.fileExists(atPath: files.appendingPathComponent(name).path))
+        precondition(fm.fileExists(atPath: marker.path))
+        print("PASS unsafe parent and directory removal refused, cleanup retried")
+    }
+
     static func main() async throws {
         let args = CommandLine.arguments
         guard args.count != 1 else {
@@ -242,6 +285,7 @@ struct Study {
             try await startup()
             try await rollover()
             try await deferredDelete()
+            try await unsafeRemoval()
             return
         }
         let count = Int(args[2])!
