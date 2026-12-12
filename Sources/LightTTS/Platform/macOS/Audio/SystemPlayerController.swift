@@ -36,11 +36,18 @@ extension Notification.Name {
 }
 
 protocol PlayerEventTransport {
+    var permissionProbe: PlayerPermissionProbe? { get }
     func authorized(_ identifier: String) -> Bool
     func exchange(_ event: NSAppleEventDescriptor) -> NSAppleEventDescriptor?
 }
 
+extension PlayerEventTransport {
+    var permissionProbe: PlayerPermissionProbe? { nil }
+}
+
 private struct AppleEvents: PlayerEventTransport {
+    var permissionProbe: PlayerPermissionProbe? { AutomationPlayers.permission }
+
     func authorized(_ identifier: String) -> Bool {
         AutomationPlayers.permission.check(identifier) == .allowed
     }
@@ -134,6 +141,8 @@ final class SystemPlayerController: PlayerControlling {
         }
     }
     private func bundle(_ player: String) -> String { String(player.split(separator: "|")[0]) }
+    var permissionProbe: PlayerPermissionProbe? { transport.permissionProbe }
+
     func authorized(_ player: String) -> Bool {
         transport.authorized(bundle(player))
     }

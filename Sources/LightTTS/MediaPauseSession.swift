@@ -74,6 +74,7 @@ struct NoopMediaController: MediaControlling {
 
 /// Player operations are serialized by AudioSettings' session queue.
 protocol PlayerControlling {
+    var permissionProbe: PlayerPermissionProbe? { get }
     func runningPlayers() -> [String]
     func authorized(_ player: String) -> Bool
     func state(_ player: String) -> String?
@@ -85,6 +86,21 @@ protocol PlayerControlling {
 }
 
 extension PlayerControlling {
+    var permissionProbe: PlayerPermissionProbe? { nil }
+
+    func permissions(_ ids: [String], active: () -> Bool, receive: (String, Bool) -> Void) {
+        guard ids.count > 1, let permissionProbe else {
+            for id in ids {
+                guard active() else { return }
+                let allowed = authorized(id)
+                guard active() else { return }
+                receive(id, allowed)
+            }
+            return
+        }
+        permissionProbe.visit(ids, active: active, receive: receive)
+    }
+
     func preparePause(_ player: String) {}
     func observedPause(_ player: String) {}
 }
@@ -136,12 +152,11 @@ final class PlayerMediaController: MediaControlling {
         var paused: [String] = []
         var failed = false
         var commanded = false
-        for player in running {
-            guard gate.operationIsActive() else { break }
-            guard players.authorized(player), let state = readState(player) else {
+        players.permissions(running, active: gate.operationIsActive) { player, allowed in
+            guard allowed, let state = readState(player) else {
                 resumable.remove(player)
                 failed = true
-                continue
+                return
             }
             if resumable.contains(player) &&
                 (state != "paused" || !players.ownershipValid(player)) {
@@ -149,14 +164,14 @@ final class PlayerMediaController: MediaControlling {
             }
             if state == "playing" {
                 // Reading a player can block. Check the generation again before sending.
-                guard gate.operationIsActive() else { break }
+                guard gate.operationIsActive() else { return }
                 players.preparePause(player)
                 // Looking up the playing item is a separate, potentially slow
                 // IPC. A user pause in that gap belongs to the user even when
                 // the player sends no notification.
-                guard gate.operationIsActive() else { break }
-                guard let fresh = readState(player) else { failed = true; continue }
-                guard fresh == "playing" else { continue }
+                guard gate.operationIsActive() else { return }
+                guard let fresh = readState(player) else { failed = true; return }
+                guard fresh == "playing" else { return }
                 if gate.ifActive({ commanded = true; return players.pause(player) }),
                    observe("paused", for: player) {
                     players.observedPause(player)
@@ -165,7 +180,6 @@ final class PlayerMediaController: MediaControlling {
                     paused.append(player)
                 } else { failed = true }
                 // Retain ownership even if the recording ended while pause was in flight.
-                if !gate.operationIsActive() { break }
             }
         }
         if failed { throw PlayerPauseError(paused: paused, commanded: commanded) }

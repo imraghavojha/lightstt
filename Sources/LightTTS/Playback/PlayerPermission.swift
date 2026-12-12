@@ -23,6 +23,24 @@ final class PlayerPermissionProbe: Sendable {
             return lock.withLock { value }
         }
     }
+    /// Each batch has its own mailbox. A timed-out OS reply has no reference
+    /// to the session, the transport, or a later batch.
+    private final class Replies: @unchecked Sendable {
+        private let ready = DispatchSemaphore(value: 0)
+        private let lock = NSLock()
+        private var values: [(String, Bool)] = []
+
+        func publish(_ key: String, allowed: Bool) {
+            lock.withLock { values.append((key, allowed)) }
+            ready.signal()
+        }
+
+        func next(until deadline: DispatchTime) -> (String, Bool)? {
+            guard ready.wait(timeout: deadline) == .success else { return nil }
+            return lock.withLock { values.removeFirst() }
+        }
+    }
+
     private let lanes: [String: DispatchSemaphore]
     private let preflight: @Sendable (String) -> PlayerPermission
 
@@ -43,5 +61,44 @@ final class PlayerPermissionProbe: Sendable {
             reply.finish(status)
         }
         return reply.wait(until: deadline)
+    }
+
+    /// Start both noninteractive probes together. Deliver replies, state
+    /// queries and commands on the caller's serial audio queue. A blocked
+    /// authorization for one app must not delay pausing an authorized peer.
+    func visit(
+        _ players: [String], until deadline: DispatchTime = .now() + 1,
+        active: () -> Bool, receive: (String, Bool) -> Void
+    ) {
+        var pending = Dictionary(grouping: players) {
+            String($0.prefix(while: { $0 != "|" }))
+        }
+        let replies = Replies()
+        for key in pending.keys {
+            guard let lane = lanes[key] else {
+                replies.publish(key, allowed: false)
+                continue
+            }
+            DispatchQueue.global(qos: .userInitiated).async { [preflight] in
+                // At most one OS request per supported player, including a
+                // previous request that outlived its own session deadline.
+                guard lane.wait(timeout: deadline) == .success else { return }
+                defer { lane.signal() }
+                guard DispatchTime.now() < deadline else { return }
+                let allowed = preflight(key) == .allowed
+                guard DispatchTime.now() < deadline else { return }
+                replies.publish(key, allowed: allowed)
+            }
+        }
+        while active(), !pending.isEmpty, let (key, allowed) = replies.next(until: deadline) {
+            for id in pending.removeValue(forKey: key) ?? [] {
+                guard active() else { return }
+                receive(id, allowed)
+            }
+        }
+        for id in pending.values.joined() {
+            guard active() else { return }
+            receive(id, false)
+        }
     }
 }
