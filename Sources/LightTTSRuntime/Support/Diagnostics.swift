@@ -12,6 +12,7 @@ public final class Diagnostics: @unchecked Sendable {
         case start, permissionDenied, pinned, followingDefault, routeVerified, routeFailed
         case routeRetry, routeWatchUnavailable, volumeWatchUnavailable
         case waiting, silent, receiving, inputStalled, disconnected, stop, cancel, failure
+        case hostGap10ms, hostGap100ms, hostGap1s
         case inputClockGap, inputClockReset, renderOverrun, renderFailure, renderTimeout
         case conversionFailure, captureClosed, deviceStopFailed
         case warming, ready, inference, reply, engineFailure, timeout, unloaded

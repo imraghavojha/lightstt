@@ -205,3 +205,35 @@ final class CapturePacketsTests: XCTestCase {
         XCTAssertEqual(read, Array(0..<7000))
     }
 }
+
+extension CapturePacketsTests {
+    func testSampleClockAndHostTimeMustAgreeOnOneAdjacentInterval() {
+        let epoch = UInt64.max - 100_000_000
+        let rates = [8_000, 16_000, 44_100, 48_000, 96_000]
+        for rate in rates {
+            func jump(_ frames: Int, hostGap: Int?, invalid: Bool = false) -> InputClock {
+                var clock = InputClock(sampleRate: Double(rate), hostFrequency: 24_000_000)
+                let ticks = UInt64(
+                    (Double(240 + (hostGap ?? 0)) * 24_000_000 / Double(rate)).rounded())
+                clock.observe(0, frames: 240, host: epoch)
+                if invalid { clock.observe(nil, frames: 240) }
+                clock.observe(
+                    Double(240 + frames), frames: 512, host: hostGap == nil ? nil : epoch + ticks)
+                return clock
+            }
+            XCTAssertTrue(jump(rate, hostGap: 0).advanced)
+            XCTAssertEqual(jump(rate, hostGap: 0).longest, .none)
+            XCTAssertEqual(jump(rate, hostGap: nil).longest, .none)
+            XCTAssertEqual(jump(rate, hostGap: rate, invalid: true).longest, .none)
+            XCTAssertEqual(jump(4, hostGap: 4).longest, .none)
+            XCTAssertEqual(jump(rate / 100, hostGap: rate / 100).longest, .atLeast10ms)
+            XCTAssertEqual(jump(rate / 10, hostGap: rate / 10).longest, .atLeast100ms)
+            var clock = jump(rate, hostGap: rate)
+            XCTAssertEqual(clock.longest, .atLeast1s)
+            clock.observe(5, frames: 240, host: 0)
+            clock.observe(Double(245 + rate / 10), frames: 240, host: 2_500_000)
+            XCTAssertTrue(clock.reversed)
+            XCTAssertEqual(clock.longest, .atLeast1s)
+        }
+    }
+}

@@ -29,6 +29,8 @@ replace('History/HistoryLibrary.swift',
         'FileManager.default.temporaryDirectory.appendingPathComponent(\n                "LightTTS-Fixture", isDirectory: true)',
         'URL(fileURLWithPath: ProcessInfo.processInfo.environment["LAB_HISTORY"]!, isDirectory: true)')
 extend('AppController.swift', '''extension AppController {
+    func exerciseRefresh() { modelSession.warmOnAC() }
+    var exerciseWarming: String? { modelSession.engine.snapshot.warming?.modelID }
     var exerciseLoaded: String? { modelSession.engine.snapshot.loaded?.modelID }
 }''')
 extend('Views/MenuBar/MenuBarController.swift', '''extension MenuBarController {
@@ -48,6 +50,9 @@ replace('AudioCapture.swift', 'Thread.sleep(forTimeInterval: Double(buffer.frame
                         DispatchQueue.main.async { HostedInteraction.ended += 1 }
                     }
                     Thread.sleep(forTimeInterval: Double(buffer.frameLength) / 16000)''')
+replace('Platform/macOS/Transcription/HelperLauncher.swift', '        return pid',
+        '''        DispatchQueue.main.async { HostedInteraction.launches += 1 }
+        return pid''')
 replace('HelperEngine.swift', 'LaunchTrace.mark("helper-request-write-end")',
         '''LaunchTrace.mark("helper-request-write-end")
                         if action == "transcribe" {
@@ -64,3 +69,24 @@ replace('../LightTTSEngine/Helper.swift', 'trace("helper-pcm-read-end")',
                         try FileManager.default.moveItem(at: marker, to: marker.appendingPathExtension("read"))
                         exit(65)
                     }''')
+copyfile('Tests/Hosted/DeliveryStall.swift', root/'DeliveryStall.swift')
+replace('InteractionExercise.swift', 'let defaults = UserDefaults.standard',
+        '''if env["LAB_STALL"] == "1" {
+            await DeliveryStall.run(app)
+            return
+        }
+        let defaults = UserDefaults.standard''')
+replace('Platform/macOS/Insertion/NativeInsertionBridge.swift',
+        'let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier',
+        '''if DeliveryStall.armed { return DeliveryStall.ticket() }
+        let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier''')
+replace('Platform/macOS/Capture/CaptureStorage.swift', 'let size = length',
+        '''let size = length
+        FixtureOwnership.shared.mapped()''')
+replace('Platform/macOS/Capture/CaptureStorage.swift', 'ptr, _ in munmap(ptr, size)',
+        '''ptr, _ in
+            precondition(munmap(ptr, size) == 0)
+            FixtureOwnership.shared.unmapped()''')
+replace('Platform/macOS/Capture/NativeCaptureBridge.swift', 'private var capture: AudioCapture?',
+        '''private var capture: AudioCapture?
+    deinit { FixtureOwnership.shared.dropped() }''')

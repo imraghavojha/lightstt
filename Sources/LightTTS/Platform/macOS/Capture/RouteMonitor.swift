@@ -49,7 +49,7 @@ final class RouteMonitor {
         // after every subscription succeeded. Verify the sealed take against
         // its original pin/default rule on the capture queue. The unit may
         // already have stopped, so its running bit is not evidence here.
-        if atStop { return InputDevice.matches(unit.device, expected: route) }
+        if atStop { return InputDevice.matches(unit.sealedDevice, expected: route) }
         guard let nextCheck else { return true }
         let now = DispatchTime.now().uptimeNanoseconds
         guard now >= nextCheck else { return true }

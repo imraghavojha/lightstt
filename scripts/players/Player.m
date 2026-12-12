@@ -64,6 +64,16 @@
                 return;
             }
             trackReads++;
+            // A user changes the transport during the potentially slow item
+            // query. No distributed notification arrives on these edges.
+            if (trackReads == 1 && (scenario == 'o' || scenario == 'h')) {
+                playing = NO;
+                stopped = scenario == 'h';
+            }
+            if (trackReads == 3 && (scenario == 'g' || scenario == 'y')) {
+                stopped = scenario == 'g';
+                playing = !stopped;
+            }
             if ((scenario == 'm' && trackReads >= 3) ||
                 (scenario == 'c' && trackReads == 1) ||
                 (scenario == 'w' && trackReads == 2)) return;
@@ -87,6 +97,9 @@
                forKeyword:keyErrorNumber];
             return;
         }
+        // Advance silently while the application rechecks the paused state
+        // after looking up the previously owned item.
+        if (scenario == 'x' && trackReads == 3 && !playing && !stopped) track++;
         OSType state = stopped ? 'kPSS' : playing ? 'kPSP' : 'kPSp';
         [reply setParamDescriptor:[NSAppleEventDescriptor descriptorWithEnumCode:state]
                forKeyword:keyDirectObject];

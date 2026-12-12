@@ -10,6 +10,10 @@ final class InputPort: RoutedCaptureDriver {
     var disconnect: (@Sendable () -> Void)?
     private var drained: (@MainActor @Sendable (PCM16k) -> Void)?
     private(set) var sealed = false
+    var timingGap: InputClock.Interval {
+        guard sealed else { return .none }
+        return InputClock.Interval(rawValue: take.lengthTicks % 4)!
+    }
     private(set) var finishes = 0
     init(_ take: Take, available: Bool) {
         self.take = take

@@ -1,6 +1,7 @@
 import AppKit
 import CoreAudio
 import Foundation
+import LightTTSRuntime
 
 /// Only the custom control of the input-only silent fixture. No reads or
 /// writes to volume properties of any default device or any output.
@@ -78,12 +79,12 @@ enum Levels {
         require(UserDefaults.standard.string(forKey: "soundEffects") == "Off")
         require(UserDefaults.standard.string(forKey: "recordingSound") == "None")
         require(UserDefaults.standard.bool(forKey: "increaseMicVolume"))
-        let witness = SignalWitness.shared
+        let witness = LevelWitness.shared
         let history = app.history.count
         let clipboard = NSPasteboard.general.changeCount
         func begin() async {
             InputSelection.current = uid
-            witness.arm(4)
+            witness.arm()
             app.start()
             await SignalExercise.wait { app.observedSignal == .silent }
             require(app.state == "recording" && app.observedDevice == id && witness.device == id)
@@ -114,8 +115,41 @@ enum Levels {
             require(app.history.count == history && NSPasteboard.general.changeCount == clipboard)
             if final != expected { failures += 1 }
         }
+        await SignalExercise.wait { witness.finished == 18 }
+        record("silent", [witness.finished])
         _ = await write(id, original)
         record("levels", [36, failures])
         exit(failures == 0 ? 0 : 1)
+    }
+}
+
+/// Cancel can leave the previous drain in flight while the next microphone
+/// starts. Attribute samples to the device that opened, even if replies cross.
+final class LevelWitness: @unchecked Sendable {
+    static let shared = LevelWitness()
+    private let lock = NSLock()
+    private var reported: AudioObjectID?
+    private var pending = Set<ObjectIdentifier>()
+    private var completed = 0
+    var device: AudioObjectID? { lock.withLock { reported } }
+    var finished: Int { lock.withLock { completed } }
+
+    func arm() { lock.withLock { reported = nil } }
+    func opened(_ source: HALInput) {
+        let device = source.device
+        precondition(source.format.sampleRate == 32000 && source.format.channelCount == 1)
+        lock.withLock {
+            precondition(device != nil && reported == nil)
+            precondition(pending.insert(ObjectIdentifier(source)).inserted)
+            reported = device
+        }
+    }
+    func drained(_ audio: PCM16k, source: HALInput, frames: Int, gap: Bool) {
+        precondition(!gap && frames > 0 && !audio.isEmpty && abs(audio.count - frames / 2) <= 1)
+        precondition(audio.withSamples { $0.allSatisfy { $0 == 0 } })
+        lock.withLock {
+            precondition(pending.remove(ObjectIdentifier(source)) != nil)
+            completed += 1
+        }
     }
 }
