@@ -5,12 +5,16 @@ import LightTTSRuntime
 
 /// An input-only HAL unit. Opening the input independent of any output avoids
 /// negotiating the chosen microphone against the system playback format.
-/// Setup, route checks and teardown run on one per-capture queue.
-final class HALInput {
+/// The capture queue owns setup, route checks and conversion. Stop may
+/// run independently of a stalled conversion. The hardware lock serializes
+/// start and stop without ever waiting on either operation from the UI.
+final class HALInput: @unchecked Sendable {
     private let unit: AudioUnit
     let format: AVAudioFormat
     private let render: InputRender
+    private let hardware = NSLock()
     private var running = false
+    private var retired = false
 
     init(device: AudioDeviceID, queue: DispatchQueue, delivered: @escaping @Sendable (Bool) -> Void)
         throws
@@ -56,12 +60,48 @@ final class HALInput {
     }
 
     func start() throws {
-        try Self.require(AudioOutputUnitStart(unit))
-        running = true
+        try hardware.withLock {
+            guard !retired else { throw CancellationError() }
+            try Self.require(AudioOutputUnitStart(unit))
+            running = true
+        }
     }
 
-    func drain(_ consume: (AVAudioPCMBuffer) -> Void) { render.packets.drain(consume) }
-    func seal() -> Bool { render.packets.seal() }
+    func drain(_ consume: (AVAudioPCMBuffer) -> Void) {
+        render.drain(consume)
+    }
+    func seal() -> Bool {
+        let status = render.packets.close()
+        switch status {
+        case .complete: break
+        case .overflow: Diagnostics.shared.record(.renderOverrun)
+        case .failed: Diagnostics.shared.record(.renderFailure)
+        case .timedOut: Diagnostics.shared.record(.renderTimeout)
+        }
+        // A timed-out writer still owns the clock. Never race it.
+        if status != .timedOut {
+            if render.clock.advanced { Diagnostics.shared.record(.inputClockGap) }
+            if render.clock.reversed { Diagnostics.shared.record(.inputClockReset) }
+        }
+        // Even if draining takes seconds, stop using the device promptly.
+        // Retain the unit and its render callback until Stop has returned.
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
+            hardware.withLock {
+                retired = true
+                if running {
+                    let result = AudioOutputUnitStop(unit)
+                    if result == noErr, Self.readUInt(unit, kAudioOutputUnitProperty_IsRunning) == 0
+                    {
+                        running = false
+                        Diagnostics.shared.record(.captureClosed)
+                    } else {
+                        Diagnostics.shared.record(.deviceStopFailed)
+                    }
+                }
+            }
+        }
+        return status == .complete
+    }
 
     var device: AudioDeviceID? {
         Self.readUInt(unit, kAudioOutputUnitProperty_CurrentDevice)
@@ -127,12 +167,19 @@ final class HALInput {
 
     private static func negotiate(_ unit: AudioUnit) throws -> AVAudioFormat {
         let hardware = try hardwareStream(unit)
-        guard hardware.mSampleRate.isFinite, hardware.mSampleRate > 0,
-            hardware.mChannelsPerFrame > 0,
-            let format = AVAudioFormat(
-                standardFormatWithSampleRate: hardware.mSampleRate,
-                channels: hardware.mChannelsPerFrame)
-        else { throw unavailable }
+        let channels = hardware.mChannelsPerFrame
+        let rate = hardware.mSampleRate
+        guard rate.isFinite, rate > 0, channels > 0, channels <= 64 else { throw unavailable }
+        let format: AVAudioFormat
+        if let standard = AVAudioFormat(standardFormatWithSampleRate: rate, channels: channels) {
+            format = standard
+        } else if let layout = AVAudioChannelLayout(
+            layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | channels)
+        {
+            format = AVAudioFormat(standardFormatWithSampleRate: rate, channelLayout: layout)
+        } else {
+            throw unavailable
+        }
         var source = format.streamDescription.pointee
         try require(
             AudioUnitSetProperty(
@@ -142,16 +189,93 @@ final class HALInput {
     }
 }
 
+/// The render thread writes directly to the unused tail of a preallocated
+/// planar buffer. The consumer sets frameLength once, after acquiring the slot.
+final class InputBlock {
+    private let pcm: AVAudioPCMBuffer
+    private let planes: UnsafePointer<UnsafeMutablePointer<Float>>
+    private let list: UnsafeMutableAudioBufferListPointer
+    private let capacity: UInt32
+    private let channels: Int
+    private(set) var length: UInt32 = 0
+    private var lengths = [UInt32](repeating: 0, count: 128)
+    private var count = 0
+    var full: Bool { count == lengths.count }
+
+    init?(format: AVAudioFormat, capacity: UInt32) {
+        guard let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity),
+            let planes = pcm.floatChannelData, !format.isInterleaved
+        else { return nil }
+        self.pcm = pcm
+        self.planes = planes
+        self.capacity = capacity
+        channels = Int(format.channelCount)
+        list = AudioBufferList.allocate(maximumBuffers: channels)
+        list.unsafeMutablePointer.pointee.mNumberBuffers = format.channelCount
+    }
+
+    deinit { list.unsafeMutablePointer.deallocate() }
+
+    func append(_ frames: UInt32, render: (UnsafeMutablePointer<AudioBufferList>) -> OSStatus)
+        -> Bool
+    {
+        guard frames > 0, !full, frames <= capacity - length else { return false }
+        let size = frames * 4
+        for channel in list.indices {
+            list[channel] = AudioBuffer(
+                mNumberChannels: 1, mDataByteSize: size,
+                mData: planes[channel].advanced(by: Int(length)))
+        }
+        guard render(list.unsafeMutablePointer) == noErr, list.count == channels
+        else { return false }
+        for channel in list.indices {
+            let buffer = list[channel]
+            guard
+                buffer.mData == UnsafeMutableRawPointer(planes[channel].advanced(by: Int(length))),
+                buffer.mNumberChannels == 1, buffer.mDataByteSize == size
+            else { return false }
+        }
+        lengths[count] = frames
+        count += 1
+        length += frames
+        return true
+    }
+
+    // A converter can produce different samples when fed different chunk
+    // boundaries. Restore the hardware boundaries in the consumer, including
+    // the last short callback, using one reusable aligned scratch buffer.
+    func consume(into scratch: AVAudioPCMBuffer, _ use: (AVAudioPCMBuffer) -> Void) {
+        if count == 1 {
+            pcm.frameLength = length
+            use(pcm)
+        } else {
+            var offset = 0
+            for index in 0..<count {
+                let frames = lengths[index]
+                scratch.frameLength = frames
+                for channel in 0..<channels {
+                    scratch.floatChannelData![channel].update(
+                        from: planes[channel].advanced(by: offset), count: Int(frames))
+                }
+                use(scratch)
+                offset += Int(frames)
+            }
+        }
+        count = 0
+        length = 0
+    }
+}
+
 /// Only the HAL thread writes packets and cadence counters. Never grow the
 /// recording, run a resampler, log, or call UI code in the render callback.
 private final class InputRender {
     private let unit: AudioUnit
-    let packets: CapturePackets<AVAudioPCMBuffer>
+    let packets: CapturePackets<InputBlock>
+    private let scratch: AVAudioPCMBuffer
     private let signal: DispatchSourceUserDataOr
-    private let stride: Int
-    private let batch: Int
-    private var remaining = 0
-    private var callbacks = 0
+    private let stride: UInt32
+    private var first = true
+    private(set) var clock = InputClock()
 
     init(
         unit: AudioUnit, format: AVAudioFormat, queue: DispatchQueue,
@@ -163,20 +287,26 @@ private final class InputRender {
         let status = AudioUnitGetProperty(
             unit, kAudioUnitProperty_MaximumFramesPerSlice,
             kAudioUnitScope_Global, 0, &maximum, &size)
-        let capacity = status == noErr ? max(maximum, 1024) : 4096
+        let slice = status == noErr ? max(maximum, 1024) : 4096
+        stride = UInt32(min(1_000_000, format.sampleRate * 0.06))
+        guard slice <= 262_144, stride > 0 else {
+            throw SpeechError.audio("Unsupported callback length.")
+        }
+        guard let workspace = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: slice)
+        else { throw SpeechError.audio("Could not allocate a recording buffer.") }
+        scratch = workspace
+        let capacity = slice + stride
         let bytes = UInt64(capacity) * UInt64(format.channelCount) * 4
         guard bytes <= 1_048_576 else { throw SpeechError.audio("Unsupported microphone format.") }
-        let slots = min(24, 4_194_304 / Int(bytes))
-        var storage = [AVAudioPCMBuffer]()
+        let slots = min(16, 4_194_304 / Int(bytes))
+        var storage = [InputBlock]()
         for _ in 0..<slots {
-            guard let packet = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else {
+            guard let packet = InputBlock(format: format, capacity: capacity) else {
                 throw SpeechError.audio("Could not allocate microphone buffers.")
             }
             storage.append(packet)
         }
         packets = CapturePackets(slots: storage)
-        stride = Int(min(1_000_000, format.sampleRate * 0.06))
-        batch = max(1, slots / 3)
         signal = DispatchSource.makeUserDataOrSource(queue: queue)
         signal.setEventHandler { [weak self] in
             guard let self else { return }
@@ -187,33 +317,35 @@ private final class InputRender {
 
     deinit { signal.cancel() }
 
+    func drain(_ consume: (AVAudioPCMBuffer) -> Void) {
+        packets.drain { $0.consume(into: scratch, consume) }
+    }
+
     func pull(
         _ flags: UnsafeMutablePointer<AudioUnitRenderActionFlags>,
         _ time: UnsafePointer<AudioTimeStamp>, _ bus: UInt32,
         _ frames: UInt32
     ) -> OSStatus {
         guard frames > 0 else { return noErr }
-        let status = packets.write { pcm in
-            guard frames <= pcm.frameCapacity else { return false }
-            pcm.frameLength = frames
-            let buffers = pcm.mutableAudioBufferList
-            guard AudioUnitRender(unit, flags, time, bus, frames, buffers) == noErr else {
-                return false
-            }
-            for buffer in UnsafeMutableAudioBufferListPointer(buffers) {
-                guard buffer.mData != nil, buffer.mDataByteSize == frames * 4 else { return false }
-            }
-            return true
+        var publish = false
+        let status = packets.append { block in
+            guard
+                block.append(
+                    frames,
+                    render: { buffers in
+                        AudioUnitRender(unit, flags, time, bus, frames, buffers)
+                    })
+            else { return .failed }
+            let stamp = time.pointee
+            clock.observe(
+                stamp.mFlags.contains(.sampleTimeValid) ? stamp.mSampleTime : nil, frames: frames)
+            publish = first || block.full || block.length >= stride
+            first = false
+            return publish ? .publish : .buffered
         }
         switch status {
         case .accepted:
-            callbacks += 1
-            remaining -= Int(frames)
-            if remaining <= 0 || callbacks >= batch {
-                remaining = stride
-                callbacks = 0
-                signal.or(data: 1)
-            }
+            if publish { signal.or(data: 1) }
         case .failed:
             signal.or(data: 2)
         case .closed:

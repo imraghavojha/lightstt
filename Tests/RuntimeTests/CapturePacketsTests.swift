@@ -4,6 +4,65 @@ import XCTest
 
 final class CapturePacketsTests: XCTestCase {
     final class Packet { var sample = 0 }
+    func testClockGapsAndMissingTimestampsAreNotQueueOverruns() {
+        var clock = InputClock()
+        clock.observe(0, frames: 512)
+        clock.observe(512.001, frames: 512)
+        clock.observe(nil, frames: 300)
+        clock.observe(8_000, frames: 512)
+        clock.observe(.nan, frames: 512)
+        clock.observe(1, frames: 512)
+        XCTAssertFalse(clock.advanced)
+        XCTAssertFalse(clock.reversed)
+        clock.observe(514, frames: 512)
+        XCTAssertTrue(clock.advanced)
+        clock.observe(0, frames: 512)
+        XCTAssertTrue(clock.reversed)
+        let ring = CapturePackets(slots: [Packet()])
+        XCTAssertEqual(ring.close(), .complete)
+    }
+
+    func testSealPublishesOnlyCompletedFramesFromAnUnfinishedBatch() {
+        for failure in [false, true] {
+            let queue = CapturePackets(slots: [Packet(), Packet()])
+            for i in 0..<100 {
+                XCTAssertEqual(
+                    queue.append {
+                        $0.sample = i
+                        return .buffered
+                    }, .accepted)
+                queue.drain { _ in XCTFail("unsealed data") }
+            }
+            if failure {
+                XCTAssertEqual(queue.append { _ in .failed }, .failed)
+            }
+            XCTAssertEqual(queue.seal(), !failure)
+            var items = [Int]()
+            queue.drain { items.append($0.sample) }
+            XCTAssertEqual(items, [99])
+            XCTAssertEqual(queue.append { _ in .publish }, .closed)
+            queue.drain { _ in XCTFail("double delivery") }
+        }
+    }
+
+    func testBatchWrapDoesNotDuplicateOrDropTheLastSlot() {
+        let queue = CapturePackets(slots: [Packet(), Packet(), Packet()])
+        var received = [Int]()
+        for i in 0..<10001 {
+            XCTAssertEqual(
+                queue.append {
+                    $0.sample = i
+                    return i.isMultiple(of: 3) ? .publish : .buffered
+                }, .accepted)
+            if i.isMultiple(of: 7) { queue.drain { received.append($0.sample) } }
+        }
+        XCTAssertTrue(queue.seal())
+        queue.drain { received.append($0.sample) }
+        XCTAssertEqual(received, Array(stride(from: 0, through: 9999, by: 3)) + [10000])
+        let partial = CapturePackets(slots: [Packet()])
+        XCTAssertEqual(partial.append { _ in .buffered }, .accepted)
+    }
+
     func testNoOverwriteAndFailureIsSticky() {
         let queue = CapturePackets(slots: [Packet(), Packet()])
         XCTAssertEqual(
@@ -27,6 +86,7 @@ final class CapturePacketsTests: XCTestCase {
                 return true
             }, .closed)
         XCTAssertFalse(queue.seal())
+        XCTAssertEqual(queue.close(), .overflow)
         var read = [Int]()
         queue.drain { read.append($0.sample) }
         queue.drain { XCTFail("duplicate packet \($0.sample)") }
@@ -46,6 +106,7 @@ final class CapturePacketsTests: XCTestCase {
                 return false
             }, .failed)
         XCTAssertFalse(queue.seal())
+        XCTAssertEqual(queue.close(), .failed)
         var read = [Int]()
         queue.drain { read.append($0.sample) }
         XCTAssertEqual(read, [1])
@@ -66,6 +127,7 @@ final class CapturePacketsTests: XCTestCase {
         }
         XCTAssertEqual(entered.wait(timeout: .now() + 3), .success)
         XCTAssertFalse(queue.seal(timeout: .now()))
+        XCTAssertEqual(queue.close(timeout: .now()), .timedOut)
         queue.drain { _ in XCTFail("in-flight data must not be exposed") }
         resume.signal()
         XCTAssertEqual(done.wait(timeout: .now() + 3), .success)

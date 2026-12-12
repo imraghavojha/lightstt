@@ -155,6 +155,13 @@ public final class InputSession {
         health = nil
     }
 
+    public func finish(_ completion: @escaping @MainActor (CapturedAudio?) -> Void) {
+        invalidate()
+        service.finish(completion)
+    }
+
+    public func seal() { service.seal() }
+
     public func stop() -> CapturedAudio? {
         invalidate()
         return service.stop()

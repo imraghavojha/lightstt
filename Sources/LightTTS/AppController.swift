@@ -263,7 +263,13 @@ import Darwin
         case .failure(let fault):
             let reason = fault == .stalled ? "Microphone stopped delivering samples." : "Microphone disconnected or changed."
             guard let name = input.route?.name, state == "recording" else { fail(reason); return }
-            interrupted(input.stop(), from: name, reason: reason)
+            guard session.advance(.processing, for: current) else { return }
+            armPanelDeadline(seconds: 3, generation: current, message: reason)
+            input.finish { [weak self] take in
+                guard let self, current == self.generation else { return }
+                self.interrupted(take, from: name, reason: reason)
+            }
+            endDucking()
         }
     }
 
@@ -305,40 +311,50 @@ import Darwin
         guard state == "recording" else { return }
         Diagnostics.shared.record(.stop)
         LaunchTrace.mark("stop-enter")
+        input.seal()
 
         let stopFocus = sessionAutoPaste ? insertionService.captureAtStop() : NativeFocusCapture.copyTicket()
         LaunchTrace.mark("recording-stopped")
         let inputName = input.route?.name ?? "Audio file"
-        let finishedCapture = input.stop()
-        let rawSamples = testAudio ?? finishedCapture?.pcm.samples ?? []
-        LaunchTrace.mark("capture-stopped")
         let elapsed = Date().timeIntervalSince(started)
-        if inputStatus != nil { inputStatus = nil }
-        if finishedCapture?.interrupted == true {
-            interrupted(finishedCapture, from: inputName, reason: "The audio stream was interrupted.")
-            return
-        }
         let processingStart = ProcessInfo.processInfo.systemUptime
-        // The capture queue already owns hardware teardown. Only the sealed samples
-        // are available to this transcription.
         LaunchTrace.mark("stop-setup-start")
-        testAudio = nil
-        endDucking()
-        AudioSettings.cue(start: false)
         let current = generation
-        guard session.advance(.processing, for: current) else { return }
-        if isTestAudio { UserDefaults.standard.set("processing", forKey: "testRecordingState") }
-        LaunchTrace.mark("stop-setup-end")
-        armPanelDeadline(seconds: 330, generation: current, message: "Transcription timed out. Try recording again.")
+        let file = testAudio
+        testAudio = nil
         let usedPushToTalk = recordingUsesPushToTalk
         recordingUsesPushToTalk = false
-        // An accidental tap or empty take just closes; only real input faults are reported.
-        if elapsed < 0.5 { dismissSilently(); return }
-        if let error = AudioProcessing.recordingError(samples: rawSamples, duration: elapsed, pushToTalk: usedPushToTalk) { fail(error); return }
-
+        guard session.advance(.processing, for: current) else { return }
+        if isTestAudio { UserDefaults.standard.set("processing", forKey: "testRecordingState") }
+        if inputStatus != nil { inputStatus = nil }
         LaunchTrace.mark("model-check-start")
         let request = modelSession.claimAtStop()
         LaunchTrace.mark("model-check-end")
+        armPanelDeadline(seconds: 3, generation: current, message: "Microphone could not finish. Try recording again.")
+        input.finish { [weak self] finishedCapture in
+            guard let self, current == self.generation else { return }
+            LaunchTrace.mark("capture-stopped")
+            if finishedCapture?.interrupted == true {
+                self.interrupted(finishedCapture, from: inputName, reason: "The audio stream was interrupted.")
+                return
+            }
+            let rawSamples = file ?? finishedCapture?.pcm.samples ?? []
+            if elapsed < 0.5 { self.dismissSilently(); return }
+            if let error = AudioProcessing.recordingError(samples: rawSamples, duration: elapsed, pushToTalk: usedPushToTalk) {
+                self.fail(error)
+                return
+            }
+            self.process(current, request: request, focus: stopFocus, inputName: inputName,
+                processingStart: processingStart, rawSamples: rawSamples, retaining: finishedCapture)
+        }
+        endDucking()
+        AudioSettings.cue(start: false)
+        LaunchTrace.mark("stop-setup-end")
+    }
+
+    private func process(_ current: Int, request: ModelSession.Request?, focus stopFocus: FocusTicket,
+        inputName: String, processingStart: TimeInterval, rawSamples: [Float], retaining finishedCapture: CapturedAudio?) {
+        armPanelDeadline(seconds: 330, generation: current, message: "Transcription timed out. Try recording again.")
         let take = StoppedTake(
             request: request, focus: stopFocus, autoPaste: sessionAutoPaste, inputName: inputName,
             started: started, processingStart: processingStart, samples: rawSamples,
@@ -420,6 +436,7 @@ import Darwin
     }
 
     private func finishSession(abortInference: Bool, failure: String? = nil) {
+        input.cancel()
         retireTake()
         panelDeadline?.cancel()
         endDucking()
@@ -427,7 +444,6 @@ import Darwin
         session.invalidate(failed: failure != nil)
         processing?.cancel()
         processing = nil
-        input.cancel()
         if inputStatus != nil { inputStatus = nil }
         testAudio = nil
         recordingUsesPushToTalk = false

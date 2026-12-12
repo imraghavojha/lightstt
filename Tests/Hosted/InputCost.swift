@@ -6,9 +6,11 @@ import CoreAudio
 /// Release measurement fixture. The parent samples this process externally.
 /// No signal contents leave the app and there is no helper or history write.
 enum InputCost {
+    private static let stopped = AsyncStream<Int>.makeStream(bufferingPolicy: .bufferingNewest(1))
     static func event(_ stage: Int, _ frames: Int = 0) {
         print("LAB live", stage, frames)
         fflush(stdout)
+        if stage == 5 { stopped.continuation.yield(frames) }
     }
 
     // Only an exact direct device match, or the sole active input of
@@ -105,6 +107,9 @@ enum InputCost {
         precondition(app.state == "recording" && app.recordingPanelVisible)
         app.cancel()
         precondition(app.state == "idle")
+        var finished = stopped.stream.makeAsyncIterator()
+        let received = await finished.next()
+        precondition((received ?? 0) > 0)
         event(6)
         try! await Task.sleep(nanoseconds: 4_000_000_000)
         precondition(app.state == "idle" && !app.recordingPanelVisible)

@@ -26,7 +26,11 @@ extension AppController {
 ''')
     edit('Views/MenuBar/MenuBarController.swift','    private func microphoneItem() -> NSMenuItem {','''    func realMicrophones() -> NSMenu { microphoneItem().submenu! }
     private func microphoneItem() -> NSMenuItem {''')
-    edit('AudioCapture.swift','        let result = samples','        FrameCount.shared.record(samples.count)\n        let result = samples')
+    edit('AudioCapture.swift','    private var broken = false',
+        '    private var broken = false\n    private let routeNumber = FrameCount.shared.begin()')
+    edit('AudioCapture.swift','        try unit.start()',
+        '        try unit.start()\n        FrameCount.shared.opened(routeNumber, unit: unit)')
+    edit('AudioCapture.swift','        let result = samples','        FrameCount.shared.record(routeNumber, samples.count)\n        let result = samples')
     sys.exit()
 def prop(name):
     return subprocess.run(['sysctl','-n',name],capture_output=True).stdout.strip()
@@ -42,4 +46,4 @@ for line in r.stdout.splitlines():
             unplug=json.loads(line.split(b' ',2)[2])
         if b'.total' in line:
             total=json.loads(line.split(b' ',2)[2])
-assert r.returncode==0 and total==[144,0] and unplug==[4], ('route exercise',r.returncode)
+assert r.returncode==0 and total==[144,0] and unplug==[6], ('route exercise',r.returncode)
