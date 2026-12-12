@@ -6,7 +6,6 @@ Sources/LightTTS/AudioSettings.swift
 Sources/LightTTS/HelperEngine.swift
 Sources/LightTTS/HotkeyMonitor.swift
 Sources/LightTTS/InputDevices.swift
-Sources/LightTTS/LightTTSApp.swift
 Sources/LightTTS/MediaPauseSession.swift
 Sources/LightTTS/TextInputPolicy.swift
 Sources/LightTTS/TranscriptClipboard.swift
