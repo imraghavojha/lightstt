@@ -3,11 +3,18 @@ import Darwin
 
 @main
 enum Blocks {
+    static func require(_ value: @autoclosure () -> Bool, line: Int = #line) {
+        if !value() {
+            print("LAB block.assert", line)
+            fflush(stdout)
+            exit(65)
+        }
+    }
     static func check(_ hz: Int, _ channels: Int, _ step: Int, _ silence: Bool) -> [Int] {
         let format = AVAudioFormat(
             standardFormatWithSampleRate: Double(hz), channels: UInt32(channels))!
-        let baseline = MicrophoneStream(format)!
-        let blocks = MicrophoneStream(format)!
+        guard let baseline = MicrophoneStream(format), let blocks = MicrophoneStream(format)
+        else { return [hz, channels, step, silence ? 1 : 0, -1, -1, -1] }
         let single = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4096)!
         let ordered = InputBlock(format: format, capacity: UInt32(hz / 10 + 4096))!
         let frames = hz * 2
@@ -28,12 +35,12 @@ enum Blocks {
                     output[i] = silence ? 0 : Float(0.4 * sin(phase) + 0.04)
                 }
             }
-            precondition(
+            require(
                 ordered.append(UInt32(n)) { list in
                     let views = UnsafeMutableAudioBufferListPointer(list)
-                    precondition(views.count == channels)
+                    require(views.count == channels)
                     for channel in 0..<channels {
-                        precondition(views[channel].mDataByteSize == UInt32(n * 4))
+                        require(views[channel].mDataByteSize == UInt32(n * 4))
                         memcpy(views[channel].mData!, single.floatChannelData![channel], n * 4)
                     }
                     return noErr
@@ -47,7 +54,12 @@ enum Blocks {
         }
         baseline.finish(into: &expected)
         blocks.finish(into: &actual)
-        precondition(!blocks.failed && !baseline.failed)
+        if blocks.failed || baseline.failed {
+            return [
+                hz, channels, step, silence ? 1 : 0, expected.count, actual.count,
+                (blocks.failed ? -2 : 0) + (baseline.failed ? -4 : 0),
+            ]
+        }
         let bad = zip(expected, actual).reduce(0) {
             $0 + ($1.0.bitPattern == $1.1.bitPattern ? 0 : 1)
         }
@@ -60,6 +72,8 @@ enum Blocks {
         var compared = 0
         for hz in [8000, 16000, 24000, 32000, 44100, 48000, 96000] {
             for channels in [1, 2, 4] {
+                print("LAB block.stage", [hz, channels])
+                fflush(stdout)
                 for step in [0, 64, 128, 256, 441, 480, 512, 1024, 2048, 4096] {
                     for silence in [true, false] {
                         autoreleasepool {
