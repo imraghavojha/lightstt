@@ -8,6 +8,7 @@ enum SpeechError: Error { case audio(String) }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(
             UUID().uuidString + ".wav")
         defer { try? FileManager.default.removeItem(at: url) }
+        var baselineFailures = 0
         for size in [160, 1024, 16_383, 16_384, 16_385, 46_749, 240_000, 960_000, 4_800_000] {
             var original = (0..<size).map { Float(($0 % 511) - 255) / 512 }
             original[0] = -0.5
@@ -34,11 +35,21 @@ enum SpeechError: Error { case audio(String) }
                     times[Int(ceil(0.95 * Double(iterations))) - 1],
                 ]
             }
-            let baseline = try test(BaselineReader.read)
-            let current = try test(AudioFileReader.read)
-            print("LAB roundtrip.\(size) [\(baseline),\(current)]")
+            print("LAB roundtrip.check [\(size),\(iterations)]")
             fflush(stdout)
+            let current = try test(AudioFileReader.read)
             precondition(current[0] == Double(size) && current[1] == 0)
+            print("LAB roundtrip.candidate.\(size) \(current)")
+            fflush(stdout)
+            do {
+                let baseline = try test(BaselineReader.read)
+                print("LAB roundtrip.baseline.\(size) \(baseline)")
+            } catch {
+                baselineFailures += 1
+                print("LAB roundtrip.baseline_error \(size)")
+            }
+            fflush(stdout)
         }
+        precondition(baselineFailures == 0, "baseline read threw an error")
     }
 }

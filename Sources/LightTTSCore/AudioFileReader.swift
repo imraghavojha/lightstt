@@ -3,6 +3,9 @@ import Foundation
 
 public enum AudioFileReader {
     public static func read(_ url: URL) throws -> [Float] {
+        if url.pathExtension.lowercased() == "wav", let samples = try readRecording(url) {
+            return samples
+        }
         let file = try AVAudioFile(forReading: url)
         let input = file.processingFormat
         guard input.sampleRate.isFinite, input.sampleRate > 0, file.length >= 0 else {
@@ -42,7 +45,55 @@ public enum AudioFileReader {
         return Array(UnsafeBufferPointer(start: data, count: Int(output.frameLength)))
     }
 
-    /// History and native fixtures are already in the inference format.
+    /// Only the exact little-endian IEEE Float WAVE layout written by LightTTS
+    /// can take this path. Files with other chunks go to AVAudioFile.
+    private static let recordingFormat: [UInt8] = [
+        87, 65, 86, 69, 102, 109, 116, 32, 16, 0, 0, 0, 3, 0, 1, 0,
+        128, 62, 0, 0, 0, 250, 0, 0, 4, 0, 32, 0, 100, 97, 116, 97,
+    ]
+
+    private static func readRecording(_ url: URL) throws -> [Float]? {
+        #if _endian(little)
+            let file = try FileHandle(forReadingFrom: url)
+            defer { try? file.close() }
+            guard let header = try file.read(upToCount: 44), header.count == 44,
+                header.prefix(4).elementsEqual("RIFF".utf8),
+                header[8..<40].elementsEqual(recordingFormat)
+            else { return nil }
+            func size(at offset: Int) -> Int {
+                header.withUnsafeBytes {
+                    Int($0.loadUnaligned(fromByteOffset: offset, as: UInt32.self))
+                }
+            }
+            let bytes = size(at: 40)
+            guard size(at: 4) == bytes + 36 else { return nil }
+            let end = try file.seekToEnd()
+            guard bytes.isMultiple(of: 4), end >= bytes + 44 else {
+                throw SpeechError.audio("Incomplete recording")
+            }
+            guard end == bytes + 44 else { return nil }
+            let frames = bytes / 4
+            guard frames > 0 else { return [] }
+            return try [Float](unsafeUninitializedCapacity: frames) { storage, count in
+                let dest = UnsafeMutableRawPointer(storage.baseAddress!)
+                var offset = 0
+                while offset < bytes {
+                    try Task.checkCancellation()
+                    let n = pread(
+                        file.fileDescriptor, dest.advanced(by: offset),
+                        min(bytes - offset, 1_048_576), off_t(offset + 44))
+                    if n < 0 && errno == EINTR { continue }
+                    guard n > 0 else { throw SpeechError.audio("Incomplete recording") }
+                    offset += n
+                }
+                count = frames
+            }
+        #else
+            return nil
+        #endif
+    }
+
+    /// Native mono input is already in the inference format.
     /// Avoid a second full-take buffer, resampling and converter tail padding.
     private static func readMono(_ file: AVAudioFile) throws -> [Float] {
         let length = file.length
@@ -52,9 +103,10 @@ public enum AudioFileReader {
         else { throw SpeechError.audio("Cannot allocate audio buffer") }
         var samples = [Float]()
         samples.reserveCapacity(min(Int(length), 16_000 * 60 * 30))
-        while true {
+        while samples.count < length {
             try Task.checkCancellation()
-            try file.read(into: buffer, frameCount: frames)
+            let requested = min(Int(frames), Int(length) - samples.count)
+            try file.read(into: buffer, frameCount: AVAudioFrameCount(requested))
             guard buffer.frameLength > 0 else { break }
             guard let data = buffer.floatChannelData?[0] else {
                 throw SpeechError.audio("Cannot read audio samples")

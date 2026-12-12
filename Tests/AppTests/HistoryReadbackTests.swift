@@ -4,6 +4,15 @@ import LightTTSRuntime
 import XCTest
 
 final class HistoryReadbackTests: XCTestCase {
+    func testIncompleteHistoryIsNeverReprocessedAsAShorterRecording() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(
+            UUID().uuidString + ".wav")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let body = RecordingWAV.encode([0, 0.5, 0.25, -0.125])
+        try body.dropLast(4).write(to: url)
+        XCTAssertThrowsError(try AudioFileReader.read(url))
+    }
+
     func testLibraryReaderReturnsEverySampleWithoutPaddingOrConversion() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(
             UUID().uuidString + ".wav")
