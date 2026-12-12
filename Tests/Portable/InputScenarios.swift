@@ -87,6 +87,8 @@ private final class InputRig: CaptureDriverFactory {
 @MainActor
 func checkInputScenarios() async {
     await changingProfile()
+    await queuedMeter()
+    await restartFromSignal()
     let pinned = RouteIdentity(selection: "A", device: 3, uid: "A")!
     let follow = RouteIdentity(selection: "", device: 3, uid: "A")!
     precondition(RouteIdentity(selection: "B", device: 3, uid: "A") == nil)
@@ -222,4 +224,84 @@ private func changingProfile() async {
         clock.advance(3, includeCancelled: true)
         precondition(session.route == nil && rig.failures.count == (outcome == 3 ? 1 : 0))
     }
+}
+
+@MainActor
+private func queuedMeter() async {
+    let rig = InputRig()
+    let clock = TestClock()
+    let session = InputSession(factory: rig, scheduler: clock, diagnostics: Diagnostics())
+    let mic = Attachment(11, "active")
+    rig.devices = [mic]
+    session.start(deviceUID: "active", permission: { true }, observe: rig.receive)
+    await settle({ session.route?.device == 11 }, "meter did not open")
+    clock.advance(1.96)
+    // The converter delivers while a main-actor update is still queued.
+    // Run the stall timer before that update, then release the main actor.
+    mic.level?(0.8)
+    clock.advance(0.08)
+    precondition(rig.failures.isEmpty && mic.stops == 0, "live stream reported stalled behind UI")
+    clock.advance(0.80)
+    await settle({ rig.levels == 1 }, "meter was not published")
+    precondition(session.signal == .receiving)
+    clock.advance(1.11)
+    precondition(mic.stops == 0)
+    clock.advance(0.02)
+    precondition(rig.failures == [.stalled] && mic.stops == 1, "stale UI timestamp extended pickup")
+    let again = Attachment(12, "silent")
+    rig.devices = [again]
+    session.start(deviceUID: "silent", permission: { true }, observe: rig.receive)
+    await settle({ session.route?.device == 12 }, "recovery after meter deadline")
+    for i in 0..<20000 {
+        clock.advance(0.06)
+        again.level?(0)
+        if i % 48 == 0 {
+            await withCheckedContinuation { c in Task { @MainActor in c.resume() } }
+        }
+    }
+    await settle({ session.signal == .silent }, "silence not received")
+    precondition(rig.failures == [.stalled] && again.stops == 0, "live silence reported as missing")
+    precondition(rig.levels <= 48, "unbounded queued meter")
+    session.progressRequired = true
+    let silentCount = rig.levels
+    for i in 1...10 {
+        clock.advance(0.06)
+        again.level?(0)
+        await settle({ rig.levels == silentCount + i }, "lost held shortcut progress")
+    }
+    session.progressRequired = false
+    again.level?(0.6)
+    await settle({ session.signal == .receiving }, "first sound suppressed")
+    clock.advance(0.51)
+    again.level?(0)
+    await settle({ session.signal == .silent }, "return to silence suppressed")
+    session.cancel()
+    precondition(again.stops == 1)
+    print(
+        "PASS independent frame arrival, queued UI, 20 minutes of virtual silence, stall and restart"
+    )
+}
+
+@MainActor
+private func restartFromSignal() async {
+    let rig = InputRig()
+    let first = Attachment(17, "A")
+    let second = Attachment(18, "B")
+    rig.devices = [first, second]
+    let clock = TestClock()
+    let session = InputSession(factory: rig, scheduler: clock, diagnostics: Diagnostics())
+    session.start(deviceUID: "A", permission: { true }) { event in
+        if case .signal(.receiving) = event {
+            session.start(deviceUID: "B", permission: { true }, observe: rig.receive)
+        }
+    }
+    await settle({ session.route?.device == 17 }, "first microphone missing")
+    first.level?(0.7)
+    await settle({ session.route?.device == 18 }, "reentrant start stuck")
+    precondition(first.stops == 1 && rig.levels == 0, "previous meter reached a new observer")
+    precondition(rig.signals == [.waiting], "second microphone presumed active")
+    second.level?(0)
+    await settle({ rig.levels == 1 }, "new meter not observed")
+    session.cancel()
+    precondition(second.stops == 1)
 }

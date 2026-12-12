@@ -91,6 +91,7 @@ import Darwin
     func refreshModelIdleTimeout() { modelSession.update(phase: session.phase) }
     override init() {
         super.init()
+        hotkey.onContact = { [weak self] in self?.input.progressRequired = $0 }
         library.onChange = { [weak self] in self?.objectWillChange.send() }
         library.onMessage = { [weak self] in self?.message = $0 }
         modelSession.update(phase: .idle)
