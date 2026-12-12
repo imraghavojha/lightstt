@@ -29,9 +29,20 @@ extension AppController {
         return installHotkey()
     }
     func fixturePress(_ code: CGKeyCode, _ down: Bool) { hotkey.dispatch(code == 79 ? 1 : (code == 64 ? 2 : 3), down) }
+    func probePhysicalKey() -> Bool { hotkey.probePhysicalKey() }
     var visibleInActiveSpace: Bool { popup.surfaceVisible }
 }
 ''')
+    edit("HotkeyMonitor.swift", '    func dispatch(_ id: UInt32, _ down: Bool) {',
+         """    static var suppressRelease: UInt32 = 0
+    static var lost = 0
+    func probePhysicalKey() -> Bool { held(2) }
+    func dispatch(_ id: UInt32, _ down: Bool) {
+        if !down && Self.suppressRelease == id {
+            Self.suppressRelease = 0
+            Self.lost += 1
+            return
+        }""")
     edit("Views/Popup/PopupPresenter.swift",'    var transparent: Bool {','''    var surfaceVisible: Bool {
         guard visible, let panel else { return false }
         return panel.isOnActiveSpace && panel.occlusionState.contains(.visible)

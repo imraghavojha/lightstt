@@ -228,9 +228,14 @@ import Darwin
     private func startFixture(_ current: Int) {
         guard current == generation, state == "starting" else { return }
         do {
-            try input.startFile(deviceUID: InputSelection.current) { [weak self] in self?.popup.setLevel($0) }
+            try input.startFile(deviceUID: InputSelection.current) { [weak self] in self?.handleLevel($0) }
             recordingOpened(current)
         } catch { fail(error.localizedDescription) }
+    }
+
+    private func handleLevel(_ level: Float) {
+        hotkey.recordingProgress()
+        if state == "recording" { popup.setLevel(level) }
     }
 
     private func recordingOpened(_ current: Int) {
@@ -260,7 +265,7 @@ import Darwin
             case .receiving: inputStatus = route.name + " · Receiving audio"
             }
         case .level(let level):
-            popup.setLevel(level)
+            handleLevel(level)
         case .failure(.denied):
             fail("Microphone access is required. Enable it in System Settings.")
         case .failure(.unavailable):
