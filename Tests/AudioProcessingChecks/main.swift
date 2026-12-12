@@ -263,3 +263,21 @@ for changesPlayer in [false, true] {
     player.onPause = nil
 }
 print("Delayed pause readback and player replacement checks passed")
+
+for permission in [false, true] {
+    let silent = FakePlayers(), gate = MediaGate()
+    silent.states = ["first": "playing"]
+    silent.permitted = permission
+    silent.onPause = { silent.states = ["second": "playing"] }
+    let player = PlayerMediaController(players: silent, gate: gate)
+    gate.setOperation(gate.start())
+    do {
+        _ = try player.pausePlaying()
+        preconditionFailure("a replacement process cannot confirm the first pause")
+    } catch let error as PlayerPauseError {
+        precondition(error.paused.isEmpty && error.canTryOtherPlayer == !permission,
+                     "commanded players cannot be paused twice")
+    }
+    silent.onPause = nil
+}
+print("A delayed or ambiguous direct pause cannot target a second application")

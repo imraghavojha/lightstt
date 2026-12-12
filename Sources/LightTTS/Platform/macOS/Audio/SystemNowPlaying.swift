@@ -111,7 +111,8 @@ final class SystemNowPlaying: NowPlayingClient {
     }
     private func processIdentity(_ bundle: String) -> [String]? {
         let apps = NSRunningApplication.runningApplications(withBundleIdentifier: bundle)
-        guard apps.count == 1, let app = apps.first, let launch = app.launchDate else { return nil }
-        return [bundle, String(app.processIdentifier), String(launch.timeIntervalSince1970)]
+        guard apps.count == 1, let app = apps.first, let launch = PlayerIdentity.token(for: app)
+        else { return nil }
+        return [bundle, String(app.processIdentifier), launch]
     }
 }
