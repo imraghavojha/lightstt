@@ -33,22 +33,46 @@ public enum PCMExchange {
     public static func write(
         _ samples: [Float], to fd: Int32, check: () throws -> Void
     ) throws {
+        try samples.withUnsafeBufferPointer { try write($0, to: fd, check: check) }
+    }
+
+    public static func write(
+        _ samples: UnsafeBufferPointer<Float>, to fd: Int32, check: () throws -> Void
+    ) throws {
+        try withoutActuallyEscaping(check) { verify in
+            try write(frames: samples.count, to: fd, check: verify) { accept in
+                try accept(samples)
+            }
+        }
+    }
+
+    /// Commit only a complete transfer. On cancellation, a failed write or a
+    /// producer supplying a different length the exchange is empty again.
+    public static func write(
+        frames: Int, to fd: Int32, check: @escaping () throws -> Void,
+        chunks: (_ accept: (UnsafeBufferPointer<Float>) throws -> Void) throws -> Void
+    ) throws {
         _ = try size(of: fd)
-        let bytes = try byteCount(samples.count)
+        let bytes = try byteCount(frames)
         guard ftruncate(fd, 0) == 0 else { throw Failure.incompleteWrite }
         do {
-            try samples.withUnsafeBytes { buf in
-                var offset = 0
-                while offset < bytes {
+            var offset = 0
+            try chunks { samples in
+                let buf = UnsafeRawBufferPointer(samples)
+                guard buf.count <= bytes - offset else { throw Failure.invalidSize }
+                var sent = 0
+                while sent < buf.count {
                     try check()
                     let n = pwrite(
-                        fd, buf.baseAddress!.advanced(by: offset),
-                        min(1024 * 1024, bytes - offset), off_t(offset))
+                        fd, buf.baseAddress!.advanced(by: sent),
+                        min(1024 * 1024, buf.count - sent), off_t(offset))
                     if n == -1 && errno == EINTR { continue }
                     guard n > 0 else { throw Failure.incompleteWrite }
+                    sent += n
                     offset += n
                 }
             }
+            guard offset == bytes else { throw Failure.incompleteWrite }
         } catch {
             _ = ftruncate(fd, 0)
             throw error

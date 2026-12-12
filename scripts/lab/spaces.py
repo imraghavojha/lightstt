@@ -12,6 +12,9 @@ assert os.environ['RUNNER_ENVIRONMENT']=='github-hosted'
 if len(sys.argv)==2:
     app=root/'Sources/LightTTS'
     shutil.copy('Tests/Hosted/SpaceExercise.swift',app)
+    hud=app/"Views/Popup/RecordingHUDView.swift"
+    with hud.open("a") as f:
+        f.write("\n" + Path("Tests/Hosted/MeterExercise.swift").read_text())
     def edit(file, old, new, plus=''):
         path=app/file
         code=path.read_text()
@@ -29,9 +32,20 @@ extension AppController {
         return installHotkey()
     }
     func fixturePress(_ code: CGKeyCode, _ down: Bool) { hotkey.dispatch(code == 79 ? 1 : (code == 64 ? 2 : 3), down) }
+    func probePhysicalKey() -> Bool { hotkey.probePhysicalKey() }
     var visibleInActiveSpace: Bool { popup.surfaceVisible }
 }
 ''')
+    edit("HotkeyMonitor.swift", '    func dispatch(_ id: UInt32, _ down: Bool) {',
+         """    static var suppressRelease: UInt32 = 0
+    static var lost = 0
+    func probePhysicalKey() -> Bool { held(2) }
+    func dispatch(_ id: UInt32, _ down: Bool) {
+        if !down && Self.suppressRelease == id {
+            Self.suppressRelease = 0
+            Self.lost += 1
+            return
+        }""")
     edit("Views/Popup/PopupPresenter.swift",'    var transparent: Bool {','''    var surfaceVisible: Bool {
         guard visible, let panel else { return false }
         return panel.isOnActiveSpace && panel.occlusionState.contains(.visible)
@@ -55,6 +69,7 @@ def trial(mode):
         out=subprocess.run([sys.argv[2],'-soundEffects','Off','-recordingWindow','Mini'],
             env=dict(env,RECEIVER=str(other.pid)),timeout=100,capture_output=True)
         stages=[]
+        heights=[]
         print("LAB spaces.keys", [out.stderr.count(b"cancel " + k) for k in [b"register id=", b"dispatch id=1", b"dispatch id=2", b"dispatch id=3"]])
         print("LAB spaces.starts", out.stderr.count(b"LightTTS trace: recording-start-request "))
         print("LAB spaces.panels", out.stderr.count(b"LightTTS trace: panel-ordered-front "))
@@ -62,7 +77,8 @@ def trial(mode):
             if re.fullmatch(rb'LAB spaces\.[a-z]+ [0-9]+',line):
                 print(line.decode())
                 if b'.stage' in line: stages.append(int(line.split()[-1]))
-        if out.returncode!=0 or stages!=list(range(1,8)):
+                if b'.height' in line: heights.append(int(line.split()[-1]))
+        if out.returncode!=0 or len(heights)!=10 or stages!=list(range(1,8)):
             return False
         assert other.wait(timeout=5)==0
         return True

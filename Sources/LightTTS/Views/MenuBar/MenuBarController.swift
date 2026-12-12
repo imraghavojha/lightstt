@@ -53,6 +53,7 @@ enum SettingsWindowSizing {
     // MARK: Menu
 
     func menuNeedsUpdate(_ menu: NSMenu) {
+        inputs.presented()
         menu.removeAllItems()
         switch app.state {
         case "recording":
@@ -85,7 +86,7 @@ enum SettingsWindowSizing {
 
     private func modelItem() -> NSMenuItem {
         let selected = UserDefaults.standard.string(forKey: "selectedModel") ?? ModelDefaults.selectedModel
-        let installed = app.models.filter { ModelStore.exists($0) }
+        let installed = app.models.filter { $0.id != app.library.removing && ModelStore.exists($0) }
         let current = installed.first { $0.id == selected }
         let parent = item("Model", detail: current?.name ?? "None", action: nil)
         let submenu = NSMenu()
@@ -176,6 +177,7 @@ enum SettingsWindowSizing {
     // MARK: Settings window
 
     func openSettingsWindow() {
+        inputs.presented()
         UITrace.begin("settings-window")
         NSApp.activate(ignoringOtherApps: true)
         if let window {

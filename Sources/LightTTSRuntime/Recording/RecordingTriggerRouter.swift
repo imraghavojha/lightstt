@@ -4,17 +4,23 @@ import Foundation
 public final class RecordingTriggerRouter {
     private weak var owner: (any RecordingActions)?
     private let scheduler: any RuntimeScheduling
+    private let diagnostics: Diagnostics?
     private var pushSession: SessionID?
     private var mouseSession: SessionID?
     private var mouseDownTime: TimeInterval?
 
-    public init(recording: any RecordingActions, scheduler: any RuntimeScheduling) {
+    public init(
+        recording: any RecordingActions, scheduler: any RuntimeScheduling,
+        diagnostics: Diagnostics? = nil
+    ) {
+        self.diagnostics = diagnostics
         owner = recording
         self.scheduler = scheduler
     }
 
     public func handle(_ event: ShortcutEvent) {
         guard let recording = owner else { return }
+        diagnostics?.observe(event)
         switch event {
         case .toggle:
             switch recording.snapshot.phase {

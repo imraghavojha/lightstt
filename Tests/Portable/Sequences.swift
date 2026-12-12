@@ -89,9 +89,13 @@ private final class Player: PlayerControlling {
     var playing = true
     var acknowledgeOnly = false
     var valid = true
+    var onRead: (() -> Void)?
     var resumes = 0
     func runningPlayers() -> [String] { ["fixture"] }
-    func state(_ player: String) -> String? { playing ? "playing" : "paused" }
+    func state(_ player: String) -> String? {
+        onRead?()
+        return playing ? "playing" : "paused"
+    }
     func authorized(_ player: String) -> Bool { true }
     func pause(_ player: String) -> Bool {
         if !acknowledgeOnly { playing = false }
@@ -121,15 +125,46 @@ private func checkMedia(_ scenario: Int) throws {
     if scenario == 2 { player.playing = true }
     gate.stop()
     if scenario == 3 { _ = gate.start() }
+    if scenario == 5 || scenario == 6 {
+        var reads = 0
+        player.onRead = { [unowned player] in
+            reads += 1
+            // Either one of the paused replies belongs to another item.
+            player.valid = reads != scenario - 4
+        }
+    }
     session.end()
     session.end()
+    if scenario == 6 {
+        precondition(player.resumes == 0, "changed item while awaiting paused reply")
+    }
     precondition(player.resumes == (scenario == 4 ? 1 : 0), "unintended or missing resume")
 }
 
 @main
 struct Sequences {
     @MainActor static func main() async throws {
+        if CommandLine.arguments.dropFirst().first == "--report" {
+            do {
+                var input = Data()
+                while input.count <= 32_768,
+                    let block = try FileHandle.standardInput.read(upToCount: 32_769 - input.count),
+                    !block.isEmpty
+                {
+                    input.append(block)
+                }
+                let trace = try DiagnosticReplay(input)
+                await trace.run()
+            } catch {
+                print(
+                    "Rejected diagnostic report", (error as? DiagnosticReplay.Problem) ?? .malformed
+                )
+                exit(65)
+            }
+            return
+        }
         checkTransitions()
+        checkDeadlines()
         checkReadback()
         if CommandLine.arguments.dropFirst().first == "--trace" {
             let steps = CommandLine.arguments[2].split(separator: ",").map {
@@ -140,8 +175,13 @@ struct Sequences {
             return
         }
         await Replay.verify([.pressMouse, .escape, .pressMouse], seed: 0)
+        try await DiagnosticReplay.check()
         await checkInputScenarios()
+        // Exercise every transport contract even when replaying one seed.
+        // Check ownership and command readback before crossing IPC boundaries.
+        for scenario in 0...6 { try checkMedia(scenario) }
         try checkMediaScenarios()
+        checkPermissionScenarios()
         let board = Simulation()
         let service = InsertionService(
             focus: board, clipboard: board,

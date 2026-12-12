@@ -8,8 +8,46 @@ import LightTTSRuntime
 final class FrameCount: @unchecked Sendable {
     static let shared = FrameCount()
     private let lock = NSLock()
-    private var frames: Int = 0
-    func record(_ value: Int) { lock.withLock { frames = value } }
+    private var serial = 0
+    private var subscriptionsOff = false
+    private var wrongDevice = false
+    private var reads = 0
+
+    func rejectSubscriptions(_ reject: Bool) { lock.withLock { subscriptionsOff = reject } }
+    func replaceDevice(_ replace: Bool) { lock.withLock { wrongDevice = replace } }
+    var reject: Bool { lock.withLock { subscriptionsOff } }
+    var changed: Bool {
+        lock.withLock {
+            if subscriptionsOff || wrongDevice { reads += 1 }
+            return wrongDevice
+        }
+    }
+    var checks: Int { lock.withLock { reads } }
+    private var frames = 0
+    private var streams = 0
+    private var readback: AudioDeviceID?
+    func begin() -> Int {
+        lock.withLock {
+            serial += 1
+            frames = 0
+            streams = 0
+            readback = nil
+            return serial
+        }
+    }
+    func opened(_ id: Int, unit: HALInput) {
+        let device = unit.device
+        lock.withLock {
+            guard id == serial else { return }
+            readback = device
+            streams = Int(unit.format.channelCount)
+        }
+    }
+    func record(_ id: Int, _ value: Int) {
+        lock.withLock { if id == serial { frames = value } }
+    }
+    var channels: Int { lock.withLock { streams } }
+    var device: AudioDeviceID? { lock.withLock { readback } }
     var value: Int { lock.withLock { frames } }
 }
 
@@ -73,10 +111,12 @@ enum RouteExercise {
             let checked = menu.realMicrophones().items.filter { $0.state == .on }
             check(checked.count == 1 && checked[0].representedObject as? String == uid)
             check(
-                InputSelection.current == uid && SettingsView(controller: app).selectedInput == uid)
+                InputSelection.current == uid
+                    && SettingsView(controller: app).header.selectedInput == uid)
         }
         let initialHistory = app.history.count
         let firstCount = NSPasteboard.general.changeCount
+        var verifiedInputs = [String: Int]()
         var takes = 0
         var faults: [Int] = []
         // An absent pin must fail even if the default is healthy. Do not
@@ -109,7 +149,6 @@ enum RouteExercise {
                 }
                 choose(keys[index])
             }
-            FrameCount.shared.record(0)
             let began = ProcessInfo.processInfo.systemUptime
             app.start()
             await wait { app.state == "recording" || app.state == "error" }
@@ -121,7 +160,10 @@ enum RouteExercise {
                 continue
             }
             check(app.recordingPanelVisible)
-            check(app.observedDevice == expected)
+            check(app.observedDevice == expected && FrameCount.shared.device == expected)
+            let channels = FrameCount.shared.channels
+            check(channels > 0)
+            if !keys[index].isEmpty { verifiedInputs[keys[index]] = channels }
             let routeIsDefault = InputDevice.uid(of: expected) == initial.id
             // A selection while recording applies to the NEXT activation.
             choose(keys[(index + 1) % 3])
@@ -141,6 +183,8 @@ enum RouteExercise {
                 app.inputStatus?.contains(signal == .silent ? "Silent samples" : "Receiving audio")
                     == true)
             app.cancel()
+            check(app.state == "idle" && !app.recordingPanelVisible)
+            await wait { FrameCount.shared.value > 0 }
             let frames = FrameCount.shared.value
             check(app.state == "idle" && !app.recordingPanelVisible && frames > 0)
             check(app.observedDevice == nil && app.observedSignal == nil)
@@ -163,14 +207,20 @@ enum RouteExercise {
         // our own object makes the driver disappear mid-stream. Recreate the
         // same UID to test a returning pin with a new device ID.
         let pin = "test.lighttts." + UUID().uuidString
-        for iteration in 0..<4 {
+        for iteration in 0..<6 {
+            let pair = iteration >= 4
             let subdevice = inputs[iteration % 2].id
+            let components = pair ? [subdevice, inputs[(iteration + 1) % 2].id] : [subdevice]
+            let channels = components.reduce(0) { $0 + (verifiedInputs[$1] ?? 0) }
+            check(components.allSatisfy { verifiedInputs[$0] != nil })
             let description: [String: Any] = [
                 kAudioAggregateDeviceNameKey: "LightTTS disposable fixture",
                 kAudioAggregateDeviceUIDKey: pin,
                 kAudioAggregateDeviceMainSubDeviceKey: subdevice,
                 kAudioAggregateDeviceIsPrivateKey: true,
-                kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: subdevice]],
+                kAudioAggregateDeviceSubDeviceListKey: components.map {
+                    [kAudioSubDeviceUIDKey: $0]
+                },
             ]
             var fixture = AudioObjectID(kAudioObjectUnknown)
             check(
@@ -185,10 +235,16 @@ enum RouteExercise {
             choose(pin)
             app.start()
             await wait { app.state == "recording" && app.observedSignal == .silent }
-            check(app.observedDevice == fixture)
+            check(app.observedDevice == fixture && FrameCount.shared.device == fixture)
+            let captured = FrameCount.shared.channels
+            evidence("channels", [iteration, components.count, channels, captured])
+            check(channels == captured)
+            await pause(120)
+            check(app.observedDevice == fixture && app.observedSignal == .silent)
             let removed = ProcessInfo.processInfo.systemUptime
             check(AudioHardwareDestroyAggregateDevice(fixture) == noErr)
             await wait { app.state == "error" }
+            await wait { FrameCount.shared.value > 0 }
             let elapsed = Int((ProcessInfo.processInfo.systemUptime - removed) * 1000)
             check(InputSelection.current == pin && app.observedDevice == nil)
             check(initial.id == InputDevice.systemDefault?.id)
@@ -212,7 +268,43 @@ enum RouteExercise {
                     && NSPasteboard.general.changeCount == firstCount)
             evidence("recovered", [iteration, elapsed])
         }
-        evidence("unplug", [4])
+        evidence("unplug", [6])
+
+        // A simulated readback fault while the actual VM input continues
+        // to deliver packets. Only this capture's listener registration and
+        // route query result are faulted. Do not touch any system preferences.
+        // Then reproduce a changed identity immediately before Stop while
+        // registration succeeded but no change callback has arrived yet.
+        for step in 0..<7 {
+            let probe = FrameCount.shared
+            probe.rejectSubscriptions(step < 4)
+            choose(keys[step % 3])
+            app.start()
+            await wait { app.state == "recording" && app.observedSignal == .silent }
+            await pause(step < 4 ? 150 : 650)
+            let start = ProcessInfo.processInfo.systemUptime
+            let before = probe.checks
+            probe.replaceDevice(true)
+            if step % 2 == 1 || step >= 4 { app.stop() }
+            await wait { app.state == "error" }
+            let elapsed = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
+            let extra = probe.checks - before
+            evidence("read", [step, extra, app.message.contains("silent") ? 1 : 0])
+            check(extra > 0 && app.observedDevice == nil && elapsed < 2000)
+            check(app.message.contains("interrupted") || app.message.contains("disconnected"))
+            check(
+                probe.value > 0 && app.history.count == initialHistory
+                    && NSPasteboard.general.changeCount == firstCount)
+            probe.replaceDevice(false)
+            probe.rejectSubscriptions(false)
+            app.cancel()
+            choose(keys[(step + 1) % 3])
+            app.start()
+            await wait { app.state == "recording" && app.observedSignal == .silent }
+            app.cancel()
+            check(app.state == "idle" && !app.recordingPanelVisible)
+            evidence("watch", [step, elapsed, extra])
+        }
         RunLoop.main.perform { MainActor.assumeIsolated { NSApp.terminate(nil) } }
     }
 }

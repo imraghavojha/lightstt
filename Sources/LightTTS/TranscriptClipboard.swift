@@ -1,12 +1,18 @@
-import AppKit
+import Foundation
+import LightTTSRuntime
 
-func writeTranscriptToClipboard(_ text: String) {
-    let board = NSPasteboard.general
-    let item = NSPasteboardItem()
-    item.setString(text, forType: .string)
-    if !(UserDefaults.standard.object(forKey: "clipboardHistory") as? Bool ?? true) {
-        item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
-        item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+/// Library Copy is an independent publication. It supersedes a pending
+/// restoration and follows the same transient and concealed type policy.
+@MainActor
+func writeTranscriptToClipboard(
+    _ text: String, using session: ClipboardSession, defaults: UserDefaults = .standard
+) throws {
+    guard !text.isEmpty else { return }
+    do {
+        let allow = defaults.object(forKey: "clipboardHistory") as? Bool ?? true
+        try session.write(text, allowClipboardHistory: allow)
+    } catch {
+        Diagnostics.shared.record(.clipboardConflict)
+        throw error
     }
-    board.clearContents(); board.writeObjects([item])
 }

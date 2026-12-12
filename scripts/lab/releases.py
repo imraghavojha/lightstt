@@ -13,22 +13,35 @@ import tempfile
 import threading
 import time
 
+from measurements import manifest, schedule
 from resources import columns, delta, probe, report, rounded, sample, summary, timebase
 
 probe.displayText.restype = c.c_uint64
 clock = time.monotonic
 names = sys.argv[1:]
 original = os.getenv('LAB_ORIGINAL_PACING') == '1'
-assert (len(names) >= 2 or original) and set(names) <= {'main', 'previous', 'verification', 'candidate'}
+external = os.getenv('LAB_VISIBLE') == '1'
+receiver = None
+assert (len(names) >= 2 or original) and set(names) <= {'main', 'previous', 'verification', 'candidate', 'twin'}
 clips = ['brief', 'short', 'medium', 'long']
 duration = {key: Path(key + '.pcm').stat().st_size / 64000 for key in clips}
 model = dict(id='parakeet-v3', name='Parakeet TDT 0.6B v3', engine='parakeet', version='v3')
+if external and Path('source-revisions.json').is_file():
+    report('manifest', manifest(names))
 report('audio_seconds', duration)
+
+
+assert "MallocLargeCache" not in os.environ and "MallocSpaceEfficient" not in os.environ
+policies = {name: Path(name + '.policy').read_text().strip() for name in names}
+assert set(policies.values()) <= {'uncached', 'inherited'}
+report('helper_policy', policies)
 
 
 def independent(name):
     reader, writer = os.pipe()
     env = dict(os.environ, LIGHTTTS_REPLY_FD=str(writer))
+    if policies[name] == 'uncached':
+        env['MallocLargeCache'] = '0'
     output = {}
     with os.fdopen(reader, 'rb') as replies:
         engine = subprocess.Popen([f'./{name}.app/Contents/Helpers/LightTTSEngine'],
@@ -104,6 +117,8 @@ class App:
                    LIGHTTTS_CONTROL_PCM=str(self.folder / 'input.pcm'), LAB_HISTORY=str(self.folder),
                    LIGHTTTS_TEST_PASTE='1', LIGHTTTS_TEST_MODEL='parakeet-v3',
                    LIGHTTTS_LAUNCH_MARKER=str(self.marker), LIGHTTTS_TRACE='1')
+        if receiver:
+            env['LAB_RECEIVER_PID'] = str(receiver.pid)
         self.launch = clock()
         with self.log.open('xb') as file:
             self.process = subprocess.Popen([f'./{name}.app/Contents/MacOS/LightTTS',
@@ -164,11 +179,14 @@ class App:
         assert len({entry['id'] for entry in entries}) == len(entries)
         return True
 
-    def take(self, key='short', distributed=False):
+    def take(self, key='short', distributed=False, start_idle=False):
         self.set_clip(key)
-        text = c.create_string_buffer(16384)
-        probe.displayText(-1, text, len(text))
-        count = probe.boardCount()
+        if receiver:
+            receiver.prepare(reference[key])
+        else:
+            text = c.create_string_buffer(16384)
+            probe.displayText(-1, text, len(text))
+            count = probe.boardCount()
         offset = self.log.stat().st_size
         fire = (lambda: probe.toggle(self.bundle)) if distributed else (lambda: self.command(b'T'))
         fire()
@@ -176,6 +194,8 @@ class App:
         self.until(lambda: 'fixture-eof' in dict(self.trace(offset)), 'last frame', 45)
         if self.helper is None:
             self.helper, = children(self.process.pid)
+        if receiver:
+            receiver.arm()
         stop_requested = clock()
         fire()
         rendered = 0
@@ -185,14 +205,30 @@ class App:
             rendered = probe.displayText(count, text, len(text))
             return rendered
 
-        self.until(display, 'delivery', 150, .001)
-        first_display = clock()
-        assert text.value == reference[key], 'control and direct helper differ'
-        final_count = probe.boardCount()
+        if receiver:
+            try:
+                rendered = receiver.expect('visible')
+                first_display = clock()
+                if start_idle:
+                    # The last delivery of each app happens at a different time.
+                    # Preserve both the individual timeline (including cleanup)
+                    # and the common fully quiescent interval.
+                    self.visible_start = (first_display, self.sample())
+                assert receiver.expect('restored',b'C') == receiver.count
+            except Exception:
+                report(self.name+'.receiver_failure',[t for t,_ in self.trace(offset)])
+                raise
+            self.until(lambda: 'text-inserted' in dict(self.trace(offset)), 'post-delivery', 20)
+        else:
+            self.until(display, 'delivery', 150, .001)
+            first_display = clock()
+            assert text.value == reference[key], 'control and direct helper differ'
+            final_count = probe.boardCount()
         self.counter += 1
         self.until(lambda: self.history_matches(key), 'archive', 30, .02)
         time.sleep(.25)
-        assert probe.boardCount() == final_count, 'duplicate clipboard writes'
+        if not receiver:
+            assert probe.boardCount() == final_count, 'duplicate clipboard writes'
         assert children(self.process.pid) == [self.helper], 'unexpected child lifetime'
         trace = self.trace(offset)
         tags = [k for k, _ in trace]
@@ -201,6 +237,7 @@ class App:
                       'helper-inference-start', 'helper-inference-end', 'pcm-verified'):
             assert tags.count(stage) == 1, 'missing or duplicate ' + stage
         assert 'pcm-mismatch' not in tags
+        assert [k for k in tags if k.startswith('heap-')] == ['heap-' + policies[self.name]]
         t = dict(trace)
         pacing = (t['fixture-eof'] - t['fixture-source-start']) * timebase / 1e6
         if original or self.counter == 1 or key == 'long':
@@ -208,9 +245,15 @@ class App:
         inference = (t['helper-inference-end'] - t['helper-inference-start']) * timebase / 1e6
         visible = (rendered - t['stop-enter']) * timebase / 1e6
         service = (t['inference-finished'] - t['inference-start']) * timebase / 1e6
-        popup = (t['panel-ordered-front'] - t['recording-start-request']) * timebase / 1e6
+        assert 'panel-ordered-front' in t and tags.count('fixture-start-panel') == 1
+        assert t['recording-start-request'] <= t['fixture-start-panel'] <= t['fixture-source-start']
+        popup = (t['fixture-start-panel'] - t['recording-start-request']) * timebase / 1e6
         row = [inference, service - inference, visible - service, visible - inference,
                visible, (first_display - stop_requested) * 1000, popup]
+        if receiver:
+            assert tags.count('fixture-post') == 1
+            row.extend([(t['fixture-post']-t['inference-finished'])*timebase/1e6,
+                        (rendered-t['fixture-post'])*timebase/1e6])
         assert min(row) >= 0
         if self.counter == 1:
             row.extend([self.ready, (first_display - self.launch) * 1000])
@@ -255,7 +298,25 @@ def interval(apps, label, seconds, loaded):
         return {name: app.sample() if loaded else [sample(app.process.pid)] for name, app in apps.items()}
     before = snapshot()
     t = clock()
-    time.sleep(seconds)
+    milestones = (1, 3, 10, 30, 60, 120, 300) if label == 'idle' else ()
+    times = [(t + sec, None) for sec in milestones]
+    if receiver and loaded:
+        times.extend((app.visible_start[0] + seconds, name) for name,app in apps.items())
+    for target, owner in sorted(times, key=lambda item:item[0]):
+        time.sleep(max(0.,target-clock()))
+        if owner is None:
+            snap = snapshot()
+            for name in apps:
+                report(name + '.quiescent.' + str(int(target-t)), usage(before[name],snap[name]))
+        else:
+            app = apps[owner]
+            at, initial = app.visible_start
+            row = app.sample()
+            elapsed = clock() - at
+            report(owner + '.post_seconds',elapsed)
+            assert abs(elapsed-seconds) < 0.5, 'idle timing drift'
+            report(owner + '.post',usage(initial,row))
+    time.sleep(max(0., t+seconds-clock()))
     after = snapshot()
     report(label + '.seconds', clock() - t)
     report(label + '.floor', delta(floor, sample(control.pid)))
@@ -267,9 +328,12 @@ def interval(apps, label, seconds, loaded):
 
 
 def experiment():
-    cold_count = 12 if 'candidate' in names else 6
-    report('times_ms', ['helper', 'service_overhead', 'app_and_observer', 'outside_inference',
-                        'stop_to_visible', 'pipe_to_visible', 'start_to_popup', 'ready_cold', 'launch_to_visible_cold'])
+    cold_count = 24 if receiver else 12 if 'candidate' in names else 6
+    stages = ['helper', 'service_overhead', 'app_and_observer', 'outside_inference',
+              'stop_to_visible', 'pipe_to_visible', 'start_to_initial_panel']
+    if receiver:
+        stages += ['reply_to_post','post_to_display']
+    report('times_ms', stages + ['ready_cold', 'launch_to_visible_cold'])
     report('resources', [columns, 'app', 'helper', 'sum'])
     cold = defaultdict(list)
     starts = defaultdict(list)
@@ -294,9 +358,7 @@ def experiment():
     for thread in threads:
         thread.start()
     # Interleave launch order, payloads, and windows above and below the 15 s boundary.
-    plan = ['brief', 'short', 'short', 'medium', 'brief', 'short', 'short'] * 5
-    for pos in [31, 20, 6]:
-        plan.insert(pos, 'long')
+    plan = schedule(receiver is not None)
     warm = {name: defaultdict(list) for name in names}
     charges = {name: defaultdict(list) for name in names}
     memory = defaultdict(list)
@@ -305,8 +367,10 @@ def experiment():
         for name in rotate(index):
             app = apps[name]
             before = app.sample()
-            row = app.take(key)
+            row = app.take(key, start_idle=(index == len(plan)-1))
             after = app.sample()
+            if receiver:
+                report(name + '.visible.' + key + '.' + str(index), row)
             charges[name][key].append(usage(before, after))
             warm[name][key].append(row)
             memory[name].append([entry[i] for i in (4, 6) for entry in after])
@@ -347,12 +411,14 @@ def experiment():
 
 
 if original:
-    assert names == ['main']
-    reference = independent('main')
-    app = App('main')
+    assert names in (['main'], ['candidate'])
+    reference = independent(names[0])
+    app = App(names[0])
     try:
         for key in ('short', 'long'):
             report('original_relative_pacing.' + key, app.take(key))
+            if key == 'long' and names[0] == 'candidate':
+                assert 'fixture-watchdog' not in dict(app.trace())
     finally:
         app.quit()
     sys.exit(0)
@@ -361,4 +427,19 @@ reference = independent('main' if 'main' in names else names[0])
 for target in names:
     if target != ('main' if 'main' in names else names[0]):
         assert reference == independent(target), 'standalone outputs differ across revisions'
-experiment()
+if external:
+    from receiver import Receiver
+    receiver=Receiver()
+    initial=sample(receiver.pid)
+    report('endpoint', 'Command-V into separate AppKit receiver')
+    try:
+        experiment()
+        assert receiver.count==(24+50+1)*len(names)
+        report('receiver.totals',[receiver.count,delta(initial,sample(receiver.pid))])
+        receiver.close()
+    finally:
+        if receiver.process.poll() is None:
+            receiver.process.kill()
+            receiver.process.wait()
+else:
+    experiment()

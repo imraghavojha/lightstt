@@ -40,7 +40,7 @@ private final class HelperEngineClient: EngineClient {
     }
 
     func transcribe(_ audio: PCM16k) async throws -> String {
-        try await helper.transcribe(samples: audio.samples)
+        try await helper.transcribe(audio)
     }
 
     func terminate() {
@@ -56,7 +56,8 @@ private final class NativeTimerCancellation: ScheduledCancellation {
 }
 
 @MainActor
-struct NativeTranscriptionScheduler: RuntimeScheduling {
+struct NativeTranscriptionScheduler: InputScheduling {
+    var sampleTime: @Sendable () -> TimeInterval { { ProcessInfo.processInfo.systemUptime } }
     var wallTime: Date { Date() }
     var monotonicTime: TimeInterval { ProcessInfo.processInfo.systemUptime }
     func schedule(after delay: TimeInterval, _ action: @escaping @MainActor () -> Void)

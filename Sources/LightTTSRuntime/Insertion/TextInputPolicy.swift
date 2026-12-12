@@ -5,17 +5,21 @@ public enum FocusDisposition: Sendable {
 }
 public enum FocusError: LocalizedError, Equatable {
     case secure, unavailable, changed, modifiersHeld, eventCreationFailed, clipboardChanged,
-        cancelled, superseded, clipboardUnavailable
+        cancelled, superseded, clipboardUnavailable, unconfirmed, destinationMoved,
+        focusLostAfterPost
     public var errorDescription: String? {
         switch self {
         case .secure: return "Copied: secure field"
         case .unavailable: return "No focused editable field"
+        case .focusLostAfterPost: return "Focus changed during insertion"
+        case .destinationMoved: return "Focus changed during clipboard publication"
         case .changed: return "The focused field or app changed before text could be inserted"
         case .modifiersHeld: return "Release the shortcut keys before pasting"
         case .eventCreationFailed: return "Could not create paste keyboard events"
         case .clipboardChanged: return "The clipboard changed before pasting"
         case .clipboardUnavailable: return "The current clipboard could not be preserved"
         case .superseded: return "Clipboard changed during delivery"
+        case .unconfirmed: return "Could not confirm pasted text"
         case .cancelled: return "Delivery cancelled"
         }
     }

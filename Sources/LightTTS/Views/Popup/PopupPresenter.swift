@@ -18,6 +18,7 @@ import LightTTSRuntime
 
     @objc private func spaceChanged() {
         guard visible else { return }
+        Diagnostics.shared.record(.spaceChanged)
         redisplay?()
         if visible { panel?.orderFrontRegardless() }
     }

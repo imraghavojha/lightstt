@@ -3,7 +3,7 @@ import Foundation
 /// Offsets in Accessibility and NSText are UTF-16 code units. Never read a
 /// document, or even a range, just because a key event was accepted. First
 /// require both the expected change in length and the exact collapsed cursor.
-public struct PasteReadback: Sendable {
+public struct PasteReadback: Sendable, Equatable {
     let selection: NSRange
     let count: Int
 

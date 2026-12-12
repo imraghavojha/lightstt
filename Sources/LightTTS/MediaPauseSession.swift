@@ -80,20 +80,33 @@ protocol PlayerControlling {
     func pause(_ player: String) -> Bool
     func resume(_ player: String) -> Bool
     func ownershipValid(_ player: String) -> Bool
+    func preparePause(_ player: String)
     func observedPause(_ player: String)
 }
 
 extension PlayerControlling {
+    func preparePause(_ player: String) {}
     func observedPause(_ player: String) {}
 }
 
-struct PlayerPauseError: Error { let paused: [String] }
+struct PlayerPauseError: Error {
+    let paused: [String]
+    var commanded = false
+
+    // The original command might still arrive. Never send a second pause
+    // through a global service that may now address a different application.
+    var canTryOtherPlayer: Bool { paused.isEmpty && !commanded }
+}
 
 final class PlayerMediaController: MediaControlling {
     var onObservedPause: (() -> Void)?
     var onObservedResume: (() -> Void)?
     var onUnconfirmedResume: (() -> Void)?
     private let waitForUpdate: (() -> Void)?
+    // The outer session can defer an old Stop until after another Start.
+    // Its process list is a work queue. Only an uninterrupted observed pause
+    // can authorize one Play, even when the player sends no notifications.
+    private var resumable = Set<String>()
     private let players: any PlayerControlling
     private let gate: MediaGate
     init(players: any PlayerControlling, gate: MediaGate, waitForUpdate: (() -> Void)? = nil) {
@@ -119,18 +132,35 @@ final class PlayerMediaController: MediaControlling {
     }
     func pausePlaying() throws -> [String] {
         let running = Set(players.runningPlayers()).sorted()
+        resumable.formIntersection(running)
         var paused: [String] = []
         var failed = false
+        var commanded = false
         for player in running {
             guard gate.operationIsActive() else { break }
             guard players.authorized(player), let state = readState(player) else {
+                resumable.remove(player)
                 failed = true
                 continue
             }
+            if resumable.contains(player) &&
+                (state != "paused" || !players.ownershipValid(player)) {
+                resumable.remove(player)
+            }
             if state == "playing" {
-                if gate.ifActive({ players.pause(player) }),
+                // Reading a player can block. Check the generation again before sending.
+                guard gate.operationIsActive() else { break }
+                players.preparePause(player)
+                // Looking up the playing item is a separate, potentially slow
+                // IPC. A user pause in that gap belongs to the user even when
+                // the player sends no notification.
+                guard gate.operationIsActive() else { break }
+                guard let fresh = readState(player) else { failed = true; continue }
+                guard fresh == "playing" else { continue }
+                if gate.ifActive({ commanded = true; return players.pause(player) }),
                    observe("paused", for: player) {
                     players.observedPause(player)
+                    resumable.insert(player)
                     onObservedPause?()
                     paused.append(player)
                 } else { failed = true }
@@ -138,7 +168,7 @@ final class PlayerMediaController: MediaControlling {
                 if !gate.operationIsActive() { break }
             }
         }
-        if failed { throw PlayerPauseError(paused: paused) }
+        if failed { throw PlayerPauseError(paused: paused, commanded: commanded) }
         return paused
     }
     private func readState(_ player: String) -> String? {
@@ -156,9 +186,15 @@ final class PlayerMediaController: MediaControlling {
     func resume(_ paused: [String]) -> [String] {
         var pending: [String] = []
         for player in Set(paused).sorted() {
-            guard players.runningPlayers().contains(player) else { continue }
-            guard gate.operationIsStopped() else {
+            guard resumable.remove(player) != nil, players.runningPlayers().contains(player) else {
+                continue
+            }
+            func postpone() {
+                resumable.insert(player)
                 pending.append(player)
+            }
+            guard gate.operationIsStopped() else {
+                postpone()
                 continue
             }
             guard players.authorized(player), let state = readState(player) else {
@@ -166,14 +202,22 @@ final class PlayerMediaController: MediaControlling {
                 continue
             }
             guard state == "paused", players.ownershipValid(player) else { continue }
+            // ownershipValid may perform another track lookup. Do not
+            // restart a stopped item or issue Play to an already playing one.
+            guard let confirmed = readState(player) else {
+                onUnconfirmedResume?()
+                continue
+            }
+            // A state reply can still say "paused" after a track change.
+            // Require two complete observations of state and item. Consent
+            // to resume cannot survive a failed or inconsistent sample.
+            guard confirmed == "paused", players.ownershipValid(player) else { continue }
             // The command may complete after another recording starts. Once sent,
             // ownership is discharged even if the generation changes during the reply.
-            var sent = false
-            _ = gate.ifStopped { sent = players.resume(player); return sent }
-            if sent {
-                if observe("playing", for: player) { onObservedResume?() }
-                else { onUnconfirmedResume?() }
-            } else if !gate.operationIsStopped() { pending.append(player) }
+            var reply: Bool?
+            _ = gate.ifStopped { reply = players.resume(player); return reply == true }
+            guard let reply else { postpone(); continue }
+            if reply && observe("playing", for: player) { onObservedResume?() }
             else { onUnconfirmedResume?() }
         }
         return pending

@@ -54,6 +54,31 @@ import Foundation
             }
         }
         precondition(calls == 2 && lseek(fd, 0, SEEK_END) == 0)
+        for count in [1, 3, 7, 12] {
+            reject {
+                try PCMExchange.write(frames: count, to: fd, check: {}) { write in
+                    try [Float(1), -0.5].withUnsafeBufferPointer(write)
+                    try [Float(3), 0.7].withUnsafeBufferPointer(write)
+                }
+            }
+            precondition(lseek(fd, 0, SEEK_END) == 0)
+        }
+        for failAfter in 0...4 {
+            reject {
+                try PCMExchange.write(frames: 4, to: fd, check: {}) { write in
+                    for part in 0...4 {
+                        if part == failAfter { throw CancellationError() }
+                        try [Float(part)].withUnsafeBufferPointer(write)
+                    }
+                }
+            }
+            precondition(lseek(fd, 0, SEEK_END) == 0)
+        }
+        try PCMExchange.write(frames: 5, to: fd, check: {}) { write in
+            for part in 0..<5 { try [Float(part)].withUnsafeBufferPointer(write) }
+        }
+        let joined = try PCMExchange.read(frames: 5, from: fd)
+        precondition(joined == [0, 1, 2, 3, 4])
         reject { try PCMExchange.write([0], to: -1) {} }
         reject { _ = try PCMExchange.read(frames: 1, from: -1) }
         let pipe = Pipe()

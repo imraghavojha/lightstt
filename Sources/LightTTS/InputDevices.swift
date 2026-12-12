@@ -8,18 +8,25 @@ enum InputSelection {
     static let key = "inputDeviceUID"
     static var current: String {
         get { SettingsDefaults.store.string(forKey: key) ?? "" }
-        set { SettingsDefaults.store.set(newValue, forKey: key) }
+        set {
+            if current != newValue { Diagnostics.shared.record(.inputChanged) }
+            SettingsDefaults.store.set(newValue, forKey: key)
+        }
     }
 }
 
-struct InputDevice: Identifiable, Equatable, Sendable {
-    let id: String
-    let name: String
+typealias InputDevice = InputDeviceDescriptor
+
+extension InputDeviceDescriptor {
     /// Physical and user-facing virtual inputs, without the private aggregate devices
     /// Core Audio creates for voice processing or default-device routing.
     static var available: [InputDevice] {
+        inputs(among: AudioSettings.enumerateDevices() ?? [])
+    }
+
+    static func inputs(among devices: [AudioDeviceID]) -> [InputDevice] {
         var seen = Set<String>()
-        return AudioSettings.deviceIDs.compactMap { device in
+        return devices.compactMap { device in
             guard isInput(device), isAlive(device),
                   let input = describe(device), seen.insert(input.id).inserted else { return nil }
             return input
@@ -68,33 +75,15 @@ struct InputDevice: Identifiable, Equatable, Sendable {
         return [followDefault] + available.filter { $0.id != systemDefault?.id }
     }
     static func options(available: [InputDevice], systemDefault: InputDevice?, selected: String) -> [InputDevice] {
-        var seen = Set<String>()
-        var available = available.filter { !$0.id.isEmpty && seen.insert($0.id).inserted }
-        if let systemDefault, !seen.contains(systemDefault.id) { available.append(systemDefault) }
-        // Number homonyms by stable local UID order, independent of discovery and default order.
-        let names = Dictionary(grouping: available, by: \.name)
-        func label(_ device: InputDevice) -> InputDevice {
-            guard let group = names[device.name], group.count > 1,
-                let index = group.map(\.id).sorted().firstIndex(of: device.id) else { return device }
-            return InputDevice(id: device.id, name: device.name + " (" + String(index + 1) + ")")
-        }
-        let systemDefault = systemDefault.map(label)
-        var result = choices(available: available.map(label), systemDefault: systemDefault)
-        if let systemDefault {
-            result[0] = InputDevice(id: "", name: "System Default · " + systemDefault.name)
-            result.insert(InputDevice(id: systemDefault.id, name: "Pin " + systemDefault.name), at: 1)
-        }
-        if !selected.isEmpty && !result.contains(where: { $0.id == selected }) {
-            result.append(InputDevice(id: selected, name: "Unavailable microphone"))
-        }
-        return result
+        InputInventory(available: available, systemDefault: systemDefault).choices(for: selected)
     }
 
     static func resolve(_ deviceUID: String) throws -> RouteIdentity {
         guard let device = AudioSettings.device(for: deviceUID, scope: kAudioDevicePropertyScopeInput),
               let route = RouteIdentity(selection: deviceUID, device: device, uid: uid(of: device)),
-              isInput(device), isAlive(device)
+              isAlive(device)
         else { throw SpeechError.audio("The selected microphone is unavailable.") }
+        guard isInput(device) else { throw CaptureServiceError.awaitingInputStream }
         return route
     }
 
@@ -125,23 +114,23 @@ struct InputDevice: Identifiable, Equatable, Sendable {
 
 @MainActor final class InputCatalogue: ObservableObject {
     static let shared = InputCatalogue()
-    @Published private var available: [InputDevice] = []
-    @Published private var systemDefault: InputDevice?
+    @Published private(set) var inventory = InputInventory(available: [], systemDefault: nil)
+    private var unobserved = false
     private var refreshing = false
     private var pending = false
 
-    private init() {
-        for selector in [kAudioHardwarePropertyDefaultInputDevice, kAudioHardwarePropertyDevices] {
-            var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-            AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main) { [weak self] _, _ in
-                Task { @MainActor in self?.refresh() }
-            }
-        }
-        refresh()
+    private lazy var reader = InputInventoryReader { [weak self] in
+        Task { @MainActor in self?.refresh() }
     }
 
+    private init() { refresh() }
+
     func choices(for selected: String) -> [InputDevice] {
-        InputDevice.options(available: available, systemDefault: systemDefault, selected: selected)
+        inventory.choices(for: selected)
+    }
+
+    func presented() {
+        if unobserved { refresh() }
     }
 
     func refresh() {
@@ -150,12 +139,10 @@ struct InputDevice: Identifiable, Equatable, Sendable {
         Task {
             repeat {
                 pending = false
-                let result = await Task.detached(priority: .utility) {
-                    (InputDevice.available, InputDevice.systemDefault)
-                }.value
+                let result = await reader.read()
                 guard !pending else { continue }
-                if available != result.0 { available = result.0 }
-                if systemDefault != result.1 { systemDefault = result.1 }
+                unobserved = result.unobserved
+                if let update = result.inventory, inventory != update { inventory = update }
             } while pending
             refreshing = false
         }

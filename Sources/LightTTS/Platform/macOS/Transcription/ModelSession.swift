@@ -34,13 +34,18 @@ final class ModelSession {
         engine = makeNativeTranscriptionService(
             lifetime: lifetime,
             resolveModel: { [weak library] id in
-                guard let model = library?.models.first(where: { $0.id == id }),
-                    ModelStore.exists(model)
+                guard let model = library?.installed(id)
                 else { throw SpeechError.model("Download a model in Models settings first.") }
                 return model
             }, onFailure: onFailure)
         library.canDelete = { [weak self] id in
-            self?.active?.needs(id) != true && self?.historyRequest?.needs(id) != true
+            guard let self else { return false }
+            guard active?.needs(id) != true, historyRequest?.needs(id) != true else { return false }
+            switch phase {
+            case .starting, .recording:
+                return selected()?.needs(id) != true
+            default: return true
+            }
         }
         library.onInvalidation = { [weak self] id in
             if let id { self?.engine.invalidate(modelID: id) }
@@ -66,7 +71,7 @@ final class ModelSession {
 
     func selected() -> Request? {
         let id = selectedID
-        guard let model = library.models.first(where: { $0.id == id }), ModelStore.exists(model)
+        guard let model = library.installed(id)
         else { return nil }
         let language = defaults.string(forKey: "canaryLanguage." + (model.fallbackID ?? id)) ?? "en"
         return Request(model: model, configuration: .init(modelID: id, language: language))
@@ -79,9 +84,14 @@ final class ModelSession {
 
     func select(_ id: String) {
         guard !closed, selectedID != id,
-            let model = library.models.first(where: { $0.id == id }), ModelStore.exists(model)
+            library.installed(id) != nil
         else { return }
         defaults.set(id, forKey: "selectedModel")
+        if case .processing = phase {
+            Diagnostics.shared.record(.modelDeferred)
+        } else {
+            Diagnostics.shared.record(.modelChanged)
+        }
         selectionChanged()
     }
 

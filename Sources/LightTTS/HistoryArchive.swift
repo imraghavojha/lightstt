@@ -2,7 +2,7 @@ import Foundation
 import LightTTSCore
 import LightTTSRuntime
 
-struct HistoryEntry: Codable, Identifiable {
+struct HistoryEntry: Codable, Identifiable, Equatable {
     var id = UUID()
     var text: String
     let date: Date
@@ -12,6 +12,7 @@ struct HistoryEntry: Codable, Identifiable {
     var recordingDuration: Double? = nil
     var processingDuration: Double? = nil
     var mode: String? = nil
+    var inputGapMinimumMS: UInt16? = nil
     var segments: [RecordingSegment]? = nil
     var waveform: [Float]? = nil
 }
@@ -22,7 +23,7 @@ final class HistoryArchive: @unchecked Sendable {
     struct Recording {
         let id: UUID
         let file: String
-        let samples: [Float]
+        let samples: PCM16k
     }
     struct Metadata {
         let segments: [RecordingSegment]
@@ -33,24 +34,86 @@ final class HistoryArchive: @unchecked Sendable {
         let fellBack: Bool
         let error: Error?
         let metadata: Metadata?
+        let outstanding: Int
+        let retainedBytes: Int
     }
 
     private let queue = DispatchQueue(label: "com.lighttts.history", qos: .utility)
+    private let index = HistoryIndex()
     private let persistence = HistoryPersistence()
     private var pending: [UUID: Metadata] = [:]
+    private var cleanup = RecordingCleanup()
+    private let onCleanupFailure: @MainActor @Sendable () -> Void
 
-    func flush() async {
-        await withCheckedContinuation { continuation in queue.async { continuation.resume() } }
+    init(onCleanupFailure: @escaping @MainActor @Sendable () -> Void = {}) {
+        self.onCleanupFailure = onCleanupFailure
+    }
+
+    private func reportCleanupFailure() {
+        DispatchQueue.main.async { [onCleanupFailure] in onCleanupFailure() }
+    }
+
+    struct Initial {
+        let entries: [HistoryEntry]
+        let unreadable: Bool
+
+        func merging(_ new: [HistoryEntry]) -> [HistoryEntry] {
+            var seen = Set(new.map(\.id))
+            return Array((new + entries.filter { seen.insert($0.id).inserted }).prefix(500))
+        }
+    }
+
+    // Start the read on the same queue as all writes, before the application
+    // can accept its first recording. Saves queued before the UI receives the
+    // library include those original rows, even during immediate termination.
+    private var initial: Initial?
+
+    func beginLoading(from url: URL, read: @escaping (URL) throws -> [HistoryEntry]) {
+        queue.async { [self] in
+            do {
+                initial = Initial(entries: try read(url), unreadable: false)
+            } catch CocoaError.fileReadNoSuchFile {
+                initial = Initial(entries: [], unreadable: false)
+            } catch {
+                index.preserveBeforeWriting(url)
+                initial = Initial(entries: [], unreadable: true)
+            }
+        }
+    }
+
+    func loaded() async -> Initial {
+        await withCheckedContinuation { continuation in
+            queue.async { [self] in
+                guard let initial else { preconditionFailure("Missing initial Library read") }
+                continuation.resume(returning: initial)
+            }
+        }
+    }
+
+    func installed() {
+        queue.async { [self] in
+            initial = nil
+            if !cleanup.finish() { reportCleanupFailure() }
+        }
+    }
+
+    func flush(final: Bool = false) async {
+        await withCheckedContinuation { continuation in
+            // Observe the main-actor completions as well as the I/O barrier.
+            queue.async { [self] in
+                if final && !cleanup.finish() { reportCleanupFailure() }
+                DispatchQueue.main.async { continuation.resume() }
+            }
+        }
     }
 
     func delete(_ names: [String], in directory: URL) {
         queue.async { [self] in
             for name in names {
+                guard let id = RecordingCleanup.recordingID(name) else { continue }
                 persistence.discardRecording(named: name)
-                if let id = UUID(uuidString: String(name.dropLast(4))) {
-                    pending.removeValue(forKey: id)
-                }
-                try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
+                pending.removeValue(forKey: id)
+                cleanup.stage(id, in: directory)
             }
         }
     }
@@ -64,14 +127,17 @@ final class HistoryArchive: @unchecked Sendable {
             prepare?()
             if let recording {
                 pending[recording.id] = Metadata(
-                    segments: AudioProcessing.speechSegments(recording.samples),
-                    waveform: AudioProcessing.waveform(recording.samples))
-                persistence.enqueueRecording(named: recording.file) { file in
-                    try RecordingWAV.write(recording.samples, to: file)
+                    segments: recording.samples.withSamples { AudioProcessing.speechSegments($0) },
+                    waveform: recording.samples.withSamples { AudioProcessing.waveform($0) })
+                persistence.enqueueRecording(
+                    named: recording.file,
+                    bytes: recording.samples.count * MemoryLayout<Float>.stride
+                ) { file in
+                    try recording.samples.withSamples { try RecordingWAV.write($0, to: file) }
                 }
             }
 
-            var entries = snapshot
+            var entries = initial?.merging(snapshot) ?? snapshot
             if !pending.isEmpty {
                 for index in entries.indices {
                     let id = entries[index].id
@@ -84,17 +150,19 @@ final class HistoryArchive: @unchecked Sendable {
                     }
                 }
             }
-            let result: SaveResult
             let metadata = recording.flatMap { pending[$0.id] }
-            do {
-                let data = try JSONEncoder().encode(entries)
-                let write = persistence.save(
-                    data, in: url.deletingLastPathComponent(), fallback: fallback)
-                result = SaveResult(
-                    url: url, fellBack: write.fellBack, error: write.error, metadata: metadata)
-            } catch {
-                result = SaveResult(url: url, fellBack: false, error: error, metadata: metadata)
+            let write = persistence.save(in: url.deletingLastPathComponent(), fallback: fallback) {
+                try index.save(entries, to: $0)
             }
+            if !cleanup.reconcile(
+                entries, initial: initial?.entries, snapshotCount: snapshot.count, url: url,
+                successful: write.error == nil && !write.fellBack)
+            {
+                reportCleanupFailure()
+            }
+            let result = SaveResult(
+                url: url, fellBack: write.fellBack, error: write.error, metadata: metadata,
+                outstanding: persistence.pendingCount, retainedBytes: persistence.pendingBytes)
             DispatchQueue.main.async { completion(result) }
         }
     }

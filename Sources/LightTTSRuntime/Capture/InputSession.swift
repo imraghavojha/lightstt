@@ -19,18 +19,23 @@ public final class InputSession {
     private let scheduler: any RuntimeScheduling
     private let diagnostics: Diagnostics
     private var observe: (@MainActor (Event) -> Void)?
+    private var ready: (any ScheduledCancellation)?
+    private var retry: UInt64 = 0
     private var watch: (any ScheduledCancellation)?
     private var work: Task<Void, Never>?
     private var epoch: UInt64 = 0
-    private var health: InputHealth?
+    public var progressRequired: Bool {
+        get { service.progressRequired }
+        set { service.progressRequired = newValue }
+    }
     public private(set) var route: InputRoute?
-    public var signal: InputHealth.Signal? { route == nil ? nil : health?.signal }
+    public private(set) var signal: InputHealth.Signal?
 
     public init(
-        factory: any CaptureDriverFactory, scheduler: any RuntimeScheduling,
+        factory: any CaptureDriverFactory, scheduler: any InputScheduling,
         diagnostics: Diagnostics = .shared
     ) {
-        service = CaptureService(factory: factory)
+        service = CaptureService(factory: factory, sampleTime: scheduler.sampleTime)
         self.scheduler = scheduler
         self.diagnostics = diagnostics
     }
@@ -58,10 +63,9 @@ public final class InputSession {
 
     private func open(_ uid: String, token: UInt64, attempt: Int) async {
         guard epoch == token else { return }
-        health = InputHealth(now: scheduler.monotonicTime)
         do {
             let active = try await service.open(
-                deviceUID: uid,
+                deviceUID: uid, retrying: attempt > 0,
                 onLevel: { [weak self] level in self?.receive(level) },
                 disconnected: { [weak self] in self?.fail(.disconnected) })
             guard epoch == token else { return }
@@ -70,40 +74,60 @@ public final class InputSession {
             diagnostics.record(.routeVerified)
             // Input can arrive before open returns. Keep any real sample
             // observations, but do not present them until route readback succeeded.
-            if health?.signal == .waiting { health = InputHealth(now: scheduler.monotonicTime) }
+            signal = service.health?.signal
             observe?(.opened(active))
             guard epoch == token else { return }
             publishSignal()
             armWatch(token)
         } catch {
             guard epoch == token else { return }
-            health = nil
-            // Bluetooth can briefly expose an output-only route as the headset changes profile.
-            guard attempt < 2 else {
+            signal = nil
+            // A connected headset may publish the input side of a new
+            // profile later than the device itself. Only a verified, live
+            // pin with no stream qualifies for the additional wait.
+            let attached = !uid.isEmpty && error as? CaptureServiceError == .awaitingInputStream
+            let delay: TimeInterval
+            switch attempt {
+            case 0: delay = 0.12
+            case 1: delay = 0.35
+            case 2 where attached: delay = 1.5
+            default:
                 fail(.unavailable)
                 return
             }
             diagnostics.record(.routeRetry)
-            watch = scheduler.schedule(after: attempt == 0 ? 0.12 : 0.35) { [weak self] in
-                guard let self, self.epoch == token else { return }
+            retry &+= 1
+            let ticket = retry
+            let resume: @MainActor () -> Void = { [weak self] in
+                guard let self, self.epoch == token, self.retry == ticket else { return }
+                self.retry &+= 1
+                self.watch?.cancel()
+                self.watch = nil
+                self.ready?.cancel()
+                self.ready = nil
                 self.work = Task { [weak self] in
                     await self?.open(uid, token: token, attempt: attempt + 1)
                 }
             }
+            watch = scheduler.schedule(after: delay, resume)
+            if attached { ready = service.onInputReady(uid, resume) }
         }
     }
 
     private func receive(_ level: Float) {
-        guard level.isFinite else { return }
-        let previous = health?.signal
-        health?.receive(level: level, now: scheduler.monotonicTime)
-        guard route != nil else { return }
-        if health?.signal != previous { publishSignal() }
+        guard route != nil, let current = service.health?.signal else { return }
+        if signal != current {
+            let take = epoch
+            signal = current
+            publishSignal()
+            // An observer may cancel and reopen a different input synchronously.
+            guard epoch == take else { return }
+        }
         observe?(.level(level))
     }
 
     private func publishSignal() {
-        guard let signal = health?.signal else { return }
+        guard let signal else { return }
         switch signal {
         case .waiting: diagnostics.record(.waiting)
         case .receiving: diagnostics.record(.receiving)
@@ -114,7 +138,7 @@ public final class InputSession {
 
     // One deadline, no work on idle and no timer reset per audio buffer.
     private func armWatch(_ token: UInt64) {
-        guard epoch == token, let health else { return }
+        guard epoch == token, let health = service.health else { return }
         let remaining = health.timeUntilStall(now: scheduler.monotonicTime)
         guard remaining > 0 else {
             fail(.stalled)
@@ -146,14 +170,23 @@ public final class InputSession {
 
     private func invalidate() {
         epoch &+= 1
+        ready?.cancel()
+        ready = nil
         watch?.cancel()
         watch = nil
         work?.cancel()
         work = nil
         observe = nil
         route = nil
-        health = nil
+        signal = nil
     }
+
+    public func finish(_ completion: @escaping @MainActor (CapturedAudio?) -> Void) {
+        invalidate()
+        service.finish(completion)
+    }
+
+    public func seal() { service.seal() }
 
     public func stop() -> CapturedAudio? {
         invalidate()

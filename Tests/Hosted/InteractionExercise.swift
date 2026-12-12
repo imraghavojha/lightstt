@@ -63,6 +63,12 @@ enum HostedInteraction {
         require(defaults.bool(forKey: "keepModelLoaded"))
         require(defaults.string(forKey: "soundEffects") == "Off")
         require(app.state == "idle" && app.history.isEmpty)
+        func recordReport(_ filename: String) {
+            let whereTo = URL(fileURLWithPath: env["LAB_REPORTS"]!).appendingPathComponent(filename)
+            let snapshot = try! Diagnostics.shared.export()
+            require(snapshot.count <= 32_768)
+            try! snapshot.write(to: whereTo, options: .atomic)
+        }
         step("ready")
         let expected = try! JSONDecoder().decode(
             [String: String].self, from: Data(contentsOf: URL(fileURLWithPath: env["EXPECTED"]!)))
@@ -137,6 +143,55 @@ enum HostedInteraction {
             return entry
         }
 
+        if env["LAB_ROTATIONS"] == "1" {
+            pick(primary)
+            await wait(100) { app.exerciseLoaded == primary }
+            var ids: Set<UUID> = []
+            var last = primary
+            for i in 0..<40 {
+                let next = last == primary ? alternate : primary
+                let mode = (i / 2) % 5
+                step("cycle-" + String(i))
+                if mode == 0 { pick(next) }
+                if mode == 4 {
+                    // Let loads begin, then replace them before they finish.
+                    for _ in 0..<3 {
+                        pick(next)
+                        await delay(40)
+                        pick(last)
+                        await delay(40)
+                    }
+                    pick(next)
+                }
+                await start()
+                if mode == 1 { pick(next) }
+                let expectedID = [2, 3].contains(mode) ? last : next
+                if mode == 3 { afterWrite = { pick(next) } }
+                let before = NSPasteboard.general.changeCount
+                let began = DispatchTime.now().uptimeNanoseconds
+                click("Stop Recording")
+                if mode == 2 { pick(next) }
+                let entry = await delivered(expectedID, i + 1)
+                require(NSPasteboard.general.changeCount != before)
+                let elapsed = DispatchTime.now().uptimeNanoseconds - began
+                require(ids.insert(entry.id).inserted)
+                require(writes == i + 1 && afterWrite == nil)
+                await wait(100) { app.exerciseLoaded == next }
+                let ready = DispatchTime.now().uptimeNanoseconds - began
+                print(
+                    "ROTATE", i, mode, expectedID == primary ? 0 : 1, elapsed / 1000, ready / 1000)
+                fflush(stdout)
+                await delay(300)
+                step("settled-" + String(i))
+                await delay(100)
+                last = next
+            }
+            require(ids == Set(app.history.map(\.id)))
+            step("quit")
+            click("Quit LightTTS")
+            return
+        }
+
         step("capture")
         // The model chosen while recording owns this take. Change again
         // immediately after Stop, before the queued processing task can run.
@@ -200,6 +255,7 @@ enum HostedInteraction {
         click("Stop Recording")
         _ = await delivered(alternate, 3)
         require(writes == 5)
+        recordReport("switch.json")
         step("recovery")
 
         for round in 1...5 {
@@ -218,6 +274,37 @@ enum HostedInteraction {
             step("cancels-" + String(round * 200))
         }
 
+        // Deliberately end the real helper after verifying it received every
+        // byte. No special behavior is added to the app under test.
+        let fault = URL(fileURLWithPath: env["LAB_FAULT"]!)
+        let pcm = try! Data(contentsOf: URL(fileURLWithPath: env["PCM"]!))
+        let changes = NSPasteboard.general.changeCount
+        let prior = app.history.map(\.id)
+        require(prior.count == 3)
+        try! pcm.write(to: fault, options: .atomic)
+        await start()
+        click("Stop Recording")
+        await wait(100) { app.state == "error" }
+        require(FileManager.default.fileExists(atPath: fault.appendingPathExtension("read").path))
+        require(app.history.count == 4 && Array(app.history.dropFirst().map(\.id)) == prior)
+        let failed = app.history[0]
+        require(failed.text.isEmpty && failed.mode == "Transcription failed")
+        require(NSPasteboard.general.changeCount == changes && writes == 6)
+        require(app.message.contains("Library"))
+        await wait { app.historyAudioURL(failed) != nil }
+        let archive = try! Data(contentsOf: app.historyAudioURL(failed)!)
+        require(archive.dropFirst(44).elementsEqual(pcm))
+        step("engine-exit")
+        if app.state == "error" { app.cancel() }
+        app.processHistoryAgain(failed)
+        await wait(100) { app.reprocessingHistoryID == nil }
+        require(app.historyProcessingError == nil)
+        require(app.history.count == 4 && app.history[0].id == failed.id)
+        require(
+            app.history[0].text == expected[alternate] && app.history[0].mode == "Voice to text")
+        require(NSPasteboard.general.changeCount == changes && writes == 7)
+        step("retry-failed-take")
+
         step("devices")
         let headset = InputDevice(id: "fixture-headset", name: "Headset")
         let internalMic = InputDevice(id: "fixture-internal", name: "Internal")
@@ -227,7 +314,7 @@ enum HostedInteraction {
             for id in ["", internalMic.id, headset.id] {
                 choose("Microphone", id)
                 let settings = SettingsView(controller: app)
-                require(InputSelection.current == id && settings.selectedInput == id)
+                require(InputSelection.current == id && settings.header.selectedInput == id)
                 let menuIDs = submenu("Microphone").items.compactMap {
                     $0.representedObject as? String
                 }
@@ -257,6 +344,7 @@ enum HostedInteraction {
             require(menu.exerciseWindow?.isVisible != true)
             step("settings-" + String(round))
         }
+        recordReport("failure.json")
         step("quit")
         click("Quit LightTTS")
     }

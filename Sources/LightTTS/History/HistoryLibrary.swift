@@ -7,7 +7,11 @@ import LightTTSRuntime
 /// take survives the next record/cancel and is no longer owned by its session.
 @MainActor
 final class HistoryLibrary {
-    private let archive = HistoryArchive()
+    private lazy var archive = HistoryArchive { [weak self] in
+        Diagnostics.shared.record(.historyFailed)
+        self?.warning = "Some old audio files could not be removed. Check the Library folder."
+    }
+    private let fixedFolder: URL?
     private let models: ModelSession
     private let recording: () -> Bool
     private let report: (String) -> Void
@@ -22,7 +26,26 @@ final class HistoryLibrary {
     private var pending = 0
     private var closed = false
     var preparationHook: (() -> Void)?
-    var canAcceptRecording: Bool { pending < 8 }
+    private var unsaved = 0
+    private var unsavedBytes = 0
+    private(set) var needsRetry = false
+    private var retrying = false
+    private var queuedWrites: UInt64 = 0
+    var canAcceptRecording: Bool {
+        pending + unsaved < 8 && unsavedBytes < 32 * 1024 * 1024
+    }
+
+    /// Preserve every failed write. At capacity, retry on user activity instead
+    /// of accumulating unbounded PCM or polling a disconnected history volume.
+    func retry() {
+        guard needsRetry, !retrying, migration == nil else { return }
+        retrying = true
+        queuedWrites &+= 1
+        archive.save(entries, to: url, fallback: fallback) { [weak self] result in
+            self?.retrying = false
+            self?.saved(result)
+        }
+    }
 
     private(set) lazy var playback = HistoryPlayback(scheduler: NativeTranscriptionScheduler()) {
         [weak self] change in
@@ -32,8 +55,9 @@ final class HistoryLibrary {
 
     init(
         models: ModelSession, recording: @escaping () -> Bool,
-        report: @escaping (String) -> Void, changed: @escaping () -> Void
+        report: @escaping (String) -> Void, changed: @escaping () -> Void, fixedFolder: URL? = nil
     ) {
+        self.fixedFolder = fixedFolder
         self.models = models
         self.recording = recording
         self.report = report
@@ -44,6 +68,7 @@ final class HistoryLibrary {
         CommandLine.arguments.contains("--ui-fixture")
         || !(ProcessInfo.processInfo.environment["LIGHTTTS_TEST_AUDIO"] ?? "").isEmpty
     var url: URL {
+        if let fixedFolder { return fixedFolder.appendingPathComponent("history.json") }
         let configured = UserDefaults.standard.string(forKey: "historyFolder")
         let folder =
             fixture
@@ -54,7 +79,29 @@ final class HistoryLibrary {
         return folder.appendingPathComponent("history.json")
     }
 
-    nonisolated static func load(from historyURL: URL) -> [HistoryEntry] {
+    private var loading = false
+
+    func beginLoading() {
+        loading = true
+        archive.beginLoading(from: url, read: Self.read)
+    }
+
+    func finishLoading() async {
+        let initial = await archive.loaded()
+        loading = false
+        // No snapshot was installed. The serial archive must keep merging the
+        // original rows into any pending retry, even after an early quit.
+        guard !closed else { return }
+        archive.installed()
+        if initial.unreadable {
+            Diagnostics.shared.record(.historyFailed)
+            warning =
+                "Could not read Library. The original index will be preserved before saving new recordings."
+        }
+        install(initial.entries)
+    }
+
+    nonisolated private static func read(from historyURL: URL) throws -> [HistoryEntry] {
         if CommandLine.arguments.contains("--ui-fixture") {
             var sample = HistoryEntry(
                 text: "A short sample transcription for the settings preview.", date: Date())
@@ -95,24 +142,24 @@ final class HistoryLibrary {
             ]
 
         }
-        let history =
-            (try? Data(contentsOf: historyURL)).flatMap {
-                try? JSONDecoder().decode([HistoryEntry].self, from: $0)
-            } ?? []
+        let history = try JSONDecoder().decode(
+            [HistoryEntry].self, from: Data(contentsOf: historyURL, options: .mappedIfSafe))
         return Array(history.prefix(500))
     }
 
     func install(_ loaded: [HistoryEntry]) {
         guard !closed else { return }
-        var seen = Set(entries.map(\.id))
-        let merged = entries + loaded.filter { seen.insert($0.id).inserted }
         entries =
             CommandLine.arguments.contains("--ui-fixture") && loaded.count >= 5000
-            ? loaded : Array(merged.prefix(500))
+            ? loaded : HistoryArchive.Initial(entries: loaded, unreadable: false).merging(entries)
         if !CommandLine.arguments.contains("--ui-fixture") { prune() }
     }
 
     func commit(_ entry: HistoryEntry, samples: [Float]?) {
+        commit(entry, audio: samples.map(PCM16k.init(samples:)))
+    }
+
+    func commit(_ entry: HistoryEntry, audio samples: PCM16k?) {
         guard !entries.contains(where: { $0.id == entry.id }) else { return }
         var item = entry
         if samples != nil { item.audioFile = item.id.uuidString + ".wav" }
@@ -127,6 +174,7 @@ final class HistoryLibrary {
         else { return save() }
         pending += 1
         let id = item.id
+        queuedWrites &+= 1
         archive.save(
             entries, to: url, fallback: fallback,
             recording: .init(id: id, file: file, samples: samples), prepare: preparationHook
@@ -148,7 +196,9 @@ final class HistoryLibrary {
         let source = url.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath()
         let destination = destination.standardizedFileURL.resolvingSymlinksInPath()
         guard source != destination else { return }
-        guard !closed, !recording(), migration == nil, pending == 0, reprocessingID == nil else {
+        guard !closed, !loading, !recording(), migration == nil, pending == 0,
+            reprocessingID == nil, !retrying, !needsRetry
+        else {
             throw NSError(
                 domain: "LightTTS", code: 2,
                 userInfo: [
@@ -258,6 +308,7 @@ final class HistoryLibrary {
                 if let index = entries.firstIndex(where: { $0.id == id }) {
                     var updated = entries[index]
                     updated.text = text
+                    updated.mode = "Voice to text"
                     updated.modelName = request.model.name
                     updated.processingDuration = ProcessInfo.processInfo.systemUptime - start
                     entries[index] = updated
@@ -302,19 +353,25 @@ final class HistoryLibrary {
     }
 
     private var fallback: URL? {
-        guard UserDefaults.standard.string(forKey: "historyFolder") != nil, !fixture else {
+        guard fixedFolder == nil, UserDefaults.standard.string(forKey: "historyFolder") != nil,
+            !fixture
+        else {
             return nil
         }
         return ModelStore.directory.deletingLastPathComponent()
     }
 
     func save() {
+        queuedWrites &+= 1
         archive.save(entries, to: url, fallback: fallback) { [weak self] result in
             self?.saved(result)
         }
     }
 
     private func saved(_ result: HistoryArchive.SaveResult) {
+        unsaved = result.outstanding
+        unsavedBytes = result.retainedBytes
+        needsRetry = result.error != nil
         let changedFolder =
             result.fellBack
             && UserDefaults.standard.string(forKey: "historyFolder")
@@ -334,14 +391,54 @@ final class HistoryLibrary {
         }
     }
 
-    func close() {
-        closed = true
+    func stopPlaybackAndReprocessing() {
         playback.stop()
         regeneration?.cancel()
         if regeneration == nil { clearRegeneration() }
     }
 
+    func close() {
+        closed = true
+        stopPlaybackAndReprocessing()
+    }
+
+    private func drain(final: Bool) async {
+        // A folder move or a late initial read can queue a new snapshot in
+        // the main-actor completion of work already ahead of this barrier.
+        var checkpoint: UInt64
+        repeat {
+            checkpoint = queuedWrites
+            await archive.flush(final: final)
+        } while queuedWrites != checkpoint
+    }
+
     func flush() async {
-        await archive.flush()
+        await drain(final: closed)
+        if closed && needsRetry {
+            retry()
+            await drain(final: true)
+        }
+    }
+
+    enum UnsavedDecision { case retry, stay, discard }
+
+    /// Keep ownership of every unpersisted take until the write succeeds,
+    /// the user cancels Quit, or they explicitly accept losing changes.
+    func mayQuit(onFailure: () -> UnsavedDecision) async -> Bool {
+        await drain(final: false)
+        if needsRetry {
+            retry()
+            await drain(final: false)
+        }
+        while needsRetry {
+            switch onFailure() {
+            case .stay: return false
+            case .discard: return true
+            case .retry:
+                retry()
+                await drain(final: false)
+            }
+        }
+        return true
     }
 }

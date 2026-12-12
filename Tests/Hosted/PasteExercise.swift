@@ -5,12 +5,39 @@ import QuartzCore
 
 private final class FaultReceiver: NSTextView {
     var posts = 0
+    var began = DispatchTime.now().uptimeNanoseconds
+    var readMS = 0
+    var sendMS = 0
+    var elapsed: Int { Int((DispatchTime.now().uptimeNanoseconds - began) / 1_000_000) }
+    var returns = 0
+    var correctWhenSent = false
+    var expectedField = ""
+
+    override func insertNewline(_ sender: Any?) {
+        returns += 1
+        sendMS = elapsed
+        correctWhenSent = string.utf8.elementsEqual(expectedField.utf8)
+    }
     override func paste(_ sender: Any?) {
         posts += 1
+        began = DispatchTime.now().uptimeNanoseconds
         switch PasteExercise.mode {
         case "drop": return
-        case "late":
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.105) { [weak self] in
+        case "slow":
+            Thread.sleep(forTimeInterval: 1.1)
+            super.paste(sender)
+        case "deferred", "burst":
+            if posts == 1 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.10) { [weak self] in
+                    self?.acceptPaste()
+                }
+            } else {
+                super.paste(sender)
+            }
+        case "late", "later":
+            DispatchQueue.main.asyncAfter(
+                deadline: .now() + (PasteExercise.mode == "late" ? 0.105 : 0.275)
+            ) { [weak self] in
                 self?.acceptPaste()
             }
         case "corrupt":
@@ -19,8 +46,12 @@ private final class FaultReceiver: NSTextView {
                 replacementRange: selectedRange())
         default: super.paste(sender)
         }
+        if string.utf8.elementsEqual(expectedField.utf8) { readMS = elapsed }
     }
-    private func acceptPaste() { super.paste(nil) }
+    private func acceptPaste() {
+        super.paste(nil)
+        readMS = elapsed
+    }
 }
 
 /// Real pasteboard and native text controls on a disposable, unsigned guest.
@@ -44,9 +75,14 @@ enum PasteExercise {
         "A first line.\nAnother line.\n\n終わり",
     ]
 
-    static let mode = ProcessInfo.processInfo.environment["LAB_PASTE"]!
+    static let caseName = ProcessInfo.processInfo.environment["LAB_PASTE"]!
+    static var send: Bool { caseName.hasPrefix("send") }
+    static var mode: String { send ? String(caseName.dropFirst(4)) : caseName }
+    static var queued: Bool { ["deferred", "burst"].contains(mode) }
     static var native: Bool { mode != "action" }
-    static var fault: Bool { ["drop", "late", "corrupt"].contains(mode) }
+    static var fault: Bool {
+        queued || ["drop", "late", "later", "corrupt", "normal", "cancel", "slow"].contains(mode)
+    }
 
     static func sendKeys() async {
         let index = Int(CommandLine.arguments[2])!
@@ -59,16 +95,41 @@ enum PasteExercise {
         require(NSWorkspace.shared.frontmostApplication?.processIdentifier == pid)
         let board = NSPasteboard.general
         let initial = board.changeCount
+        if send {
+            var arguments = UserDefaults.standard.volatileDomain(
+                forName: UserDefaults.argumentDomain)
+            arguments["sendOnShift"] = true
+            UserDefaults.standard.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
+        }
         let service = makeNativeInsertionService()
-        let focus = service.captureAtStop()
+        let captured = service.captureAtStop()
+        let focus =
+            send
+            ? FocusTicket(shiftHeldAtStop: true, receipt: captured.receipt) {
+                await captured.result()
+            } : captured
+        var allowed = true
         var commits = 0
-        focus.receipt.onSubmit = { commits += 1 }
+        focus.receipt.onSubmit = {
+            commits += 1
+            if mode == "cancel" { allowed = false }
+        }
         let outcome = await service.deliver(samples[index], to: focus, autoPaste: true) {
-            NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+            allowed && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
         }
         require(outcome.delivery == .posted && commits == 1 && focus.receipt.submitted)
         let duplicate = await service.deliver(samples[index], to: focus, autoPaste: true) { true }
         require(duplicate.delivery == .skipped && commits == 1)
+        var second: FocusTicket?
+        if mode == "burst" {
+            try! await Task.sleep(nanoseconds: 105_000_000)
+            let next = service.captureAtStop()
+            let following = await service.deliver(samples[1], to: next, autoPaste: true) {
+                allowed && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+            }
+            require(following.delivery == .posted && next.receipt.submitted)
+            second = next
+        }
         await ClipboardSession.shared.finish()
         require(board.changeCount != initial)
         let data = try! Diagnostics.shared.export()
@@ -81,9 +142,41 @@ enum PasteExercise {
             "[\(index),\(count("pastePosted")),\(count("pasteObserved")),\(count("pasteUnconfirmed")),\(count("clipboardRestored"))]"
         )
         fflush(stdout)
+        if send {
+            let times = [
+                "pastePosted", "pasteObserved", "returnPosted", "returnWithheld",
+                "clipboardRestored",
+            ].map { key in
+                (events.first { $0["event"] as? String == key }?["ms"] as? Int) ?? 0
+            }
+            print("LAB paste.timings", times)
+            fflush(stdout)
+        }
+        if queued {
+            let expected = second == nil ? 1 : 2
+            let initialObserved = await focus.receipt.observedPaste()
+            let nextObserved = await second?.receipt.observedPaste()
+            require(initialObserved && (nextObserved ?? true))
+            require(count("pastePosted") == expected && count("pasteObserved") == expected)
+            require(count("pasteUnconfirmed") == 0 && count("clipboardRestored") == 1)
+            require(count("returnPosted") == 0 && count("returnWithheld") == (send ? 1 : 0))
+            require((outcome.warning != nil) == send)
+            exit(0)
+        }
         require(count("pastePosted") == 1 && count("clipboardRestored") == 1)
         require(count("pasteObserved") + count("pasteUnconfirmed") == 1)
-        if fault { require(count("pasteObserved") == (mode == "late" ? 1 : 0)) }
+        if fault {
+            require(
+                count("pasteObserved")
+                    == (["late", "later", "normal", "cancel", "slow"].contains(mode) ? 1 : 0))
+        }
+        if send {
+            let sent = ["normal", "late", "later"].contains(mode)
+            require(count("returnPosted") == (sent ? 1 : 0))
+            require(
+                count("returnWithheld") == (["drop", "corrupt", "slow"].contains(mode) ? 1 : 0))
+            if ["drop", "corrupt", "slow"].contains(mode) { require(outcome.warning != nil) }
+        }
         exit(0)
     }
 
@@ -162,6 +255,7 @@ enum PasteExercise {
         for (index, expected) in samples.enumerated() {
             if kind == "field" && expected.contains("\n") { continue }
             if fault && index != 0 { break }
+            view.expectedField = prefix + expected + suffix
             editor.string = prefix + replacement + suffix
             editor.setSelectedRange(selected)
             let start = PasteReadback(
@@ -183,6 +277,39 @@ enum PasteExercise {
                 process.waitUntilExit()
                 return process.terminationStatus
             }.value
+            if send {
+                window.display()
+                CATransaction.flush()
+                let exact = editor.string.utf8.elementsEqual(view.expectedField.utf8)
+                print(
+                    "LAB paste.target",
+                    [
+                        view.posts, view.returns, exact ? 1 : 0, view.readMS, view.sendMS,
+                        view.correctWhenSent ? 1 : 0,
+                    ])
+                fflush(stdout)
+            }
+            if queued {
+                // Let even an incorrect early exit show the independent paste result.
+                try! await Task.sleep(nanoseconds: 1_250_000_000)
+                window.display()
+                CATransaction.flush()
+                let count = Self.mode == "burst" ? 2 : 1
+                let wanted = expected + (count == 2 ? samples[1] : "")
+                let exact = editor.string.utf8.elementsEqual((prefix + wanted + suffix).utf8)
+                let restored = board.string(forType: .string) == original
+                let stale = editor.string.contains(original)
+                print(
+                    "LAB paste.queued",
+                    [
+                        count, view.posts, view.returns, exact ? 1 : 0, restored ? 1 : 0,
+                        stale ? 1 : 0,
+                    ])
+                fflush(stdout)
+                require(view.posts == count && view.returns == 0 && exact && restored && !stale)
+                require(status == 0 && window.isVisible && editor.window === window)
+                return
+            }
             require(status == 0 && board.changeCount != initialCount)
             let sent = board.changeCount
             let boardText = native ? original : expected
@@ -206,7 +333,16 @@ enum PasteExercise {
             require(window.isVisible && editor.window === window && board.changeCount == sent)
             if fault {
                 require(view.posts == 1)
-                if Self.mode != "late" {
+                if send {
+                    print(
+                        "LAB paste.return",
+                        "[\(view.posts),\(view.returns),\(view.correctWhenSent ? 1:0)]")
+                    fflush(stdout)
+                    let shouldSend = ["normal", "late", "later"].contains(Self.mode)
+                    require(view.returns == (shouldSend ? 1 : 0))
+                    require(view.correctWhenSent == shouldSend)
+                }
+                if ["drop", "corrupt"].contains(Self.mode) {
                     let replacementText =
                         Self.mode == "drop"
                         ? replacement : String(repeating: "x", count: expected.utf16.count)
