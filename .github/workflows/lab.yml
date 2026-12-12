@@ -160,3 +160,15 @@ jobs:
         with:
           persist-credentials: false
       - run: scripts/native/auhal.sh
+  key-controls:
+    if: contains(github.event.head_commit.message, '[key-study]')
+    runs-on: macos-26
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted && test "$(uname -m)" = arm64
+          swiftc -O -parse-as-library scripts/native/Functions.swift -o "$RUNNER_TEMP/keys"
+          "$RUNNER_TEMP/keys" 2>/dev/null | grep '^LAB keys'
