@@ -15,6 +15,10 @@ final class FrameCount: @unchecked Sendable {
 
 @MainActor
 enum RouteExercise {
+    nonisolated static func trace(_ name: String, _ values: [Int]) {
+        print("LAB route." + name, values)
+        fflush(stdout)
+    }
     static func evidence(_ name: String, _ fields: [Int]) {
         print("LAB route." + name, fields)
         fflush(stdout)
@@ -51,6 +55,19 @@ enum RouteExercise {
         evidence("environment", [inputs.count, authorized ? 1 : 0, vm ? 1 : 0, hasLoop])
         check(authorized && vm)
         check(inputs.count >= 2)
+        for (index,input) in inputs.enumerated() {
+            let id = AudioSettings.device(for:input.id,scope:kAudioDevicePropertyScopeInput)!
+            var address = AudioObjectPropertyAddress(mSelector:kAudioDevicePropertyTransportType,mScope:kAudioObjectPropertyScopeGlobal,mElement:kAudioObjectPropertyElementMain)
+            var transport: UInt32 = 0
+            var length: UInt32 = 4
+            _ = AudioObjectGetPropertyData(id, &address, 0, nil, &length, &transport)
+            var nominal: Double = 0
+            length = 8
+            address.mSelector = kAudioDevicePropertyNominalSampleRate
+            _ = AudioObjectGetPropertyData(id, &address, 0, nil, &length, &nominal)
+            let kind = [kAudioDeviceTransportTypeVirtual,kAudioDeviceTransportTypeBuiltIn,kAudioDeviceTransportTypeAggregate].firstIndex(of:transport) ?? 3
+            evidence("type",[index,kind,nominal > 0 ? 1 : 0, id == AudioSettings.device(for:"",scope:kAudioDevicePropertyScopeOutput) ? 1 : 0])
+        }
         guard let initial = InputDevice.systemDefault else {
             check(false)
             return
