@@ -10,6 +10,10 @@ private final class Barrier: @unchecked Sendable {
     let playbackChanged = DispatchSemaphore(value: 0)
     let closed = DispatchSemaphore(value: 0)
     var expired = false
+    let hold: Bool
+    let paused = DispatchSemaphore(value: 0)
+    let release = DispatchSemaphore(value: 0)
+    init(hold: Bool = false) { self.hold = hold }
 
     func read(_ player: String) -> PlayerPermission {
         if player == "second" { return .allowed }
@@ -19,6 +23,12 @@ private final class Barrier: @unchecked Sendable {
         }
         if first {
             entered.signal()
+            if hold {
+                precondition(release.wait(timeout: .now() + 3) == .success)
+                closed.signal()
+                // This approval belongs to the retired attempt.
+                return .allowed
+            }
             let missed = playbackChanged.wait(timeout: .now() + .milliseconds(600)) != .success
             lock.withLock { expired = missed }
             closed.signal()
@@ -34,13 +44,15 @@ private final class TwoPlayers: PlayerControlling {
     private(set) var pauses = 0
     private(set) var resumes = 0
     private(set) var playing = true
-    init(_ barrier: Barrier) {
+    private let single: Bool
+    init(_ barrier: Barrier, single: Bool = false) {
+        self.single = single
         self.barrier = barrier
         permissionProbe = PlayerPermissionProbe(players: ["first", "second"]) {
             barrier.read($0)
         }
     }
-    func runningPlayers() -> [String] { ["first|1|a", "second|2|b"] }
+    func runningPlayers() -> [String] { single ? ["first|1|a"] : ["first|1|a", "second|2|b"] }
     func authorized(_ player: String) -> Bool {
         permissionProbe!.check(String(player.prefix(while: { $0 != "|" }))) == .allowed
     }
@@ -53,6 +65,7 @@ private final class TwoPlayers: PlayerControlling {
         pauses += 1
         playing = false
         barrier.playbackChanged.signal()
+        barrier.paused.signal()
         return true
     }
     func resume(_ player: String) -> Bool {
@@ -65,6 +78,48 @@ private final class TwoPlayers: PlayerControlling {
 }
 
 @main enum Preflight {
+    static func cancel(_ single: Bool) -> Bool {
+        let barrier = Barrier(hold: true)
+        let players = TwoPlayers(barrier, single: single)
+        let gate = MediaGate()
+        let direct = PlayerMediaController(players: players, gate: gate)
+        let session = MediaPauseSession(controller: direct)
+        let done = DispatchSemaphore(value: 0)
+        gate.setOperation(gate.start())
+        DispatchQueue(label: "test.media").async {
+            try? session.begin()
+            session.end()
+            done.signal()
+        }
+        precondition(barrier.entered.wait(timeout: .now() + 2) == .success)
+        if !single { precondition(barrier.paused.wait(timeout: .now() + 2) == .success) }
+        if !single { Thread.sleep(forTimeInterval: 0.03) }
+        let start = DispatchTime.now().uptimeNanoseconds
+        gate.stop()
+        let onTime = done.wait(timeout: .now() + .milliseconds(300)) == .success
+        let duration = Int((DispatchTime.now().uptimeNanoseconds - start) / 1000)
+        barrier.release.signal()
+        precondition(barrier.closed.wait(timeout: .now() + 2) == .success)
+        if !onTime { precondition(done.wait(timeout: .now() + 2) == .success) }
+        let expected = single ? 0 : 1
+        precondition(players.pauses == expected && players.resumes == expected && players.playing)
+        // A retry must get a new response from the formerly blocked player.
+        gate.setOperation(gate.start())
+        do {
+            try session.begin()
+            preconditionFailure("stale permission")
+        } catch let error as PlayerPauseError { precondition(error.commanded == !single) } catch {
+            preconditionFailure("unknown failure")
+        }
+        gate.setOperation(gate.stop())
+        session.end()
+        precondition(
+            players.pauses == 2 * expected && players.resumes == 2 * expected && players.playing
+                && barrier.count == 2)
+        print("LAB preflight.cancel", [single ? 1 : 2, onTime ? 1 : 0, duration])
+        return onTime
+    }
+
     static func main() {
         var missed = 0
         var total = 0
@@ -98,5 +153,7 @@ private final class TwoPlayers: PlayerControlling {
             "LAB preflight.overlap",
             [total, 6, missed, Int((DispatchTime.now().uptimeNanoseconds - start) / 1000)])
         if missed != 0 { exit(43) }
+        let status = [cancel(true), cancel(false)]
+        if status != [true, true] { exit(44) }
     }
 }
