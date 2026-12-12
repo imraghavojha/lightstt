@@ -7,24 +7,18 @@ from collections import defaultdict
 
 
 def experiment(App, reports, summary, reference, elapsed, charges):
-    names = ["control", "engine", "app", "both"]
+    names = ["control", "engine", "twin", "uncached"]
     # A counterbalanced Latin rectangle across 20 blocks, including reversal.
     order = [0, 1, 3, 2]
-    previous = None
-    ready = defaultdict(dict)
+    assert "MallocSpaceEfficient" not in os.environ and "MallocLargeCache" not in os.environ
     results = defaultdict(list)
     current = {}
-    stamps = []
     for index in range(20):
         row = [names[(i + index) % 4] for i in order]
         if index // 4 % 2:
             row.reverse()
         for mode in row:
             os.environ["SCHEDULER_TRIAL"] = mode
-            if mode in ["app", "both"]:
-                os.environ["MallocSpaceEfficient"] = "1"
-            else:
-                os.environ.pop("MallocSpaceEfficient", None)
             app = App("candidate")
             timing = app.take()
             total = app.sample()
@@ -33,6 +27,8 @@ def experiment(App, reports, summary, reference, elapsed, charges):
                 for k, _ in app.trace()
                 if k
                 in (
+                    "helper-uncached",
+                    "child-uncached",
                     "helper-compact",
                     "helper-stock",
                     "application-compact",
@@ -41,11 +37,8 @@ def experiment(App, reports, summary, reference, elapsed, charges):
                     "child-stock",
                 )
             ]
-            assert states == [
-                "helper-compact" if mode in ("engine", "both") else "helper-stock",
-                "application-compact" if mode in ("app", "both") else "application-stock",
-                "child-compact" if mode in ("engine", "both") else "child-stock",
-            ], states
+            kind = {"engine": "compact", "uncached": "uncached"}.get(mode, "stock")
+            assert states == ["helper-" + kind, "application-stock", "child-" + kind], states
             metrics = timing + [r[0] for r in total] + [r[4] for r in total] + [r[6] for r in total]
             results["cold." + mode].append(metrics)
             if index == 0:

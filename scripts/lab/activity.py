@@ -20,12 +20,13 @@ add(
     "var environment = ProcessInfo.processInfo.environment",
     """
         let assignment = environment["SCHEDULER_TRIAL"]!
-        environment["MallocSpaceEfficient"] = ["engine","both"].contains(assignment) ? "1":nil
-        LaunchTrace.mark(environment["MallocSpaceEfficient"] == "1" ? "helper-compact":"helper-stock")
+        environment["MallocSpaceEfficient"] = assignment == "engine" ? "1":nil
+        environment["MallocLargeCache"] = assignment == "uncached" ? "0":nil
+        LaunchTrace.mark(environment["MallocSpaceEfficient"] == "1" ? "helper-compact":(environment["MallocLargeCache"] == "0" ? "helper-uncached":"helper-stock"))
         LaunchTrace.mark(getenv("MallocSpaceEfficient") != nil ? "application-compact":"application-stock")""",
 )
 add(
     "../LightTTSEngine/Helper.swift",
     'trace("helper-pcm-read-end")',
-    """                    trace(getenv("MallocSpaceEfficient") != nil ? "child-compact":"child-stock")""",
+    """                    trace(getenv("MallocSpaceEfficient") != nil ? "child-compact":(getenv("MallocLargeCache") != nil ? "child-uncached":"child-stock"))""",
 )
