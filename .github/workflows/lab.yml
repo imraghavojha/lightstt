@@ -501,3 +501,12 @@ jobs:
         with:
           persist-credentials: false
       - run: TARGET_SAFETY=1 TARGET_RACE=1 scripts/lab/focus-changes.sh
+  migration:
+    if: contains(github.event.head_commit.message, '[migration]')
+    runs-on: macos-26
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/compare-index.sh

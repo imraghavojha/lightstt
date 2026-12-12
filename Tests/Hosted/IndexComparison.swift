@@ -290,6 +290,8 @@ struct Study {
             try await rollover()
             try await deferredDelete()
             try await unsafeRemoval()
+            try await FolderCopyTests.run()
+            try await ReconnectedFolderTests.run()
             return
         }
         let count = Int(args[2])!
