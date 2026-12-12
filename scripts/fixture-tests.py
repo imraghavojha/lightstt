@@ -107,6 +107,9 @@ def check():
                 timeout=30,
             )
             parse(root)
+        root = copy(latest)
+        subprocess.run([sys.executable, "scripts/settings/control.py", root], check=True, timeout=30)
+        parse(root)
         for sources, marker in ((prior, "legacy-finished"), (latest, "clipboard-verified")):
             root = copy(sources)
             subprocess.run(

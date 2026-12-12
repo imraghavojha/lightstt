@@ -1,0 +1,134 @@
+// Injected only in a disposable hosted test. No synthetic events leave this application.
+import AppKit
+
+@MainActor enum SettingsLifetime {
+    private final class Retired {
+        weak var window: NSWindow?
+        weak var host: NSView?
+
+        @MainActor init(_ window: NSWindow) {
+            self.window = window
+            host = window.contentView
+        }
+    }
+
+    private static var round = 0
+
+    private static func require(_ ok: Bool, _ code: Int) {
+        if !ok {
+            print("LAB settings.fault", [round, code])
+            fflush(stdout)
+            exit(41)
+        }
+    }
+
+    private static func pause(_ ms: UInt64 = 10) async {
+        try! await Task.sleep(nanoseconds: ms * 1_000_000)
+    }
+
+    private static func wait(_ code: Int, _ ready: () -> Bool) async {
+        for _ in 0..<300 {
+            if ready() { return }
+            await pause()
+        }
+        require(false, code)
+    }
+
+    private static var active: Bool {
+        guard let window = NSApp.keyWindow, window.title == "LightTTS" else { return false }
+        return NSApp.isActive && window.isVisible && !window.isMiniaturized
+            && window.contentView != nil && window.isKeyWindow && window.firstResponder != nil
+    }
+
+    private static func click(_ window: NSWindow, _ row: Int) {
+        let offset: Double = [75, 122, 157, 192][row]
+        let hit = NSPoint(x: 84, y: window.frame.height - offset)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = NSEvent.mouseEvent(
+                with: type, location: hit, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+            NSApp.postEvent(event, atStart: false)
+        }
+    }
+
+    // Keep strong references inside this operation so that observing the next
+    // window cannot inadvertently keep its predecessor alive.
+    private static func visit(
+        _ app: AppController, _ menu: MenuBarController,
+        _ previous: NSRect?
+    ) async -> (Retired, NSRect) {
+        menu.openSettingsWindow()
+        await wait(1) { active }
+        let w = NSApp.keyWindow!
+        if let previous {
+            require(w.frame == previous, 2)
+        }
+        let adjusted = w.frame.insetBy(dx: round % 2 == 1 ? -12 : 12, dy: round % 2 == 1 ? -7 : 7)
+            .offsetBy(dx: round % 2 == 1 ? 5 : -5, dy: round % 2 == 1 ? 4 : -4)
+        w.setFrame(adjusted, display: true)
+        menu.openSettingsWindow()
+        await pause(135)
+        require(NSApp.keyWindow === w && w.frame == adjusted, 3)
+        require(NSApp.windows.filter { $0.title == "LightTTS" && $0.isVisible }.count == 1, 4)
+
+        if round % 10 == 2 {
+            w.miniaturize(nil)
+            await wait(5) { w.isMiniaturized }
+            menu.openSettingsWindow()
+            await wait(6) { active && NSApp.keyWindow === w }
+            await pause(400)
+        }
+        if round % 10 == 4 {
+            NSApp.hide(nil)
+            await wait(7) { NSApp.isHidden }
+            NSApp.unhide(nil)
+            await wait(8) { active && NSApp.keyWindow === w }
+            await pause(200)
+        }
+        let labels = ["Library", "Configuration", "Sound", "Models"]
+        for row in [3, 1, 2, 0] {
+            require(app.settingsSelection != labels[row], 9)
+            click(w, row)
+            await wait(10 + row) { app.settingsSelection == labels[row] }
+            await pause(90)
+            w.displayIfNeeded()
+            require(
+                active && NSApp.keyWindow === w && app.settingsSelection == labels[row], 20 + row)
+        }
+        let frame = w.frame
+        let retired = Retired(w)
+        w.performClose(nil)
+        require(!w.isVisible, 30)
+        if round % 2 == 1 {
+            menu.openSettingsWindow()
+            await wait(31) { active && NSApp.keyWindow !== w }
+            require(app.settingsSelection == labels[0], 32)
+        }
+        return (retired, frame)
+    }
+
+    static func run(_ app: AppController, _ menu: MenuBarController) async {
+        await pause(500)
+        app.selectSettings("Sound")
+        var closed = [Retired]()
+        var frame: NSRect?
+        for turn in 1...20 {
+            round = turn
+            let result = await visit(app, menu, frame)
+            closed.append(result.0)
+            frame = result.1
+            await pause(100)
+        }
+        await wait(33) { closed.allSatisfy { $0.host == nil } }
+        await wait(34) { closed.allSatisfy { $0.window == nil } }
+        print(
+            "LAB settings.result",
+            [
+                round, round * 4, round / 2, round / 10, round / 10,
+                closed.filter { $0.window == nil }.count, closed.filter { $0.host == nil }.count,
+            ])
+        fflush(stdout)
+        RunLoop.main.perform { MainActor.assumeIsolated { NSApp.terminate(nil) } }
+    }
+}
