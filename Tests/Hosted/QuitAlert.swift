@@ -50,6 +50,7 @@ final class QuitAlert: NSObject {
     }
     @objc func advance() {
         if phase == 0 {
+            note(0)
             precondition(
                 folder.lastPathComponent == "LightTTS-Fixture"
                     && !fm.fileExists(atPath: folder.path))
@@ -117,6 +118,12 @@ final class QuitAlert: NSObject {
             let samples = try! AudioFileReader.read(controller.historyAudioURL(rows[0])!)
             precondition(samples == signal)
         }
+        // macOS can reuse the per-user temp directory for both processes
+        // regardless of TMPDIR. Retire only the fresh tree we created above.
+        try! fm.moveItem(
+            at: folder,
+            to: folder.deletingLastPathComponent()
+                .appendingPathComponent(UUID().uuidString))
         note(7)
     }
 }
