@@ -1,7 +1,7 @@
 name: Apple Silicon experiments
 on:
   push:
-    branches: [cloud/lightstt-lab-dec12, cloud/lightstt-encoder-dec12, cloud/lightstt-native-dec12, cloud/lightstt-dictation-dec12, cloud/lightstt-media-dec12]
+    branches: [cloud/lightstt-permissions-dec12, cloud/lightstt-lab-dec12, cloud/lightstt-encoder-dec12, cloud/lightstt-native-dec12, cloud/lightstt-dictation-dec12, cloud/lightstt-media-dec12]
 permissions:
   contents: read
 jobs:
@@ -297,3 +297,21 @@ jobs:
         with:
           persist-credentials: false
       - run: scripts/lab/focus-changes.sh
+  permission-order:
+    if: contains(github.event.head_commit.message, '[permission-order]')
+    runs-on: macos-26
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: swift test --filter PermissionStatusTests
+      - name: Reject delayed results overwriting a newer player
+        run: |
+          set -euo pipefail
+          file=Sources/LightTTS/Views/Settings/PermissionsCard.swift
+          sed -i '' 's/if revision == self.generation/if true/' "$file"
+          swift build --build-tests
+          if swift test --skip-build --filter PermissionStatusTests >failure.log 2>&1; then exit 1; fi
+          grep -q 'PermissionStatusTests.*XCTAssertEqual failed' failure.log
+          echo 'PASS Test rejected an older result from a previous player'
