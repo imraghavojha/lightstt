@@ -1,0 +1,21 @@
+name: Dictation verification
+on:
+  push:
+    branches: [cloud/lightstt-efficiency-dec12]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+          swift --version
+      - run: scripts/ci-model.sh
+      - run: scripts/check.sh
+      - run: LIGHTTTS_TEST_ADHOC=1 scripts/build-app.sh
