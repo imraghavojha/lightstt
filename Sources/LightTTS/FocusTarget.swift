@@ -208,7 +208,7 @@ final class FocusTarget: @unchecked Sendable {
         let before =
             stopDisposition == .editable ? element.flatMap(AccessibilityReadback.snapshot) : nil
         let attempt = receipt?.attempt
-        let observation = try DispatchQueue.main.sync { () throws -> PasteObservation? in
+        let published = try DispatchQueue.main.sync { () throws -> Int in
             guard isCurrent() else { throw FocusError.cancelled }
             guard frontmostPID() == pid, !IsSecureEventInputEnabled() else {
                 throw FocusError.changed
@@ -218,12 +218,19 @@ final class FocusTarget: @unchecked Sendable {
                 text, allowClipboardHistory: allowClipboardHistory,
                 capture: snapshot, receipt: receipt)
             // Clipboard publication can call out to another process.
-            // Recheck the take and published revision before posting a key.
             guard isCurrent() else { throw FocusError.cancelled }
-            guard frontmostPID() == pid, !IsSecureEventInputEnabled(), !held(),
-                board.changeCount == published
-            else {
-                throw FocusError.superseded
+            return published
+        }
+        // A different control or window can gain focus without changing
+        // the frontmost PID. Do the fresh Accessibility IPC off the UI
+        // thread, then fence both cancellation and clipboard ownership.
+        let unchanged = (try? requireSafeFocus()) != nil
+        let observation = try DispatchQueue.main.sync { () throws -> PasteObservation? in
+            guard isCurrent() else { throw FocusError.cancelled }
+            guard board.changeCount == published else { throw FocusError.superseded }
+            guard unchanged, frontmostPID() == pid, !IsSecureEventInputEnabled(), !held() else {
+                if !restoreClipboard { receipt?.submit() }
+                throw FocusError.destinationMoved
             }
             keyDown.post(tap: .cgAnnotatedSessionEventTap)
             keyUp.post(tap: .cgAnnotatedSessionEventTap)

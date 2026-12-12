@@ -63,17 +63,17 @@ def start(*args):
 a=start("./Target.app/Contents/MacOS/Receiver")
 b=start("./Publisher",str(a.pid))
 try:
-    count=[0]*15
+    count=[0]*16
     for trial in range(6):
-        for mode in [11,12,13,14] + [(trial*3+m)%11 for m in range(11)]:
+        for mode in [11,12,13,14,15] + [(trial*3+m)%11 for m in range(11)]:
             for step,destination in enumerate([a,b,a,b,a],1):
-                value=15*step+mode
+                value=16*step+mode
                 try:
                     command=bytes([value])
                     if step==4 and mode>=12:
                         Path("moved").unlink(missing_ok=True)
                         assert b.expect("pivot",command)==mode
-                        assert a.expect("ack",bytes([90+mode]))==90+mode
+                        assert a.expect("ack",bytes([96+mode]))==96+mode
                         Path("moved").touch()
                         command=None
                     assert destination.expect("ack",command)==value
@@ -85,14 +85,14 @@ try:
                     if step==4:
                         # A real publisher fault must still fail even when the host
                         # received every byte. Check for stray events independently.
-                        assert a.expect("ack",bytes([75+mode]))==75+mode
+                        assert a.expect("ack",bytes([80+mode]))==80+mode
                         print("LAB focus.host",[trial,mode,1],flush=True)
                     raise
             count[mode]+=1
     for p in (a,b):
         p.process.stdin.write(bytes([255]))
         assert p.process.wait(timeout=10)==0
-    assert count==[6]*15
+    assert count==[6]*16
     print("LAB focus.verified",count)
 finally:
     for p in (a,b):
