@@ -23,16 +23,45 @@ extension RecordingHUDView {
             guard let path = view.stroke.presentation()?.path else { return [] }
             var start = CGPoint.zero
             var values = [Int]()
+            var counts = [Int](repeating: 0, count: 5)
+            var geometry = true
             path.applyWithBlock { ptr in
                 let element = ptr.pointee
-                if element.type == .moveToPoint {
+                counts[Int(element.type.rawValue)] += 1
+                // Interpolated paths can encode a line as a Bézier segment.
+                // Require a vertical line in both representations.
+                let end: Int
+                switch element.type {
+                case .moveToPoint:
                     start = element.points[0]
-                } else if element.type == .addLineToPoint, values.count < peaks.count {
-                    let point = element.points[0]
-                    let height = point.y - start.y
-                    let ratio = (height - restingPath) / peaks[values.count]
-                    values.append(Int((ratio * 1000).rounded()))
+                    return
+                case .addLineToPoint: end = 0
+                case .addQuadCurveToPoint: end = 1
+                case .addCurveToPoint: end = 2
+                default:
+                    geometry = false
+                    return
                 }
+                let point = element.points[end]
+                for n in 0...end {
+                    let p = element.points[n]
+                    if abs(p.x - start.x) > 0.0001 || p.y < start.y - 0.0001
+                        || p.y > point.y + 0.0001
+                    {
+                        geometry = false
+                    }
+                }
+                guard values.count < peaks.count else {
+                    geometry = false
+                    return
+                }
+                let height = point.y - start.y
+                let ratio = (height - restingPath) / peaks[values.count]
+                values.append(Int((ratio * 1000).rounded()))
+            }
+            if !geometry || values.count != 6 || counts[0] != 6 {
+                for number in counts { print("LAB spaces.path", number) }
+                SpaceExercise.check(false)
             }
             return values
         }
