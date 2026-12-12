@@ -72,3 +72,41 @@ final class HistoryRetryTests: XCTestCase {
         XCTAssertEqual(try fm.contentsOfDirectory(atPath: blocked.path).count, 9)
     }
 }
+
+extension HistoryRetryTests {
+    func testEarlyQuitRetriesPreserveRowsEvenWhenLoadingFinishedAfterClose() async throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: base) }
+        let blocked = base.appendingPathComponent("Recordings")
+        try Data([3]).write(to: blocked)
+        let models = ModelSession(library: ModelLibrary(), onFailure: { _ in XCTFail() })
+        defer { models.shutdown() }
+        let library = HistoryLibrary(
+            models: models, recording: { false }, report: { _ in XCTFail() },
+            changed: {}, fixedFolder: base)
+        let earlier = HistoryEntry(text: "old", date: Date())
+        let take = HistoryEntry(text: "current", date: Date())
+        let samples: [Float] = [0.125, 0.25, -0.25]
+        try JSONEncoder().encode([earlier]).write(to: library.url)
+        library.beginLoading()
+        library.commit(take, samples: samples)
+        library.close()
+        await library.finishLoading()
+        await library.flush()
+        XCTAssertTrue(library.needsRetry)
+        let mayStay = await library.mayQuit { .stay }
+        XCTAssertFalse(mayStay)
+        let explicitLoss = await library.mayQuit { .discard }
+        XCTAssertTrue(explicitLoss)
+        XCTAssertTrue(library.needsRetry)
+        try fm.moveItem(at: blocked, to: base.appendingPathComponent("previous"))
+        await library.flush()
+        XCTAssertFalse(library.needsRetry)
+        let saved = try JSONDecoder().decode(
+            [HistoryEntry].self, from: Data(contentsOf: library.url))
+        XCTAssertEqual(saved.map(\.id), [take.id, earlier.id])
+        XCTAssertEqual(try AudioFileReader.read(XCTUnwrap(library.audioURL(saved[0]))), samples)
+    }
+}
