@@ -238,3 +238,30 @@ extension PasteObservationTests {
         XCTAssertLessThanOrEqual(recorder.calls, 4)
     }
 }
+
+extension PasteObservationTests {
+    @MainActor
+    func testSlowCursorHintLeavesTimeForTheExactRead() async {
+        let recorder = Recorder()
+        let post = DispatchTime.now()
+        let proof = PasteObservation(duration: .milliseconds(2400)) { recorder.record($0) }
+        let ticket = SubmissionReceipt()
+        ticket.submit(observing: proof)
+        proof.observe(changed: {
+            // An AX call can occupy its full 60 ms messaging budget, plus
+            // local scheduling and decoding. This is never proof of a paste.
+            Thread.sleep(forTimeInterval: 0.066)
+            return true
+        }) { _ in
+            _ = recorder.next()
+            return DispatchTime.now() < post + .milliseconds(355) ? .unchanged : .observed
+        }
+        let deadline = await ticket.confirmedReturnDeadline()
+        XCTAssertNotNil(deadline, "a full second hint consumed all the remaining time")
+        if let deadline { XCTAssertLessThan(DispatchTime.now(), deadline) }
+        let observed = await ticket.observedPaste()
+        XCTAssertTrue(observed)
+        XCTAssertEqual(recorder.results, [true])
+        XCTAssertLessThanOrEqual(recorder.calls, 4)
+    }
+}
