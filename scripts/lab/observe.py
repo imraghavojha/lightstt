@@ -31,3 +31,29 @@ code = code.replace(old, '''if data == Data([85]) {
                 }
                 ''' + old)
 controller.write_text(code)
+
+# App Nap coalesces successive relative sleeps in a background app. Pace the same
+# chunks to absolute sample offsets instead. Keep the original paced path accessible
+# for a separate regression test of the baseline's 30 s startup watchdog.
+capture = root / 'Sources/LightTTS/AudioCapture.swift'
+code = capture.read_text()
+anchor = 'while let self {'
+assert code.count(anchor) == 1
+code = code.replace(anchor, '''let began = ProcessInfo.processInfo.systemUptime
+                let relative = ProcessInfo.processInfo.environment["LAB_ORIGINAL_PACING"] == "1"
+                LaunchTrace.mark("fixture-source-start")
+                ''' + anchor)
+anchor = 'Thread.sleep(forTimeInterval: Double(buffer.frameLength) / 16000)'
+assert code.count(anchor) == 1
+code = code.replace(anchor, '''if relative {
+                        ''' + anchor + '''
+                    } else {
+                        let due = began + Double(file.framePosition) / 16000
+                        let remaining = due - ProcessInfo.processInfo.systemUptime
+                        if remaining > 0 { Thread.sleep(forTimeInterval: remaining) }
+                    }''')
+capture.write_text(code)
+code = controller.read_text()
+anchor = 'self.fail(message)'
+assert code.count(anchor) == 1
+controller.write_text(code.replace(anchor, 'LaunchTrace.mark("fixture-watchdog"); ' + anchor))

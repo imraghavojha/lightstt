@@ -18,7 +18,8 @@ from resources import columns, delta, probe, report, rounded, sample, summary, t
 probe.displayText.restype = c.c_uint64
 clock = time.monotonic
 names = sys.argv[1:]
-assert len(names) >= 2 and set(names) <= {'main', 'previous', 'verification', 'candidate'}
+original = os.getenv('LAB_ORIGINAL_PACING') == '1'
+assert (len(names) >= 2 or original) and set(names) <= {'main', 'previous', 'verification', 'candidate'}
 clips = ['brief', 'short', 'medium', 'long']
 duration = {key: Path(key + '.pcm').stat().st_size / 64000 for key in clips}
 model = dict(id='parakeet-v3', name='Parakeet TDT 0.6B v3', engine='parakeet', version='v3')
@@ -143,7 +144,9 @@ class App:
         deadline = clock() + timeout
         while not condition():
             if self.process.poll() is not None or clock() > deadline:
-                report(self.name + '.stages', [key for key, _ in self.trace()[-32:]])
+                trace = self.trace()
+                base = dict(trace).get('recording-start-request', trace[0][1]) if trace else 0
+                report(self.name + '.stages', [(k, round((tick-base)*timebase/1e6,3)) for k,tick in trace[-32:]])
                 raise RuntimeError('app exited or timed out at ' + stage)
             time.sleep(interval)
 
@@ -199,6 +202,9 @@ class App:
             assert tags.count(stage) == 1, 'missing or duplicate ' + stage
         assert 'pcm-mismatch' not in tags
         t = dict(trace)
+        pacing = (t['fixture-eof'] - t['fixture-source-start']) * timebase / 1e6
+        if original or self.counter == 1 or key == 'long':
+            report(self.name + '.pacing_ms', [round(duration[key]*1000, 3), round(pacing, 3)])
         inference = (t['helper-inference-end'] - t['helper-inference-start']) * timebase / 1e6
         visible = (rendered - t['stop-enter']) * timebase / 1e6
         service = (t['inference-finished'] - t['inference-start']) * timebase / 1e6
@@ -339,6 +345,17 @@ def experiment():
     report('verified_per_version', dict(cold=cold_count, warm=len(plan), distributed=1,
                                         mismatches=0, archive_errors=0, orphans=0))
 
+
+if original:
+    assert names == ['main']
+    reference = independent('main')
+    app = App('main')
+    try:
+        for key in ('short', 'long'):
+            report('original_relative_pacing.' + key, app.take(key))
+    finally:
+        app.quit()
+    sys.exit(0)
 
 reference = independent('main' if 'main' in names else names[0])
 for target in names:
