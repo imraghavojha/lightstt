@@ -31,7 +31,7 @@ import json
 
 
 def report(label, row):
-    print("CENSUS", label, json.dumps(row, separators=(",", ":")), flush=True)
+    print("LAB", label, json.dumps(row, separators=(",", ":")), flush=True)
 
 
 words = """CFString CFDictionary CFArray CFData CFNumber NSCFString NSCFArray NSCFDictionary

@@ -25,7 +25,12 @@ if len(sys.argv) == 3:
         f.write("""
 extension MenuBarController {
     var probeWindow: NSWindow { window! }
-    func rebuildProbe() { menuNeedsUpdate(menu) }
+    func releaseProbe() {
+        window?.delegate = nil
+        window?.contentView = nil
+        window = nil
+        settingsHost = nil
+    }
     func endProbe() {
         menuNeedsUpdate(menu)
         let index = menu.indexOfItem(withTitle: "Quit LightTTS")
@@ -58,16 +63,20 @@ else:
         line = child.stdout.readline()
         if not line:
             break
-        if re.fullmatch(rb"PAGES [0-9]+ [0-9]+\n", line):
+        if re.fullmatch(rb"PAGEFAULT [0-9]+\n", line):
+            report("pages.fault", int(line.split()[1]))
+            raise RuntimeError("sidebar selection, window or visibility failure")
+        if re.fullmatch(rb"PAGES [0-9]+ [0-9]+ [0-9]+ [0-9]+\n", line):
             info = list(map(int, line.split()[1:]))
         if re.fullmatch(rb"HEAP [0-9]+ [0-9]+ [0-9]+\n", line):
             heap = list(map(int, line.split()[1:]))
             report("pages.snapshot", info + heap + rounded(sample(child.pid)))
-            seq.append(info)
-            if info[1] in (5, 25):
-                scan(child.pid, info)
+            seq.append(info[:2])
+            assert info[2] == info[1] * 4
+            if info[1] in (5, 25, 30):
+                scan(child.pid, info[:2])
                 Path("sampled").touch()
-            if len(seq) == 84:
+            if len(seq) == 48:
                 stop = time.monotonic() + 30
     assert child.wait(timeout=30) == 0
-    assert seq == [[mode, i] for mode in [13, *range(45,56), 13, 0] for i in range(5, 31, 5)]
+    assert seq == [[mode, i] for mode in [0, 1, 2, 3, 4, 5, 1, 0] for i in range(5, 31, 5)]
