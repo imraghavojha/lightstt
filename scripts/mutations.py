@@ -20,6 +20,8 @@ for file, before, after, invariant in [
     ('VolumeOwnership.swift', '!changed.contains(channel) && ', '', 'overwrote user volume'),
     ('RemotePlayback.swift', 'generation == token, state == .checking', 'generation == token', 'overrode a player change during lookup'),
     ('RemotePlayback.swift', 'guard owner == players else', 'guard owner != nil else', 'another player took the remote pause'),
+    ('RemotePlayback.swift', 'intent.isValid(), client.snapshot() == expected,', '', 'played from a stale snapshot'),
+    ('RemotePlayback.swift', 'return true\n        }\n        guard attempted', 'return sent\n        }\n        guard attempted', 'repeated a remote Play after a lost reply'),
     ('RemotePlayback.swift', 'hash.combine(opaque)', 'hash.combine(0)', 'remote item replacement ignored'),
     ('RemotePlayback.swift', 'sent && observed(players, playing: true)', 'sent', 'resume reported without readback'),
     ('InputSession.swift', 'case 2 where attached:', 'case 2 where !attached:', 'headset profile rejected too early'),
