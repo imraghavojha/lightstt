@@ -12,6 +12,7 @@ public final class PasteObservation: @unchecked Sendable {
     private let deadline: DispatchTime
     private let deferredCheck: DispatchTime
     private let sendDeadline: DispatchTime
+    private let lastSendCheck: DispatchTime
     private let record: @Sendable (Bool) -> Void
     private var confirmed: Bool?
     private var waiters: [Purpose: Waiter] = [:]
@@ -25,6 +26,7 @@ public final class PasteObservation: @unchecked Sendable {
         let posted = DispatchTime.now()
         deadline = posted + duration
         deferredCheck = posted + .milliseconds(1500)
+        lastSendCheck = posted + .milliseconds(395)
         sendDeadline = min(deadline, posted + .milliseconds(550))
         timeout = DispatchSource.makeTimerSource(queue: queue)
         timeout.schedule(deadline: deadline)
@@ -88,11 +90,20 @@ public final class PasteObservation: @unchecked Sendable {
     ) {
         queue.asyncAfter(deadline: .now() + .milliseconds(45)) { [self] in
             guard current else { return finish(false) }
-            switch attempt(self) {
+            let first = attempt(self)
+            switch first {
             case .observed: finish(true)
             case .rejected: finish(false)
             case .pending, .unchanged:
-                queue.asyncAfter(deadline: .now() + .milliseconds(135)) { [self] in
+                // Two reads before 200 ms miss a deferred paste even when
+                // the editor finishes well inside the original Return window.
+                // Reserve the second read for that window only if the cursor
+                // did not move and send-on-Shift is actually awaiting proof.
+                let sending =
+                    first == .unchanged && lastSendCheck < sendDeadline
+                    && lock.withLock { waiters[.send] != nil }
+                let retry = sending ? lastSendCheck : DispatchTime.now() + .milliseconds(135)
+                queue.asyncAfter(deadline: retry) { [self] in
                     guard current else { return finish(false) }
                     let result = attempt(self)
                     // A responsive editor can queue a paste without changing

@@ -172,3 +172,23 @@ extension PasteObservationTests {
         XCTAssertEqual(recorder.calls, 2)
     }
 }
+
+extension PasteObservationTests {
+    @MainActor
+    func testDelayedChangeCanStillAuthorizeReturnInsideOriginalWindow() async {
+        let recorder = Recorder()
+        let observation = PasteObservation(duration: .milliseconds(2400)) { recorder.record($0) }
+        let ticket = SubmissionReceipt()
+        ticket.submit(observing: observation)
+        let posted = DispatchTime.now()
+        observation.observe { _ in
+            DispatchTime.now() >= posted + .milliseconds(330) ? .observed : .unchanged
+        }
+        let deadline = await ticket.confirmedReturnDeadline()
+        XCTAssertNotNil(deadline, "second read missed a timely change")
+        XCTAssertLessThan(DispatchTime.now(), posted + .milliseconds(550))
+        let confirmed = await ticket.observedPaste()
+        XCTAssertTrue(confirmed)
+        XCTAssertEqual(recorder.results, [true])
+    }
+}
