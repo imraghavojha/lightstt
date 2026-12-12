@@ -1,5 +1,4 @@
-import AVFoundation
-import AudioToolbox
+import Foundation
 import CoreAudio
 import LightTTSCore
 import LightTTSRuntime
@@ -91,29 +90,16 @@ struct InputDevice: Identifiable, Equatable, Sendable {
         return result
     }
 
-    static func applySelection(to engine: AVAudioEngine, deviceUID: String) throws -> RouteIdentity {
-        guard var device = AudioSettings.device(for: deviceUID, scope: kAudioDevicePropertyScopeInput),
+    static func resolve(_ deviceUID: String) throws -> RouteIdentity {
+        guard let device = AudioSettings.device(for: deviceUID, scope: kAudioDevicePropertyScopeInput),
               let route = RouteIdentity(selection: deviceUID, device: device, uid: uid(of: device)),
-              isInput(device), isAlive(device), let unit = engine.inputNode.audioUnit
+              isInput(device), isAlive(device)
         else { throw SpeechError.audio("The selected microphone is unavailable.") }
-        // Set this input unit only. Never change the system-wide default or silently
-        // substitute another microphone for an unavailable pin.
-        if route.followsDefault && matches(engine, expected: route) { return route }
-        let status = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice,
-                                          kAudioUnitScope_Global, 0, &device,
-                                          UInt32(MemoryLayout<AudioDeviceID>.size))
-        guard status == noErr, matches(engine, expected: route) else {
-            throw SpeechError.audio("Could not select the microphone.")
-        }
         return route
     }
 
-    static func matches(_ engine: AVAudioEngine, expected: RouteIdentity) -> Bool {
-        guard let unit = engine.inputNode.audioUnit else { return false }
-        var device: AudioDeviceID = 0
-        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
-        guard AudioUnitGetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global,
-                                   0, &device, &size) == noErr, device == expected.device else { return false }
+    static func matches(_ active: AudioDeviceID?, expected: RouteIdentity) -> Bool {
+        guard let device = active, device == expected.device else { return false }
         let current = expected.followsDefault
             ? AudioSettings.device(for: "", scope: kAudioDevicePropertyScopeInput) : nil
         return expected.matches(active: device, uid: uid(of: device), alive: isAlive(device),
