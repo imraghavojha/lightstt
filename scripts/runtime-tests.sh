@@ -17,7 +17,7 @@ let unavailable: [String] = []
 #else
 let unavailable = ["Insertion/TranscriptPasteboardItem.swift"]
 #endif
-let package = Package(name: "LightTTSRuntimeChecks", targets: [
+let package = Package(name: "LightTTSRuntimeChecks", platforms: [.macOS("14.2")], targets: [
     .target(name: "LightTTSRuntime", exclude: unavailable),
     .testTarget(name: "RuntimeTests", dependencies: ["LightTTSRuntime"])
 ])

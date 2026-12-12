@@ -96,6 +96,7 @@ def monitor_packets(app, replace):
         let direct:Bool
         if case .device = source {direct=true} else {direct=false}
         precondition(format.channelCount==1 && format.sampleRate==16000)
+        precondition(timingGap == render.clock.longest)
         render.audit.compare(audio,direct:direct,gap:render.clock.longest.rawValue)
     }
     func seal() -> Bool""",

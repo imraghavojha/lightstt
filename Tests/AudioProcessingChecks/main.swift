@@ -266,6 +266,24 @@ for changesPlayer in [false, true] {
     precondition(player.pauses == ["first"] && waits == 1)
     player.onPause = nil
 }
+// An item can change during either transport read, with state still
+// paused and without a distributed notification.
+for edge in 1...2 {
+    let player = FakePlayers(), gate = MediaGate()
+    player.states["first"] = "playing"
+    let controller = PlayerMediaController(players: player, gate: gate)
+    gate.setOperation(gate.start())
+    let held = try controller.pausePlaying()
+    gate.stop()
+    var reads = 0
+    player.onState = {
+        reads += 1
+        if reads == edge { player.invalidated.insert("first") }
+    }
+    precondition(controller.resume(held).isEmpty)
+    precondition(reads >= edge && player.resumes.isEmpty, "resumed a replacement item on transport read")
+    player.onState = nil
+}
 print("Delayed pause readback and player replacement checks passed")
 
 for permission in [false, true] {
@@ -342,3 +360,11 @@ precondition(failedRestore.begin(factor: 0))
 ended.reject = true
 precondition(failedRestore.end() == .unconfirmed)
 print("PASS rejected writes never create a volume claim or confirm a restoration")
+
+
+// An hour of verified positive zeros needs no allocation or scan at Stop.
+let hour = PCM16k(positiveZeroFrames: 3600 * 16_000)
+precondition(AudioProcessing.recordingError(samples:hour, duration:3600, pushToTalk:false)
+    == AudioProcessing.recordingError(samples:[0.0], duration:3600, pushToTalk:false))
+precondition(AudioProcessing.recordingError(samples:PCM16k(samples:[]),duration:3600,pushToTalk:false)?.contains("no audio") == true)
+precondition(AudioProcessing.recordingError(samples:PCM16k(samples:[0, .leastNonzeroMagnitude]),duration:3600,pushToTalk:false) == nil)

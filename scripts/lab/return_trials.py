@@ -8,11 +8,13 @@ import sys
 
 assert os.environ["RUNNER_ENVIRONMENT"] == "github-hosted"
 failures = []
-for trial in range(12):
+trials = 0
+for trial in range(36):
     modes = ["sendnormal", "sendlate", "sendlater"]
     if trial % 4 == 1:
         modes += ["sendslow", "senddeferred"]
     for i, mode in enumerate(modes):
+        trials += 1
         proc = subprocess.run(
             sys.argv[1:], env=dict(os.environ, LAB_PASTE=mode), timeout=18, capture_output=True
         )
@@ -36,5 +38,5 @@ for trial in range(12):
             or (not sent and (timing[2] or timing[3] >= timing[1]))
         ):
             failures.append([trial, i])
-print("LAB shift.summary", [42, len(failures)])
+print("LAB shift.summary", [trials, len(failures)])
 assert not failures, failures

@@ -129,6 +129,11 @@ struct LibraryPageView: View {
                 } label: {
                     Text(item.text.isEmpty ? "\(item.mode ?? "Interrupted recording") · Process again to transcribe" : item.text).lineLimit(expanded ? nil : 2).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }.buttonStyle(.responsive)
+                if let minimum = item.inputGapMinimumMS {
+                    let note = "Input timing gap of at least \(minimum) ms. Check this recording."
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange).help(note).accessibilityLabel(note)
+                }
                 if !expanded && hoveredID == item.id {
                     Menu {
                         Button("Copy") { copy(item) }.disabled(item.text.isEmpty)
@@ -202,6 +207,9 @@ struct LibraryPageView: View {
             VStack(spacing: 12) {
                 HStack { Image(systemName: "mic.fill"); Text(item.mode ?? "Not available").fontWeight(.bold); Spacer(); providerBadge }.padding(.horizontal, 14).frame(height: 49).background(cardColor, in: RoundedRectangle(cornerRadius: 14)).overlay(drawerCardEdge)
                 VStack(spacing: 12) {
+                    if let minimum = item.inputGapMinimumMS {
+                        metadataRow("exclamationmark.triangle", "Input timing gap", "≥ \(minimum) ms", .orange)
+                    }
                     metadataRow("headphones", item.inputName ?? "Not available", item.recordingDuration.map { String(format: "%.1fs", $0) } ?? "—", .pink)
                     metadataRow("provider", item.modelName ?? "Not available", item.processingDuration.map { String(format: "%.0f ms", $0 * 1000) } ?? "—", .purple)
                 }.padding(14).background(cardColor, in: RoundedRectangle(cornerRadius: 14)).overlay(drawerCardEdge)

@@ -4,6 +4,7 @@ import XCTest
 @MainActor
 private final class CaptureFakeDriver: CaptureDriver {
     enum Failure: Error { case start }
+    var timingGap = InputClock.Interval.none
     var receivedUID: String?
     var level: (@Sendable (Float) -> Void)?
     var stopCount = 0
@@ -153,5 +154,56 @@ final class CaptureServiceTests: XCTestCase {
         await Task.yield()
         XCTAssertEqual(levels, [0.5])
         service.cancel()
+    }
+}
+
+extension CaptureServiceTests {
+    func testBlockedAndRepeatedCallbacksReleaseTheReceiver() throws {
+        final class Receiver { var audio: CapturedAudio? }
+        for cancel in [true, false] {
+            let factory = CaptureFakeFactory()
+            let service = CaptureService(factory: factory)
+            try service.start(deviceUID: "test") { _ in }
+            factory.last?.held = true
+            weak var driver = factory.last
+            weak var owner: Receiver?
+            var late: (@MainActor @Sendable (PCM16k) -> Void)?
+            do {
+                let receiver = Receiver()
+                owner = receiver
+                service.finish { receiver.audio = $0 }
+                late = try XCTUnwrap(factory.last?.reply)
+                if cancel {
+                    service.cancel()
+                } else {
+                    late?(PCM16k(samples: [0.3]))
+                    XCTAssertNotNil(receiver.audio)
+                }
+            }
+            // The driver may retain or repeat its callback indefinitely.
+            // Neither the receiver nor the delivered PCM may be held by it.
+            XCTAssertNil(owner)
+            XCTAssertNil(driver)
+            late?(PCM16k(samples: [0.7]))
+        }
+    }
+}
+
+extension CaptureServiceTests {
+    func testClockEvidenceBelongsOnlyToTheSealedTakeAndDoesNotChangeSamples() throws {
+        let factory = CaptureFakeFactory()
+        let service = CaptureService(factory: factory)
+        for gap in [InputClock.Interval.atLeast10ms, .atLeast100ms, .atLeast1s, .none] {
+            let device = CaptureFakeDriver()
+            factory.next = device
+            try service.start(deviceUID: "test", onLevel: { _ in })
+            device.timingGap = gap
+            let result = try XCTUnwrap(service.stop())
+            device.timingGap = .none
+            XCTAssertEqual(result.timingGap, gap)
+            XCTAssertFalse(result.interrupted)
+            XCTAssertEqual(result.pcm.samples, [0.25, -0.5])
+            XCTAssertNil(service.stop())
+        }
     }
 }
