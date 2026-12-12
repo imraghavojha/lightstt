@@ -50,8 +50,9 @@ import ApplicationServices
                 keyboardEventSource: CGEventSource(stateID: .hidSystemState),
                 virtualKey: translated, keyDown: pressed)!
             event.flags =
-                common && code != 106
-                ? (code == 64 ? [.maskAlternate, .maskShift] : [.maskAlternate]) : []
+                common
+                ? (code == 106 ? [] : (code == 64 ? [.maskAlternate, .maskShift] : [.maskAlternate]))
+                : [.maskSecondaryFn]
             event.post(tap: .cghidEventTap)
         }
         func press(_ code: CGKeyCode) async {

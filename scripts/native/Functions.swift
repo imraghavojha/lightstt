@@ -37,6 +37,7 @@ final class Quiet: NSWindow {
             return noErr
         }, types.count, &types, nil, &handler)
         precondition(installed == 0)
+        var count = 0
         for mode in [false,true] {
             for code in [79,64,106,80,49,0] {
                 for mods: CGEventFlags in [[],.maskSecondaryFn, .maskAlternate] {
@@ -49,6 +50,11 @@ final class Quiet: NSWindow {
                     if status == 0 {
                         try! await Task.sleep(nanoseconds:50_000_000)
                         for down in [true,false] {
+                            if !NSApp.isActive || !w.isKeyWindow {
+                                NSApp.activate(ignoringOtherApps:true)
+                                w.makeKeyAndOrderFront(nil)
+                                try! await Task.sleep(nanoseconds:200_000_000)
+                            }
                             precondition(NSApp.isActive && w.isKeyWindow)
                             let e=CGEvent(keyboardEventSource:CGEventSource(stateID:.hidSystemState), virtualKey:CGKeyCode(code),keyDown:down)!
                             e.flags=mods
@@ -57,11 +63,13 @@ final class Quiet: NSWindow {
                         }
                         UnregisterEventHotKey(ref!)
                     }
+                    count += 1
                     print("LAB keys.probe",[mode ? 1:0,code,mods.isEmpty ? 0 : (mods.contains(.maskSecondaryFn) ? 1 : 2),Int(status),pressed[id,default:0]-before[0],released[id,default:0]-before[1]])
                     fflush(stdout)
                 }
             }
         }
+        precondition(count == 36)
         exit(0)
     }
 }

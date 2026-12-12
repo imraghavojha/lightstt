@@ -171,4 +171,6 @@ jobs:
       - run: |
           test "$RUNNER_ENVIRONMENT" = github-hosted && test "$(uname -m)" = arm64
           swiftc -O -parse-as-library scripts/native/Functions.swift -o "$RUNNER_TEMP/keys"
-          "$RUNNER_TEMP/keys" 2>/dev/null | grep '^LAB keys'
+          set -euo pipefail
+          "$RUNNER_TEMP/keys" 2>/dev/null | grep -E '^LAB keys.probe \[[0-9, -]+\]$' | tee "$RUNNER_TEMP/counts"
+          test "$(wc -l < "$RUNNER_TEMP/counts")" -eq 36
