@@ -28,6 +28,9 @@ class Worker:
         env["MallocLargeCache"]="0"
         env["LAB_SCHEDULER"]=arm
         self.observed=defaultdict(int)
+        probe, result = os.pipe()
+        self.probe = os.fdopen(probe,"rb",buffering=0)
+        env["LAB_PRIORITY_FD"]=str(result)
         read, write = os.pipe()
         self.pipe = os.fdopen(read, "rb", buffering=0)
         env["LIGHTTTS_REPLY_FD"] = str(write)
@@ -36,13 +39,14 @@ class Worker:
         self.process = subprocess.Popen(
             [sys.argv[1]],
             stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
             bufsize=0,
             stderr=subprocess.DEVNULL,
-            pass_fds=(write,),
+            pass_fds=(write,result),
             env=env,
         )
         os.close(write)
+        os.close(result)
         self.index = 0
 
     def request(self, action, **fields):
@@ -55,8 +59,8 @@ class Worker:
         reply = json.loads(self.pipe.readline())
         assert reply["id"] == str(self.index) and not reply.get("error"), "worker failure"
         if action=="transcribe":
-            assert select.select([self.process.stdout],[],[],2)[0]
-            policy=self.process.stdout.readline()
+            assert select.select([self.probe],[],[],2)[0]
+            policy=self.probe.readline()
             valid=re.fullmatch(rb"POLICY (\d+) (\d+)\n",policy)
             assert valid, "absent priority observation"
             self.observed[(int(valid[1]),int(valid[2]))]+=1
@@ -66,7 +70,7 @@ class Worker:
         self.process.stdin.close()
         assert self.process.wait(timeout=15) == 0 and self.pipe.read(1) == b""
         self.pipe.close()
-        self.process.stdout.close()
+        self.probe.close()
         assert sum(self.observed.values())==21
         report("policy."+self.arm,[[*k,n] for k,n in sorted(self.observed.items())])
 
@@ -94,7 +98,7 @@ for name in ["parakeet-v3", "whisper-tiny.en"]:
                 ready = time.monotonic()
                 text = w.request("transcribe", audio=paths["short"])
                 end = time.monotonic()
-                assert text and text.strip() and reference.setdefault("short", text) == text
+                assert text and text.strip() and reference.setdefault("short", text.encode()) == text.encode()
                 report(
                     name + ".cold." + arm,
                     [
@@ -115,7 +119,7 @@ for name in ["parakeet-v3", "whisper-tiny.en"]:
                     text = w.request("transcribe", audio=paths[clip])
                     elapsed = 1000 * (time.monotonic() - start)
                     after = sample(w.process.pid)
-                    assert text and text.strip() and reference.setdefault(clip, text) == text, (
+                    assert text and text.strip() and reference.setdefault(clip, text.encode()) == text.encode(), (
                         "result changed"
                     )
                     group[arm] = [round(elapsed, 3), *delta(before, after)]

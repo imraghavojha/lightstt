@@ -7,8 +7,8 @@ import LightTTSCore
 
 private func measurePriority() {
     let label = "POLICY \(Task.currentPriority.rawValue) \(qos_class_self().rawValue)\n"
-    fputs(label, stdout)
-    fflush(stdout)
+    let fd = Int32(ProcessInfo.processInfo.environment["LAB_PRIORITY_FD"]!)!
+    try! FileHandle(fileDescriptor:fd, closeOnDealloc:false).write(contentsOf:Data(label.utf8))
 }
 
 private final class CancellationFlag: @unchecked Sendable {
