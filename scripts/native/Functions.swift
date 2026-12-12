@@ -31,8 +31,8 @@ final class Quiet: NSWindow {
             var id = EventHotKeyID()
             guard GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &id) == noErr else { return OSStatus(eventNotHandledErr) }
             MainActor.assumeIsolated {
-                if GetEventKind(event) == UInt32(kEventHotKeyPressed) { pressed[id.id, default:0] += 1 }
-                else { released[id.id, default:0] += 1 }
+                if GetEventKind(event) == UInt32(kEventHotKeyPressed) { Keys.pressed[id.id, default:0] += 1 }
+                else { Keys.released[id.id, default:0] += 1 }
             }
             return noErr
         }, types.count, &types, nil, &handler)
