@@ -219,6 +219,11 @@ import LightTTSCore
         func cancel() async {
             app.cancel()
             await SignalExercise.wait { !witness.measurements.isEmpty }
+            record(
+                "cancel",
+                witness.measurements + [
+                    app.state == "idle" ? 1 : 0, app.recordingPanelVisible ? 1 : 0,
+                ])
             check(witness.measurements[8] == 1 && app.state == "idle" && !app.recordingPanelVisible)
         }
         for (step, operation) in ["remove", "sleep", "remove", "sleep"].enumerated() {
@@ -231,6 +236,7 @@ import LightTTSCore
             check(
                 app.observedDevice == nil && app.observedSignal == nil
                     && InputSelection.current == key)
+            record("cut", witness.measurements)
             check(witness.measurements[8] == 1)
             check(app.history.count == baseline + step + 1)
             let entry = app.history[0]
