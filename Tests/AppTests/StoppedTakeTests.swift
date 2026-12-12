@@ -205,4 +205,23 @@ extension StoppedTakeTests {
             }
         }
     }
+
+    func testFocusWarningBeforeOrAfterSubmissionKeepsOneFullEntryAndRecording() async throws {
+        for posted in [true, false] {
+            let driver = TakeDriver()
+            defer { driver.service.shutdown() }
+            driver.outcome = InsertionOutcome(
+                delivery: posted ? .posted : .historyOnly, warning: "Focus changed")
+            let take = driver.make()
+            guard case .completed(let result) = try await driver.run(take) else {
+                return XCTFail("Lost delivery outcome")
+            }
+            XCTAssertEqual(result, driver.outcome)
+            XCTAssertEqual(driver.saved.count, 1)
+            XCTAssertEqual(driver.saved.first?.0.text, driver.text)
+            XCTAssertEqual(driver.saved.first?.1, driver.raw)
+            XCTAssertEqual(driver.submissions, posted ? 1 : 0)
+            XCTAssertFalse(take.retire(recover: true))
+        }
+    }
 }

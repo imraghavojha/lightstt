@@ -479,3 +479,25 @@ jobs:
         with:
           persist-credentials: false
       - run: scripts/lab/clipboard-race.sh
+  recipient-race:
+    if: contains(github.event.head_commit.message, '[recipient-race]')
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: TARGET_RACE=1 scripts/lab/focus-changes.sh
+  recipient-safety:
+    if: contains(github.event.head_commit.message, '[recipient-safety]')
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-26]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: TARGET_SAFETY=1 TARGET_RACE=1 scripts/lab/focus-changes.sh

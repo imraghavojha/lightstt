@@ -10,7 +10,7 @@ swiftc -O -parse-as-library -module-name LightTTSRuntime -emit-module -emit-libr
   $(find Sources/LightTTSRuntime -name '*.swift') \
   -emit-module-path "$tmp/LightTTSRuntime.swiftmodule" -o "$tmp/libLightTTSRuntime.dylib"
 python3 - "$tmp" <<'PATCH'
-import pathlib,sys,shutil
+import pathlib,sys,shutil,os
 app=pathlib.Path("Sources/LightTTS")
 out=pathlib.Path(sys.argv[1])
 shutil.copytree(app/"Platform/macOS/Insertion",out/"Insertion")
@@ -21,6 +21,14 @@ def inject(path, anchor, is_paste):
     path.write_text(data.replace(anchor,'FocusChanges.interrupt(pasting:'+is_paste+')\n        '+anchor))
 inject(out/"FocusTarget.swift",'// Clipboard publication can call out','true')
 inject(out/"Insertion/ClipboardSession.swift",'let current = try Self.capture(board, restore: false)','false')
+if os.environ.get("TARGET_RACE") == "1":
+    p=out/"FocusTarget.swift"
+    data=p.read_text()
+    # In the ordinary suite no fault hooks are installed at these last instructions.
+    for tag,edge in [('guard unchanged, frontmostPID()',0),('keyDown.post',1),('for event in [down, up]',2)]:
+        assert data.count(tag)==1
+        data=data.replace(tag,'FocusChanges.interleave('+str(edge)+')\n            '+tag)
+    p.write_text(data)
 # Only count milestones in this isolated publisher. Never output its stderr.
 def record(file, anchor, expression):
     p=out/file
@@ -33,6 +41,22 @@ record("Insertion/AccessibilityReadback.swift","let matches = before.observes", 
 record("Insertion/AccessibilityReadback.swift","var range = CFRange(location:",'fputs("FOCUS selected\\n",stderr); ')
 record("Insertion/AccessibilityReadback.swift","received = true", 'fputs("FOCUS returned\\n",stderr); ')
 record("Insertion/AccessibilityReadback.swift","if matches {", 'if matches { fputs("FOCUS exact\\n",stderr) }; ')
+if os.environ.get("TARGET_RACE") == "1":
+    for flag,anchor in [
+        ("read","guard let element, ticket.current"),
+        ("live","let active = hasLiveFocus()"),
+        ("post","keyUp.postToPid(pid)"),
+        ("lost","if moved { throw FocusError.focusLostAfterPost }\n    }"),
+        ("deadline","guard let deadline = await receipt?.confirmedReturnDeadline()"),
+        ("current", "try requireSafeFocus()\n        guard isCurrent()"),
+        ("send","guard hasLiveFocus() else"),
+        ("final","guard DispatchTime.now() < deadline")
+    ]:
+        expr = 'fputs("FOCUS '+flag+'\\n", stderr); fputs("STAGE '+flag+' \\(DispatchTime.now().uptimeNanoseconds)\\n",stderr); '
+        if flag == "lost":
+            expr = 'if moved { '+expr+' }; '
+        record("FocusTarget.swift",anchor,expr)
+    record("Insertion/AccessibilityReadback.swift","received = true",'fputs("STAGE received \\(DispatchTime.now().uptimeNanoseconds)\\n", stderr); ')
 PATCH
 swiftc -O -parse-as-library -L "$tmp" -I "$tmp" -lLightTTSRuntime -Xlinker -rpath -Xlinker "$tmp" \
     "$tmp"/Insertion/*.swift "$tmp/FocusTarget.swift" \
@@ -47,6 +71,18 @@ cat > "$app/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 codesign --force --deep --sign - "$tmp/Target.app"
+if [[ ${TARGET_RACE:-} == 1 ]]; then
+    cp -R "$tmp/Target.app" "$tmp/Other.app"
+    /usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier test.lighttts.other' "$tmp/Other.app/Contents/Info.plist"
+    codesign --force --deep --sign - "$tmp/Other.app"
+    cd "$tmp"
+    if [[ ${TARGET_SAFETY:-} == 1 ]]; then
+        VIRTUAL_RUNNER=yes python3 -u "$root/scripts/lab/target_safety.py"
+    else
+        VIRTUAL_RUNNER=yes python3 -u "$root/scripts/lab/target_race.py"
+    fi
+    exit
+fi
 cd "$tmp"
 PYTHONPATH="$root/scripts/lab" VIRTUAL_RUNNER=yes python3 - <<'PY'
 from receiver import Receiver

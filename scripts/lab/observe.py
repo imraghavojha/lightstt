@@ -90,7 +90,8 @@ if os.getenv('LAB_VISIBLE') == '1':
     assert os.environ['RUNNER_ENVIRONMENT'] == 'github-hosted'
     focus = root/'Sources/LightTTS/FocusTarget.swift'
     code = focus.read_text()
-    anchor = 'keyDown.post(tap: .cgAnnotatedSessionEventTap)'
+    candidates = ['keyDown.post(tap: .cgAnnotatedSessionEventTap)', 'keyDown.postToPid(pid)']
+    anchor, = [line for line in candidates if line in code]
     assert code.count(anchor) == 1
     focus.write_text(code.replace(anchor, '''precondition(
             AXIsProcessTrusted() && CGPreflightPostEventAccess()
