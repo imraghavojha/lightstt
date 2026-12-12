@@ -1,6 +1,6 @@
 #!/bin/bash
 # Compile the production writer in isolation on both hosts. Linux uses
-# libcrypto for the same SHA-256 primitive supplied by CryptoKit on macOS.
+# libcrypto for the same SHA-256 primitive supplied by CommonCrypto on macOS.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
