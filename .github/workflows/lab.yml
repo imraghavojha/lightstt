@@ -1,7 +1,7 @@
 name: Apple Silicon experiments
 on:
   push:
-    branches: [cloud/lightstt-lab-dec12, cloud/lightstt-encoder-dec12, cloud/lightstt-native-dec12, cloud/lightstt-dictation-dec12, cloud/lightstt-media-dec12]
+    branches: [cloud/lightstt-dual-dec12, cloud/lightstt-lab-dec12, cloud/lightstt-encoder-dec12, cloud/lightstt-native-dec12, cloud/lightstt-dictation-dec12, cloud/lightstt-media-dec12]
 permissions:
   contents: read
 jobs:
@@ -265,6 +265,17 @@ jobs:
       - run: scripts/virtual/oracle.sh
       - run: scripts/virtual/fixture.sh
       - run: scripts/virtual/run.sh
+  direct-fallback:
+    if: contains(github.event.head_commit.message, '[fallback]')
+    runs-on: macos-26
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/virtual/oracle.sh
+      - run: scripts/virtual/fixture.sh
+      - run: DUAL=1 scripts/virtual/run.sh
   virtual-speech:
     if: contains(github.event.head_commit.message, '[virtual-speech]')
     runs-on: macos-26

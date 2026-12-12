@@ -89,6 +89,38 @@ if len(sys.argv) == 2:
     patch(hal, tag, "    private(set) var testFrames = 0\n" + tag)
     tag = "            clock.observe("
     patch(hal, tag, "            testFrames += Int(frames)\n" + tag)
+    if os.getenv("DUAL") == "1":
+        patch(
+            hal,
+            "    var healthy: Bool {",
+            """    var direct: Bool {
+        if case .device = source { return true }
+        return false
+    }
+    var healthy: Bool {""",
+        )
+        patch(
+            hal,
+            "case .device(let client): try Self.require(client.start())",
+            """case .device(let client):
+                if ProcessInfo.processInfo.environment["INJECT"] == "failure" {
+                    print("LAB signals.refused [1]")
+                    fflush(stdout)
+                    throw Self.unavailable
+                }
+                try Self.require(client.start())""",
+        )
+        patch(
+            hal,
+            "if preferDirect, let direct =",
+            """if preferDirect, ProcessInfo.processInfo.environment["INJECT"] != "format", let direct =""",
+        )
+        patch(
+            "Exercise.swift",
+            "let device = source.device",
+            """let device = source.device
+        precondition(source.direct == (ProcessInfo.processInfo.environment["INJECT"] == "direct"))""",
+        )
     sys.exit(0)
 
 program = sys.argv[2]
@@ -152,6 +184,10 @@ rows = [
 ]
 for line in rows:
     print(line.decode())
+if os.getenv("DUAL") == "1":
+    refused = [line for line in rows if line == b"LAB signals.refused [1]"]
+    assert len(refused) == (40 if os.environ["INJECT"] == "failure" else 0)
+    rows = [line for line in rows if line not in refused]
 if profile:
     assert result.returncode == 0 and rows[-1] == b"LAB signals.profile [6, 0]", result.returncode
     assert len([line for line in rows if line.startswith(b"LAB signals.recovered ")]) == 4
