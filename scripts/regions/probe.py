@@ -29,13 +29,16 @@ if len(sys.argv) == 2:
     menu.write_text(menu.read_text() + "\n" + Path("scripts/regions/Trial.swift").read_text())
     if os.environ.get("SLICE") == "sound":
         shutil.copy("scripts/regions/NativeSound.swift", app)
+        shutil.copy("scripts/regions/DrawnSound.swift", app)
         s = menu.read_text()
         start = s.index("            let host = NSHostingView")
         end = s.index("            let screen", start)
         s = (
             s[:start]
             + """            let slice = ProcessInfo.processInfo.environment["REGION_MODE"]
-            if slice == "native" || slice == "empty" {
+            if slice == "drawn" {
+                w.contentView=DrawnSound(app)
+            } else if slice == "native" || slice == "empty" {
                 w.contentView = slice=="native" ? NativeSound(app) : NSView(frame:NSRect(x:0,y:0,width:750,height:508))
             } else {
 """
@@ -54,6 +57,7 @@ if len(sys.argv) == 2:
             settle()
             precondition(app.settingsSelection == "Sound")
             if how == "native" { precondition(window!.contentView!.subviews.count > 16) }
+            if how == "drawn" { precondition(window!.contentView!.subviews.count==14) }
             regions(Int32(14+2*i))
             window!.performClose(nil)
             await pause(625)
@@ -76,7 +80,10 @@ with wave.open("silence.wav", "wb") as audio:
     audio.writeframes(bytes(64000))
 cases = [(program, mode) for mode in ("none", "status", "full") for program in ("speed", "size")]
 if os.environ.get("SLICE") == "sound":
-    cases = [("speed", mode) for mode in ("swiftui", "native", "empty", "native", "empty", "swiftui")]
+    cases = [
+        ("speed", mode)
+        for mode in ("swiftui", "drawn", "native", "empty", "drawn", "native", "empty", "swiftui")
+    ]
 else:
     report("regions.program", [Path(p).stat().st_size for p in ("speed", "size")])
 for action, (program, mode) in enumerate(cases + cases[::-1]):
