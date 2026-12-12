@@ -62,7 +62,7 @@ def trials():
         elif i % 7 == 0:
             signal = array('f', (v + rng.uniform(-.025, .025) for v in signal))
         yield signal.tobytes()
-    if sys.argv[3] == 'dispatch':
+    if sys.argv[3] in ['dispatch', 'branchweights']:
         lengths = [60161, 61439, 61440, 61441, 122880, 183000, 238720, 239999, 240000]
         for n in lengths + [rng.randint(60161, 240000) for _ in range(22)]:
             start = rng.randint(0, len(speech)-n)

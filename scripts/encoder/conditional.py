@@ -22,7 +22,7 @@ def scalar(name, n):
     return op
 
 
-def conditional(spec, steps):
+def conditional(spec, steps, branch_weights=False):
     short = deepcopy(spec)
     keep_softmax(short, steps)
     org = ops(spec)
@@ -41,6 +41,10 @@ def conditional(spec, steps):
             assert op.inputs == other.inputs
             result.append(other)
             common.add('full_frontend')
+        elif branch_weights and op.type == 'constexpr_lut_to_dense' and 'module_pre_encode_conv_' not in name:
+            # Keep the same blob references local to each branch so that the compiler
+            # may prepack the constants, instead of expanding the palettes per request.
+            continue
         elif op == mapping.get(name) and all(binding.name in common for binding in inputs(op)):
             result.append(deepcopy(op))
             common.update(y.name for y in op.outputs)
@@ -81,4 +85,15 @@ def conditional(spec, steps):
             out = 'padded_output'
         body.outputs.append(out)
     result.extend([branch, deepcopy(org.operations[-1])])
-    replace(org, result)
+    if not branch_weights:
+        replace(org, result)
+        return
+
+    def weight_ids(seq):
+        return [op.attributes['indices'].SerializeToString(deterministic=True)
+                for op in seq if op.type == 'constexpr_lut_to_dense']
+
+    for body in branch.blocks:
+        assert sorted(weight_ids(org.operations)) == sorted(weight_ids(result) + weight_ids(body.operations))
+    del org.operations[:]
+    org.operations.extend(result)

@@ -11,7 +11,7 @@ py/bin/python -m pip install --only-binary :all: --require-hashes --no-deps -r "
 curl --proto '=https' --retry 4 -fsSL "$base/Manifest.json" -o Manifest.json
 curl --proto '=https' --retry 4 -fsSL "$base/Data/com.apple.CoreML/model.mlmodel" -o model.mlmodel
 case "$1" in
-    control|dispatch|projections) width=188 ;;
+    control|dispatch|branchweights|projections) width=188 ;;
     softmax|sum|48) width=48 ;;
     60) width=60 ;;
     *) exit 2 ;;
