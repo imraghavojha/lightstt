@@ -40,7 +40,7 @@ private final class HelperEngineClient: EngineClient {
     }
 
     func transcribe(_ audio: PCM16k) async throws -> String {
-        try await helper.transcribe(samples: audio.samples)
+        try await helper.transcribe(audio)
     }
 
     func terminate() {

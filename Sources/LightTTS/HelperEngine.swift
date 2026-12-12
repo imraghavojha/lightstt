@@ -1,6 +1,7 @@
 import Foundation
 import Darwin
 import LightTTSCore
+import LightTTSRuntime
 
 private struct HelperCommand: Codable { let id: String; let action: String; var model: Model? = nil; var sharedFrames: Int? = nil; var language: String? = nil }
 private struct HelperReply: Codable { let id: String; let text: String?; let error: String? }
@@ -93,10 +94,13 @@ final class HelperEngine: TranscriptionEngine, @unchecked Sendable {
         return helper
     }
     func transcribe(samples: [Float]) async throws -> String {
+        try await transcribe(PCM16k(samples: samples))
+    }
+    func transcribe(_ samples: PCM16k) async throws -> String {
         guard !samples.isEmpty else { throw SpeechError.audio("Missing audio") }
         return try await request(action: "transcribe", samples: samples) ?? ""
     }
-    func request(action: String, model: Model? = nil, samples: [Float]? = nil, language: String? = nil) async throws -> String? {
+    func request(action: String, model: Model? = nil, samples: PCM16k? = nil, language: String? = nil) async throws -> String? {
         do { return try await performRequest(action: action, model: model, samples: samples, language: language) }
         catch { if !(error is ReplyProtocolError) { terminate() }; if Task.isCancelled { throw CancellationError() }; throw error }
     }
@@ -119,7 +123,7 @@ final class HelperEngine: TranscriptionEngine, @unchecked Sendable {
             }
         }
     }
-    private func performRequest(action: String, model: Model?, samples: [Float]?, language: String?) async throws -> String? {
+    private func performRequest(action: String, model: Model?, samples: PCM16k?, language: String?) async throws -> String? {
         try Task.checkCancellation()
         let id = UUID().uuidString
         let command = try JSONEncoder().encode(HelperCommand(id: id, action: action, model: model, sharedFrames: samples?.count, language: language)) + Data([10])
@@ -134,10 +138,12 @@ final class HelperEngine: TranscriptionEngine, @unchecked Sendable {
                         // this request's reply has been consumed or the helper has exited.
                         if let samples {
                             LaunchTrace.mark("pcm-write-start")
-                            try PCMExchange.write(samples, to: pcm.fileDescriptor) {
-                                guard !self.stopState.wasIntentional() else { throw CancellationError() }
-                                guard ProcessInfo.processInfo.systemUptime < deadline else {
-                                    throw SpeechError.model("Audio transfer timed out. Try recording again.")
+                            try samples.withSamples { frames in
+                                try PCMExchange.write(frames, to: pcm.fileDescriptor) {
+                                    guard !self.stopState.wasIntentional() else { throw CancellationError() }
+                                    guard ProcessInfo.processInfo.systemUptime < deadline else {
+                                        throw SpeechError.model("Audio transfer timed out. Try recording again.")
+                                    }
                                 }
                             }
                             LaunchTrace.mark("pcm-write-end")

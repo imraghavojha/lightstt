@@ -1,6 +1,14 @@
 import AVFoundation
 import Accelerate
 
+protocol MicrophoneSink {
+    mutating func store(_ frames: UnsafeBufferPointer<Float>)
+}
+
+extension Array: MicrophoneSink where Element == Float {
+    mutating func store(_ frames: UnsafeBufferPointer<Float>) { append(contentsOf: frames) }
+}
+
 /// One converter per hardware stream. The audio tap and stop boundary serialize access.
 /// Reuse the scratch buffer and drain the resampler's delayed frames exactly once.
 final class MicrophoneStream {
@@ -27,7 +35,9 @@ final class MicrophoneStream {
         self.output = output
     }
 
-    func receive(_ buffer: AVAudioPCMBuffer, into samples: inout [Float]) -> Float? {
+    func receive<Sink: MicrophoneSink>(_ buffer: AVAudioPCMBuffer, into samples: inout Sink)
+        -> Float?
+    {
         guard !finished, !failed, buffer.frameLength > 0 else { return nil }
         guard buffer.format == format else {
             failed = true
@@ -56,7 +66,7 @@ final class MicrophoneStream {
         return convert(buffer, into: &samples)
     }
 
-    func finish(into samples: inout [Float]) {
+    func finish<Sink: MicrophoneSink>(into samples: inout Sink) {
         guard !finished, !failed, received else { return }
         finished = true
         if !direct { _ = convert(nil, into: &samples) }
@@ -68,7 +78,9 @@ final class MicrophoneStream {
         return rms
     }
 
-    private func append(_ data: UnsafePointer<Float>, count: Int, into samples: inout [Float])
+    private func append<Sink: MicrophoneSink>(
+        _ data: UnsafePointer<Float>, count: Int, into samples: inout Sink
+    )
         -> Float?
     {
         guard count > 0 else { return nil }
@@ -77,11 +89,13 @@ final class MicrophoneStream {
             failed = true
             return nil
         }
-        samples.append(contentsOf: UnsafeBufferPointer(start: data, count: count))
+        samples.store(UnsafeBufferPointer(start: data, count: count))
         return min(1, rms * 8)
     }
 
-    private func convert(_ input: AVAudioPCMBuffer?, into samples: inout [Float]) -> Float? {
+    private func convert<Sink: MicrophoneSink>(_ input: AVAudioPCMBuffer?, into samples: inout Sink)
+        -> Float?
+    {
         var supplied = false
         var error: NSError?
         output.frameLength = 0

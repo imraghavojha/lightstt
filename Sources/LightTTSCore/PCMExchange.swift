@@ -33,21 +33,26 @@ public enum PCMExchange {
     public static func write(
         _ samples: [Float], to fd: Int32, check: () throws -> Void
     ) throws {
+        try samples.withUnsafeBufferPointer { try write($0, to: fd, check: check) }
+    }
+
+    public static func write(
+        _ samples: UnsafeBufferPointer<Float>, to fd: Int32, check: () throws -> Void
+    ) throws {
         _ = try size(of: fd)
         let bytes = try byteCount(samples.count)
         guard ftruncate(fd, 0) == 0 else { throw Failure.incompleteWrite }
         do {
-            try samples.withUnsafeBytes { buf in
-                var offset = 0
-                while offset < bytes {
-                    try check()
-                    let n = pwrite(
-                        fd, buf.baseAddress!.advanced(by: offset),
-                        min(1024 * 1024, bytes - offset), off_t(offset))
-                    if n == -1 && errno == EINTR { continue }
-                    guard n > 0 else { throw Failure.incompleteWrite }
-                    offset += n
-                }
+            let buf = UnsafeRawBufferPointer(samples)
+            var offset = 0
+            while offset < bytes {
+                try check()
+                let n = pwrite(
+                    fd, buf.baseAddress!.advanced(by: offset),
+                    min(1024 * 1024, bytes - offset), off_t(offset))
+                if n == -1 && errno == EINTR { continue }
+                guard n > 0 else { throw Failure.incompleteWrite }
+                offset += n
             }
         } catch {
             _ = ftruncate(fd, 0)

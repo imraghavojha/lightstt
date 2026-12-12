@@ -13,7 +13,7 @@ final class AudioCapture: @unchecked Sendable {
     private var closed = false
     private var source: HALInput?
     private let lock = NSLock()
-    private var samples: [Float] = []
+    private var samples = CaptureStorage()
     private var stream: MicrophoneStream?
     private var active = false
     private var usesTestFile = false
@@ -143,8 +143,8 @@ final class AudioCapture: @unchecked Sendable {
 
     // The file path is already sealed by the append lock. The actual hardware
     // path always runs behind any previously scheduled conversion.
-    @MainActor func finish(_ complete: @escaping @MainActor @Sendable ([Float]) -> Void) {
-        guard claimSamples() else { complete([]); return }
+    @MainActor func finish(_ complete: @escaping @MainActor @Sendable (PCM16k) -> Void) {
+        guard claimSamples() else { complete(PCM16k(samples: [])); return }
         if usesTestFile {
             complete(finalSamples())
         } else {
@@ -157,8 +157,8 @@ final class AudioCapture: @unchecked Sendable {
         }
     }
 
-    func stop() -> [Float] {
-        guard claimSamples() else { return [] }
+    func stop() -> PCM16k {
+        guard claimSamples() else { return PCM16k(samples: []) }
         if usesTestFile { return finalSamples() }
         return io.sync {
             defer { monitor = nil; source = nil }
@@ -166,17 +166,20 @@ final class AudioCapture: @unchecked Sendable {
         }
     }
 
-    private func finalSamples() -> [Float] {
+    private func finalSamples() -> PCM16k {
         if source != nil { _ = drainBuffers() }
         stream?.finish(into: &samples)
         if stream?.failed == true {
             Diagnostics.shared.record(.conversionFailure)
             lock.withLock { broken = true }
         }
-        let result = samples
+        let result = samples.take()
         stream = nil
-        samples = []
         LaunchTrace.mark("capture-stop-end")
         return result
     }
+}
+
+extension CaptureStorage: MicrophoneSink {
+    func store(_ frames: UnsafeBufferPointer<Float>) { append(contentsOf: frames) }
 }

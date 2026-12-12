@@ -16,18 +16,18 @@ final class StoppedTake {
     private let focus: FocusTicket
     private let autoPaste: Bool
     private let processingStart: TimeInterval
-    private let save: (HistoryEntry, [Float]?) -> Void
+    private let save: (HistoryEntry, PCM16k?) -> Void
     private var item: HistoryEntry
-    private var original: [Float]
-    private var archiveAudio: [Float]?
+    private var original: PCM16k
+    private var archiveAudio: PCM16k?
     private var began = false
     private var saved = false
     private var retired = false
 
     init(
         request: ModelSession.Request?, focus: FocusTicket, autoPaste: Bool, inputName: String,
-        started: Date, processingStart: TimeInterval, samples: [Float], archiveAudio: [Float]?,
-        save: @escaping (HistoryEntry, [Float]?) -> Void
+        started: Date, processingStart: TimeInterval, samples: PCM16k, archiveAudio: PCM16k?,
+        save: @escaping (HistoryEntry, PCM16k?) -> Void
     ) {
         self.request = request
         self.focus = focus
@@ -63,7 +63,7 @@ final class StoppedTake {
         }
         retired = true
         archiveAudio = nil
-        original = []
+        original = PCM16k(samples: [])
         return recoverable
     }
 
@@ -97,21 +97,27 @@ final class StoppedTake {
         let remove = UserDefaults.standard.bool(forKey: "removeSilence")
         let normalize = UserDefaults.standard.bool(forKey: "normalizeAudio")
         LaunchTrace.mark("audio-processing-start")
-        let samples: [Float]
+        let samples: PCM16k
         if remove || normalize {
             samples = await Task.detached(priority: .userInitiated) { [original] in
-                AudioProcessing.apply(original, removeSilence: remove, normalize: normalize)
+                original.withSamples { frames in
+                    guard
+                        let changes = AudioProcessing.transform(
+                            frames, removeSilence: remove, normalize: normalize)
+                    else { return original }
+                    return PCM16k(samples: changes)
+                }
             }.value
         } else {
             samples = original
         }
-        original = []
+        original = PCM16k(samples: [])
         try check()
         LaunchTrace.mark("audio-processing-end")
         guard !samples.isEmpty else { return .noSpeech }
         LaunchTrace.mark("inference-start")
         let text = try await engine.transcribe(
-            PCM16k(samples: samples), using: configuration, purpose: .live)
+            samples, using: configuration, purpose: .live)
         LaunchTrace.mark("inference-finished")
         try check()
         guard !text.isEmpty else { return .noSpeech }

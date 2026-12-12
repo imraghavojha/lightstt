@@ -14,6 +14,16 @@ public enum AudioProcessing {
     public static func recordingError(samples: [Float], duration: TimeInterval, pushToTalk: Bool)
         -> String?
     {
+        samples.withUnsafeBufferPointer {
+            recordingError(samples: $0, duration: duration, pushToTalk: pushToTalk)
+        }
+    }
+
+    public static func recordingError(
+        samples: UnsafeBufferPointer<Float>, duration: TimeInterval, pushToTalk: Bool
+    )
+        -> String?
+    {
         if samples.isEmpty {
             return "Microphone delivered no audio. Check the selected input and microphone access."
         }
@@ -28,6 +38,10 @@ public enum AudioProcessing {
         return nil
     }
     public static func waveform(_ samples: [Float], bins: Int = 48) -> [Float] {
+        samples.withUnsafeBufferPointer { waveform($0, bins: bins) }
+    }
+
+    public static func waveform(_ samples: UnsafeBufferPointer<Float>, bins: Int = 48) -> [Float] {
         guard !samples.isEmpty, bins > 0 else {
             return []
         }
@@ -43,7 +57,7 @@ public enum AudioProcessing {
     }
     /// Merge overlapping padded speech frames in sample coordinates. History
     /// playback and the optional silence filter must use exactly the same cuts.
-    private static func speechRanges(_ samples: [Float]) -> [Range<Int>] {
+    private static func speechRanges(_ samples: UnsafeBufferPointer<Float>) -> [Range<Int>] {
         let size = 320
         let padding = 10 * size
         var ranges = [Range<Int>]()
@@ -67,6 +81,10 @@ public enum AudioProcessing {
     }
 
     public static func speechSegments(_ samples: [Float]) -> [RecordingSegment] {
+        samples.withUnsafeBufferPointer { speechSegments($0) }
+    }
+
+    public static func speechSegments(_ samples: UnsafeBufferPointer<Float>) -> [RecordingSegment] {
         speechRanges(samples).map { span in
             RecordingSegment(
                 start: Double(span.lowerBound) / 16000,
@@ -75,15 +93,29 @@ public enum AudioProcessing {
     }
 
     public static func apply(_ samples: [Float], removeSilence: Bool, normalize: Bool) -> [Float] {
-        guard !samples.isEmpty else { return samples }
-        var result = samples
+        samples.withUnsafeBufferPointer {
+            transform($0, removeSilence: removeSilence, normalize: normalize)
+        } ?? samples
+    }
+
+    /// nil means no edit. The caller retains the same immutable storage.
+    public static func transform(
+        _ samples: UnsafeBufferPointer<Float>, removeSilence: Bool, normalize: Bool
+    ) -> [Float]? {
+        guard !samples.isEmpty && (normalize || removeSilence) else { return nil }
+        var result: [Float]
         if removeSilence {
             let ranges = speechRanges(samples)
-            if ranges.count != 1 || ranges[0] != samples.indices {
+            if ranges.count == 1 && ranges[0] == samples.indices {
+                guard normalize else { return nil }
+                result = Array(samples)
+            } else {
                 result = []
                 result.reserveCapacity(ranges.reduce(0) { $0 + $1.count })
                 for range in ranges { result.append(contentsOf: samples[range]) }
             }
+        } else {
+            result = Array(samples)
         }
         if normalize && !result.isEmpty {
             let frameSize = 16_000
