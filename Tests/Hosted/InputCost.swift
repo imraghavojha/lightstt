@@ -93,7 +93,14 @@ enum InputCost {
         }
         precondition(app.state == "recording" && app.recordingPanelVisible)
         event(3)
-        try! await Task.sleep(nanoseconds: 60_000_000_000)
+        // A sleeping background accessory can have its timer coalesced.
+        // Keep its scheduler policy untouched and stop from the external clock.
+        await withCheckedContinuation { (resume: CheckedContinuation<Void, Never>) in
+            DispatchQueue.global(qos: .userInitiated).async {
+                precondition(FileHandle.standardInput.readData(ofLength: 1) == Data([84]))
+                resume.resume()
+            }
+        }
         event(4)
         precondition(app.state == "recording" && app.recordingPanelVisible)
         app.cancel()

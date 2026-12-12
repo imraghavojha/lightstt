@@ -44,7 +44,7 @@ for i, name in enumerate(['main', 'candidate', 'candidate', 'main'] * 2):
     env['PIN_INPUT'] = 'yes' if i < 4 else 'no'
     p = subprocess.Popen(['./' + name, '--ui-fixture', '-soundEffects', 'Off', '-recordingSound', 'None',
                           '-increaseMicVolume', 'NO', '-recordingWindow', 'Mini'],
-                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0, env=env)
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0, env=env)
     try:
         marks, counters = {}, {}
         with selectors.DefaultSelector() as selector:
@@ -65,11 +65,15 @@ for i, name in enumerate(['main', 'candidate', 'candidate', 'main'] * 2):
                 if n == 2:
                     aggregate = frames
                     assert not aggregate or (i >= 4 and name == 'main')
+                if n == 3:
+                    time.sleep(max(0, marks[n] + 60 - time.monotonic()))
+                    p.stdin.write(bytes([84]))
                 if n == 5:
                     received = frames
         assert p.wait(timeout=8) == 0
         elapsed = marks[4] - marks[3]
-        assert 59.95 <= elapsed <= 61
+        report('live.interval', [i, round(elapsed, 4), received])
+        assert 59.95 <= elapsed <= 61, (elapsed, received)
         assert abs(received / 16000 - elapsed) < .35, ('missing frames', name, received)
         report('live.' + name, dict(run=i, pin=i < 4, aggregate=aggregate, frames=received, seconds=round(elapsed, 3),
             initial=rounded(counters[1]), opening=delta(counters[1], counters[3]),
