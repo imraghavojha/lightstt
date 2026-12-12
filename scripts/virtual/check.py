@@ -110,6 +110,11 @@ if len(sys.argv) == 2:
         )
         patch(
             "Platform/macOS/Capture/NativeCaptureBridge.swift",
+            "import Combine",
+            "import Combine\nimport Foundation",
+        )
+        patch(
+            "Platform/macOS/Capture/NativeCaptureBridge.swift",
             "NativeCaptureDriver(preferDirect: true)",
             'NativeCaptureDriver(preferDirect: ProcessInfo.processInfo.environment["RATE_MODE"] == "direct")',
         )
