@@ -1,0 +1,47 @@
+#!/bin/bash
+set -euo pipefail
+[[ $RUNNER_ENVIRONMENT == github-hosted && $(uname -m) == arm64 ]]
+root=$PWD
+tmp=$(mktemp -d)
+base=6090f82c45e584e778ac696627fb43e2e1238eeb
+verification=886c66ec04aaa6634c20a275f1dae2ed187683f4
+previous=b2012aa8b7b4486831ee4e6dcfe49cc6db526b74
+case "$1" in
+    legacy) names=(main verification previous); revisions=("$base" "$verification" "$previous") ;;
+    pair) names=(main candidate); revisions=("$base" HEAD) ;;
+    reverse) names=(candidate main); revisions=(HEAD "$base") ;;
+    previous) names=(previous candidate); revisions=("$previous" HEAD) ;;
+    *) exit 2 ;;
+esac
+src="$tmp/source"
+git worktree add --detach "$src" "$base"
+clang -O2 -fobjc-arc -dynamiclib -framework AppKit -framework QuartzCore \
+    scripts/lab/resources.m scripts/lab/display.m -o "$tmp/resources.dylib"
+for i in "${!names[@]}"; do
+    name=${names[i]}
+    revision=${revisions[i]}
+    echo "$name $(git rev-parse "$revision")"
+    # Reuse the identical dependency build, never the previous revision's app sources.
+    for path in Package.swift Package.resolved; do
+        git show "$revision:$path" | cmp "$src/$path" -
+    done
+    mv "$src/Sources" "$tmp/old-$name"
+    git archive "$revision" Sources | tar -x -C "$src"
+    if [[ -f "$src/Sources/LightTTSEngine/main.swift" ]]; then
+        mv "$src/Sources/LightTTSEngine/main.swift" "$src/Sources/LightTTSEngine/Helper.swift"
+    fi
+    find "$src/Sources" -type f -exec touch {} +
+    python3 scripts/lab/observe.py "$src"
+    app="$tmp/$name.app"
+    LIGHTTTS_APP_OUTPUT="$app" LIGHTTTS_TEST_ADHOC=1 "$src/scripts/build-app.sh"
+    domain="com.lighttts.measure.$name"
+    /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $domain" "$app/Contents/Info.plist"
+    codesign --force --deep --sign - "$app"
+    codesign --verify --deep --strict "$app"
+    defaults write "$domain" autoPaste -bool false
+    defaults write "$domain" closeAfterTranscription -bool true
+    defaults write "$domain" keepModelLoaded -bool true
+done
+cd "$tmp"
+python3 "$root/scripts/lab/fixtures.py"
+python3 -u "$root/scripts/lab/releases.py" "${names[@]}"
