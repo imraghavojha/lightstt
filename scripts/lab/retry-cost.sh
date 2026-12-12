@@ -12,7 +12,7 @@ clang -O2 -dynamiclib scripts/lab/children.c -o "$tmp/children.dylib"
 key=Sources/LightTTSRuntime/Transcription/TranscriptionService.swift
 for name in control candidate; do
     if [[ $name == control ]]; then
-        git show "8e2d85bf1211140d1d43ef3fcbe32d998c02decf:$key" > "$src/$key"
+        git show "c97ba85a67b6d9c57c711bc1b549239c860a25cc:$key" > "$src/$key"
     else
         cp "$key" "$src/$key"
     fi
