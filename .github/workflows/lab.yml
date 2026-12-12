@@ -424,7 +424,7 @@ jobs:
   page-cycles:
     if: contains(github.event.head_commit.message, '[pages]')
     runs-on: macos-26
-    timeout-minutes: 18
+    timeout-minutes: 27
     steps:
       - uses: actions/checkout@v6
         with:

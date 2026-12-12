@@ -22,7 +22,7 @@ import SwiftUI
     static func run(_ app: AppController, _ menu: MenuBarController) async {
         await pause(600)
         let pages = ["Models", "Configuration", "Sound", "Library"]
-        for phase in [13,0,1,2,3,4,5,6,7,8,9,10,11,12,13,0] {
+        for phase in [13, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 0] {
             mode = phase
             app.selectSettings(pages[max(0, (phase - 9) % 4)])
             await pause(260)
@@ -52,9 +52,17 @@ import SwiftUI
                     print("PAGES", phase, i)
                     snapshot()
                     fflush(stdout)
+                    if i == 60 || (phase == 13 && i == 20) {
+                        let began = ProcessInfo.processInfo.systemUptime
+                        while !FileManager.default.fileExists(atPath: "sampled") {
+                            precondition(ProcessInfo.processInfo.systemUptime - began < 50)
+                            await pause(60)
+                        }
+                        try! FileManager.default.removeItem(atPath: "sampled")
+                    }
                 }
             }
         }
-        NSApp.terminate(nil)
+        menu.endProbe()
     }
 }
