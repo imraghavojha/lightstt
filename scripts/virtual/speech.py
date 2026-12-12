@@ -51,6 +51,34 @@ def owned():
     return {int(x) for x in q.stdout.splitlines()}
 
 
+def driver():
+    result = subprocess.run(["./driver-report"], capture_output=True, timeout=10)
+    assert result.returncode == 0
+    row = json.loads(result.stdout)
+    assert len(row) == 5 and all(type(n) is int for n in row) and min(row[:3]) > 0
+    return row
+
+
+def discrepancy(samples, expected, lead):
+    # Localize one missing, substituted, inserted or zero-filled region.
+    # The only input to this function is a known synthetic HAL stream.
+    n = len(expected)
+    offset = max(lead, 0)
+    start = next(
+        (i for i, x in enumerate(expected) if offset + i >= len(samples) or samples[offset + i] != x), n
+    )
+    last = next((i for i in reversed(range(n)) if expected[i] != 0), 0)
+    end = next((i for i in reversed(range(len(samples))) if samples[i] != 0), 0)
+    shift = end - last - offset
+    suffix = 0
+    while suffix < last and suffix < end and expected[last - suffix] == samples[end - suffix]:
+        suffix += 1
+    zero = 0
+    while offset + start + zero < len(samples) and samples[offset + start + zero] == 0:
+        zero += 1
+    return [start, last - suffix, shift, zero]
+
+
 def exercise(receiver):
     global progress
     saved = []
@@ -116,6 +144,12 @@ def exercise(receiver):
         matches = lead >= 0 and samples[lead : lead + len(expected_samples)] == expected_samples
         trailing = len(samples) - lead - len(expected_samples)
         report("mic.bytes", [round, len(samples), lead, trailing, int(matches)])
+        stamps = stages(offset)
+        clock = [int(k in stamps) for k in ("capture-clock-gap", "capture-clock-reset")]
+        if not matches or any(clock) or round % 10 == 0:
+            report("mic.driver", [round, len(samples), clock, driver()])
+        if not matches:
+            report("mic.offsets", discrepancy(samples, expected_samples, lead))
         assert (
             matches
             and trailing >= 0
@@ -125,7 +159,6 @@ def exercise(receiver):
         audio = Path(f"accepted-{round}.pcm")
         audio.write_bytes(pcm)
         saved.append((text, audio.resolve()))
-        stamps = stages(offset)
         start = stamps["helper-inference-start"]
         end = stamps["helper-inference-end"]
         stop = stamps["stop-enter"]

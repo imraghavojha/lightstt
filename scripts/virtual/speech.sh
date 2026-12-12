@@ -7,6 +7,8 @@ set -euo pipefail
 base="$PWD"
 tmp="$RUNNER_TEMP/utterance"
 test -s "$tmp/signal.pcm"
+swiftc Tests/VirtualInput/ReadFixture.swift -o "$tmp/driver-report"
+"$tmp/driver-report"
 scripts/lab/receiver.sh "$tmp" --live
 VIRTUAL_RUNNER=yes "$tmp/Receipt.app/Contents/MacOS/Receipt" --preflight
 clang -O2 -fobjc-arc -dynamiclib -framework Foundation scripts/lab/resources.m -o "$tmp/resources.dylib"

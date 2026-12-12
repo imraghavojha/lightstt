@@ -10,10 +10,12 @@ if [[ ${DUAL:-0} == 1 ]]; then
     swiftc -O -parse-as-library Sources/LightTTS/Platform/macOS/Capture/DeviceInput.swift \
         Tests/VirtualInput/Planes.swift -o "$tmp/planes"
     "$tmp/planes"
+    result=0
     for mode in direct format failure; do
         echo "Checking $mode"
-        INJECT="$mode" python3 scripts/virtual/check.py "$tmp" "$bin/LightTTS"
+        INJECT="$mode" python3 scripts/virtual/check.py "$tmp" "$bin/LightTTS" || result=1
     done
+    exit "$result"
 else
     python3 scripts/virtual/check.py "$tmp" "$bin/LightTTS"
 fi

@@ -112,8 +112,14 @@ final class HALInput: @unchecked Sendable {
         }
         // A timed-out writer still owns the clock. Never race it.
         if status != .timedOut {
-            if render.clock.advanced { Diagnostics.shared.record(.inputClockGap) }
-            if render.clock.reversed { Diagnostics.shared.record(.inputClockReset) }
+            if render.clock.advanced {
+                LaunchTrace.mark("capture-clock-gap")
+                Diagnostics.shared.record(.inputClockGap)
+            }
+            if render.clock.reversed {
+                LaunchTrace.mark("capture-clock-reset")
+                Diagnostics.shared.record(.inputClockReset)
+            }
         }
         // Even if draining takes seconds, stop using the device promptly.
         // Retain the unit and its render callback until Stop has returned.
