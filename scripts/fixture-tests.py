@@ -10,6 +10,7 @@ import tempfile
 from unittest.mock import patch
 
 from lab import live_instrument
+from lab.measurements import require_completion
 from virtual import instrument, packet_trace
 
 BASE = "6090f82c45e584e778ac696627fb43e2e1238eeb"
@@ -49,8 +50,27 @@ def prepare(root, kind, options):
     parse(root)
 
 
+def check_delivery_paths():
+    for name in ("main", "verification", "previous", "candidate", "twin"):
+        for visible in (False, True):
+            expected = "delivery-finished" if visible else "clipboard-verified"
+            if name in ("main", "verification"):
+                expected = "legacy-finished"
+            require_completion(["stop-enter", expected], name, visible)
+            wrong = {"delivery-finished", "clipboard-verified", "legacy-finished"} - {expected}
+            for invalid in ([], ["text-inserted"], [expected, expected], *[[x] for x in wrong]):
+                try:
+                    require_completion(invalid, name, visible)
+                except AssertionError as error:
+                    assert str(error) == "missing, duplicate or wrong delivery path"
+                else:
+                    raise AssertionError("incorrect delivery stage counted")
+    print("PASS rejected 50 mismatched, absent, ambiguous or duplicate delivery markers")
+
+
 def check():
     assert __debug__
+    check_delivery_paths()
     with tempfile.TemporaryDirectory() as tmp:
         data = Path(tmp)
         prior = data / "prior" / "Sources"
@@ -86,6 +106,15 @@ def check():
                 check=True,
                 timeout=30,
             )
+            parse(root)
+        for sources, marker in ((prior, "legacy-finished"), (latest, "clipboard-verified")):
+            root = copy(sources)
+            subprocess.run(
+                [sys.executable, "scripts/measure/observe.py", root], check=True, timeout=30
+            )
+            text = (root / "Sources/LightTTS/AppController.swift").read_text()
+            assert '"text-inserted"' not in text and text.count(f'"{marker}"') == 1
+            assert ('"delivery-finished"' in text) == (sources == latest)
             parse(root)
         print(f"PASS prepared and syntax-checked {version} disposable builds without running them")
 

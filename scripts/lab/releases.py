@@ -13,7 +13,7 @@ import tempfile
 import threading
 import time
 
-from measurements import manifest, schedule
+from measurements import COMPLETIONS, manifest, require_completion, schedule
 from resources import columns, delta, probe, report, rounded, sample, summary, timebase
 
 probe.displayText.restype = c.c_uint64
@@ -218,7 +218,7 @@ class App:
             except Exception:
                 report(self.name+'.receiver_failure',[t for t,_ in self.trace(offset)])
                 raise
-            self.until(lambda: 'text-inserted' in dict(self.trace(offset)), 'post-delivery', 20)
+            self.until(lambda: any(t in COMPLETIONS for t, _ in self.trace(offset)), 'post-delivery', 20)
         else:
             self.until(display, 'delivery', 150, .001)
             first_display = clock()
@@ -233,7 +233,8 @@ class App:
         trace = self.trace(offset)
         tags = [k for k, _ in trace]
         assert tags.count('fixture-command') == (0 if distributed else 2)
-        for stage in ('recording-start-request', 'fixture-eof', 'stop-enter', 'text-inserted',
+        require_completion(tags, self.name, receiver is not None)
+        for stage in ('recording-start-request', 'fixture-eof', 'stop-enter',
                       'helper-inference-start', 'helper-inference-end', 'pcm-verified'):
             assert tags.count(stage) == 1, 'missing or duplicate ' + stage
         assert 'pcm-mismatch' not in tags
