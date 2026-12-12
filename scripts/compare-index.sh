@@ -17,7 +17,7 @@ fi
 sed '/^import LightTTS/d' Sources/LightTTS/HistoryArchive.swift > "$tmp/HistoryArchive.swift"
 sed '/^import LightTTSCore$/d' Sources/LightTTS/History/HistoryIndex.swift > "$tmp/HistoryIndex.swift"
 swiftc -O -parse-as-library -I "$tmp" "$tmp/HistoryArchive.swift" "$tmp/HistoryIndex.swift" \
-    Sources/LightTTS/History/RecordingCleanup.swift Sources/LightTTSRuntime/Capture/PCM16k.swift Sources/LightTTSRuntime/Audio/{AudioProcessing,RecordingWAV}.swift Sources/LightTTSCore/HistoryPersistence.swift \
+    Sources/LightTTS/History/{RecordingCleanup,HistoryFolderCopy}.swift Sources/LightTTSRuntime/Capture/PCM16k.swift Sources/LightTTSRuntime/Audio/{AudioProcessing,RecordingWAV}.swift Sources/LightTTSCore/HistoryPersistence.swift \
     Tests/Hosted/IndexComparison.swift Tests/Hosted/FolderCopy.swift -o "$tmp/study"
 if [[ ${1:-} == --cost ]]; then
     [[ "$RUNNER_ENVIRONMENT" == github-hosted && $(uname -m) == arm64 ]]

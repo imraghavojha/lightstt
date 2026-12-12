@@ -172,72 +172,9 @@ final class HistoryArchive: @unchecked Sendable {
         completion: @escaping @MainActor (Result<Void, Error>) -> Void
     ) {
         queue.async {
-            let fm = FileManager.default
-            let names = ["history.json", "Recordings"]
-            var created: [URL] = []
-            let result: Result<Void, Error> = Result {
-                for name in names
-                where fm.fileExists(atPath: destination.appendingPathComponent(name).path) {
-                    throw NSError(
-                        domain: "LightTTS", code: 1,
-                        userInfo: [
-                            NSLocalizedDescriptionKey:
-                                "The selected folder already contains \(name). Choose an empty folder."
-                        ])
-                }
-                do {
-                    var items: [(URL, URL, Bool)] = []
-                    for name in names {
-                        let from = source.appendingPathComponent(name)
-                        let to = destination.appendingPathComponent(name)
-                        var directory: ObjCBool = false
-                        guard fm.fileExists(atPath: from.path, isDirectory: &directory) else {
-                            continue
-                        }
-                        items.append((from, to, directory.boolValue))
-                        var enumerationError: Error?
-                        if directory.boolValue,
-                            let enumerator = fm.enumerator(
-                                at: from, includingPropertiesForKeys: [.isDirectoryKey],
-                                options: [],
-                                errorHandler: { _, error in
-                                    enumerationError = error
-                                    return false
-                                })
-                        {
-                            var pathComponents: [String] = []
-                            for case let url as URL in enumerator {
-                                pathComponents = Array(
-                                    pathComponents.prefix(max(0, enumerator.level - 1)))
-                                pathComponents.append(url.lastPathComponent)
-                                let relative = pathComponents.joined(separator: "/")
-                                let isDirectory =
-                                    try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory
-                                    == true
-                                items.append(
-                                    (url, to.appendingPathComponent(relative), isDirectory))
-                            }
-                            if let error = enumerationError { throw error }
-                        } else if directory.boolValue {
-                            throw CocoaError(.fileReadUnknown)
-                        }
-                    }
-                    progress.totalUnitCount = Int64(max(items.count, 1))
-                    for (from, to, directory) in items {
-                        if progress.isCancelled { throw CancellationError() }
-                        if to.deletingLastPathComponent() == destination { created.append(to) }
-                        if directory {
-                            try fm.createDirectory(at: to, withIntermediateDirectories: false)
-                        } else {
-                            try fm.copyItem(at: from, to: to)
-                        }
-                        progress.completedUnitCount += 1
-                    }
-                    if progress.isCancelled { throw CancellationError() }
-                } catch {
-                    for url in created { try? fm.removeItem(at: url) }
-                    throw error
-                }
+            let result = Result {
+                try HistoryFolderCopy(source: source, destination: destination, progress: progress)
+                    .run()
             }
             DispatchQueue.main.async { completion(result) }
         }

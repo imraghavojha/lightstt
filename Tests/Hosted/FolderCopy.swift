@@ -123,6 +123,27 @@ enum FolderCopyTests {
             fflush(stdout)
             if !complete || !intact { failed.append(test) }
         }
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        let nested = root.appendingPathComponent("Recordings/nested")
+        let other = root.appendingPathComponent("separate")
+        for dir in [nested, other] {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        for target in [nested, other] {
+            if target == other {
+                try fm.createSymbolicLink(
+                    at: nested.appendingPathComponent("link"), withDestinationURL: other)
+            }
+            let test = HistoryFolderCopy(
+                source: root, destination: target, progress: Progress(totalUnitCount: 0))
+            do {
+                try test.run()
+                preconditionFailure("unsafe Library target accepted")
+            } catch {}
+            let contents = try fm.contentsOfDirectory(atPath: target.path)
+            precondition(contents.isEmpty)
+        }
         precondition(failed.isEmpty, "Competing folder changes were erased")
         print("PASS Library move, cancellation, late collisions and dangling links")
     }
