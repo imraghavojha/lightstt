@@ -1,6 +1,6 @@
 import AppKit
 import ApplicationServices
-import Carbon
+import Carbon.HIToolbox
 import Foundation
 import LightTTSRuntime
 
@@ -150,10 +150,14 @@ final class FocusTarget: @unchecked Sendable {
     // NSWorkspace can lag the Window Server while this app's run loop
     // is occupied. Query the foreground process across the IPC boundary.
     private func hasLiveFocus() -> Bool {
-        var front = ProcessSerialNumber(highLongOfPSN: 0, lowLongOfPSN: 0)
-        var actual: pid_t = 0
-        return GetFrontProcess(&front) == noErr && GetProcessPID(&front, &actual) == noErr
-            && actual == pid
+        precondition(!Thread.isMainThread)
+        guard
+            let value = Self.attribute(
+                AXUIElementCreateSystemWide(), kAXFocusedApplicationAttribute),
+            CFGetTypeID(value) == AXUIElementGetTypeID()
+        else { return false }
+        var process: pid_t = 0
+        return AXUIElementGetPid(value as! AXUIElement, &process) == .success && process == pid
     }
     private func frontmostPID() -> pid_t? {
         NSWorkspace.shared.frontmostApplication?.processIdentifier
@@ -167,6 +171,7 @@ final class FocusTarget: @unchecked Sendable {
         try requireSafeFocus()
         guard isCurrent() else { throw FocusError.cancelled }
         let source = CGEventSource(stateID: .hidSystemState)
+        guard hasLiveFocus() else { throw FocusError.changed }
         try DispatchQueue.main.sync {
             guard isCurrent() else { throw FocusError.cancelled }
             guard frontmostPID() == pid, !IsSecureEventInputEnabled() else {
@@ -175,7 +180,6 @@ final class FocusTarget: @unchecked Sendable {
             guard let down = CGEvent(keyboardEventSource: source, virtualKey: 36, keyDown: true),
                 let up = CGEvent(keyboardEventSource: source, virtualKey: 36, keyDown: false)
             else { throw FocusError.eventCreationFailed }
-            guard hasLiveFocus() else { throw FocusError.changed }
             guard DispatchTime.now() < deadline else { throw FocusError.unconfirmed }
             for event in [down, up] {
                 event.flags = []
@@ -234,15 +238,20 @@ final class FocusTarget: @unchecked Sendable {
         // the frontmost PID. Do the fresh Accessibility IPC off the UI
         // thread, then fence both cancellation and clipboard ownership.
         let unchanged = (try? requireSafeFocus()) != nil
-        let observation = try DispatchQueue.main.sync { () throws -> PasteObservation? in
+        func validatePublication(_ unchanged: Bool) throws {
             guard isCurrent() else { throw FocusError.cancelled }
             guard board.changeCount == published else { throw FocusError.superseded }
-            guard unchanged, frontmostPID() == pid, hasLiveFocus(), !IsSecureEventInputEnabled(),
+            guard unchanged, frontmostPID() == pid, !IsSecureEventInputEnabled(),
                 !held()
             else {
                 if !restoreClipboard { receipt?.submit() }
                 throw FocusError.destinationMoved
             }
+        }
+        try DispatchQueue.main.sync { try validatePublication(unchanged) }
+        let active = hasLiveFocus()
+        let observation = try DispatchQueue.main.sync { () throws -> PasteObservation? in
+            try validatePublication(active)
             keyDown.postToPid(pid)
             keyUp.postToPid(pid)
             Diagnostics.shared.record(.pastePosted, attempt: attempt)
