@@ -239,7 +239,14 @@ struct LibraryPageView: View {
         }.frame(width: 20, height: 20)
     }
     private func duration(_ value: Double) -> String { let seconds = max(0, Int(value)); return String(format: "%d:%02d", seconds / 60, seconds % 60) }
-    private func copy(_ item: HistoryEntry) { if !item.text.isEmpty { writeTranscriptToClipboard(item.text) } }
+    private func copy(_ item: HistoryEntry) {
+        do { try writeTranscriptToClipboard(item.text, using: .shared) }
+        catch {
+            if controller.recordings.warning == nil {
+                controller.recordings.warning = "Could not verify the clipboard. Please copy again."
+            }
+        }
+    }
 }
 private struct HistoryGroup: Identifiable { let date: Date; let entries: [HistoryEntry]; var id: Date { date } }
 

@@ -43,7 +43,9 @@ public final class InsertionService: InsertionServicing {
                     warning: "Clipboard changed. Find the transcript in Library.")
             }
             do {
-                try clipboard.write(text, allowClipboardHistory: options().allowClipboardHistory)
+                try clipboard.write(
+                    text, allowClipboardHistory: options().allowClipboardHistory, for: focus.receipt
+                )
                 focus.receipt.submit()
                 return InsertionOutcome(delivery: .copied, warning: warning)
             } catch {
@@ -53,7 +55,11 @@ public final class InsertionService: InsertionServicing {
                     warning: "Clipboard write failed. Find the transcript in Library.")
             }
         }
-        if !autoPaste { return copy() }
+        await clipboard.prepareForDelivery()
+        if !autoPaste {
+            guard isCurrent() else { return InsertionOutcome(delivery: .skipped) }
+            return copy()
+        }
 
         let result = await focus.result()
         guard isCurrent() else { return InsertionOutcome(delivery: .skipped) }

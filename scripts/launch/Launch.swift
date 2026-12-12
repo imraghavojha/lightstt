@@ -21,7 +21,10 @@ extension MenuBarController {
         defer { try? result.close() }
         let env = ProcessInfo.processInfo.environment
         let marker = env["LIGHTTTS_SENTINEL"] == "present" ? 1 : 0
-        let compact = env["MallocSpaceEfficient"] == "1" ? 1 : 0
+        var compact = 0
+        if env["MallocSpaceEfficient"] == "1" { compact = 1 }
+        if env["MallocLargeCache"] == "0" { compact = 2 }
+        if env["MallocAggressiveMadvise"] == "1" { compact = 3 }
         let defaults = UserDefaults.standard
         precondition(defaults.string(forKey: "soundEffects") == "Off")
         precondition(defaults.string(forKey: "recordingSound") == "None")

@@ -11,7 +11,8 @@ import wave
 
 assert os.environ["RUNNER_ENVIRONMENT"] == "github-hosted" and os.environ["GITHUB_ACTIONS"] == "true"
 assert subprocess.check_output(["sysctl", "-n", "hw.model"]).startswith(b"VirtualMac")
-assert "MallocSpaceEfficient" not in os.environ
+for flag in ["MallocLargeCache", "MallocSpaceEfficient", "MallocAggressiveMadvise"]:
+    assert flag not in os.environ
 
 if len(sys.argv) == 2:
     src = Path(sys.argv[1])
@@ -28,10 +29,14 @@ if len(sys.argv) == 2:
     )
     menu = app / "Views/MenuBar/MenuBarController.swift"
     menu.write_text(menu.read_text() + "\n" + Path("scripts/launch/Launch.swift").read_text())
-    for arm in range(2):
+    for arm in range(5):
         launch = {"LIGHTTTS_SENTINEL": "present"}
-        if arm:
+        if arm == 1:
             launch["MallocSpaceEfficient"] = "1"
+        if arm == 2:
+            launch["MallocLargeCache"] = "0"
+        if arm == 3:
+            launch["MallocAggressiveMadvise"] = "1"
         info = dict(
             CFBundleName="Probe",
             CFBundleExecutable="LightTTS",
@@ -51,7 +56,9 @@ f = Path.cwd() / "scores"
 with wave.open(str(f) + ".wav", "wb") as writer:
     writer.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
     writer.writeframes(bytes(32000))
-for i, arm in enumerate([0, 1, 1, 0, 1, 0, 0, 1] * 3):
+arms = [0, 1, 4, 2, 3]
+rotations = [[(a + offset) % 5 for a in arms] for offset in range(5)]
+for i, arm in enumerate(sum(rotations + [r[::-1] for r in rotations], [])):
     f.write_bytes(b"")
     start = time.monotonic()
     proc = subprocess.Popen(
@@ -103,7 +110,7 @@ for i, arm in enumerate([0, 1, 1, 0, 1, 0, 0, 1] * 3):
                     rounded(metrics),
                 ],
             )
-            assert flag == 1 and observed == arm, (
+            assert flag == 1 and observed == (0 if arm == 4 else arm), (
                 "Launch Services environment differs",
                 i,
                 arm,
@@ -112,4 +119,4 @@ for i, arm in enumerate([0, 1, 1, 0, 1, 0, 0, 1] * 3):
             )
     assert proc.wait(timeout=12) == 0
     assert subprocess.run(["ps", "-p", str(pid)], capture_output=True).returncode != 0
-report("launch.total", [24, 144, 120])
+report("launch.total", [50, 300, 250])

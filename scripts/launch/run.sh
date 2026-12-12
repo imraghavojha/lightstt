@@ -9,7 +9,7 @@ python3 scripts/launch/experiment.py "$tmp"
 swift build -c release --product LightTTS --package-path "$tmp"
 bin="$(swift build -c release --show-bin-path --package-path "$tmp")"
 cd "$tmp"
-for arm in 0 1; do
+for arm in 0 1 2 3 4; do
     app="$tmp/Probe$arm.app"
     mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
     cp "$bin/LightTTS" "$app/Contents/MacOS/"
