@@ -64,14 +64,65 @@ public enum AudioProcessing {
         guard !samples.isEmpty, bins > 0 else {
             return []
         }
-        return (0..<bins).map { bin in
-            let start = bin * samples.count / bins
-            let end = max(start + 1, (bin + 1) * samples.count / bins)
-            guard start < samples.count else {
-                return 0
+        var result = [Float](repeating: 0, count: bins)
+        powers(
+            samples, count: bins,
+            range: { bin in
+                let start = bin * samples.count / bins
+                let end = max(start + 1, (bin + 1) * samples.count / bins)
+                return start..<end
             }
-            let slice = samples[start..<min(end, samples.count)]
-            return min(1, sqrt(slice.reduce(Float.zero) { $0 + $1 * $1 } / Float(slice.count)) * 8)
+        ) { index, _, power in
+            result[index] = min(1, sqrt(power) * 8)
+        }
+        return result
+    }
+
+    /// A sum of squares is an ordered Float reduction. Process *independent*
+    /// windows together so each one keeps the same rounding, thresholds and
+    /// gain used by older recordings, including a short final window.
+    private static func powers(
+        _ input: UnsafeBufferPointer<Float>, count: Int, range: (Int) -> Range<Int>,
+        visit: (Int, Range<Int>, Float) -> Void
+    ) {
+        func emit(_ slot: Int, _ span: Range<Int>, _ n: Int, _ partial: Float) {
+            var sum = partial
+            for i in (span.lowerBound + n)..<span.upperBound {
+                let v = input[i]
+                sum += v * v
+            }
+            visit(slot, span, sum / Float(span.count))
+        }
+        var slot = 0
+        while slot + 4 <= count {
+            let a = range(slot)
+            let b = range(slot + 1)
+            let c = range(slot + 2)
+            let d = range(slot + 3)
+            let n = min(a.count, b.count, c.count, d.count)
+            var p: Float = 0
+            var q: Float = 0
+            var r: Float = 0
+            var s: Float = 0
+            for i in 0..<n {
+                let x = input[a.lowerBound + i]
+                let y = input[b.lowerBound + i]
+                let z = input[c.lowerBound + i]
+                let w = input[d.lowerBound + i]
+                p += x * x
+                q += y * y
+                r += z * z
+                s += w * w
+            }
+            emit(slot, a, n, p)
+            emit(slot + 1, b, n, q)
+            emit(slot + 2, c, n, r)
+            emit(slot + 3, d, n, s)
+            slot += 4
+        }
+        while slot < count {
+            emit(slot, range(slot), 0, 0)
+            slot += 1
         }
     }
     /// Merge overlapping padded speech frames in sample coordinates. History
@@ -81,13 +132,15 @@ public enum AudioProcessing {
         let padding = 10 * size
         var ranges = [Range<Int>]()
         var current: Range<Int>?
-        for start in stride(from: 0, to: samples.count, by: size) {
-            let end = min(start + size, samples.count)
-            let energy =
-                samples[start..<end].reduce(Float.zero) { $0 + $1 * $1 } / Float(end - start)
-            guard energy > 0.0001 else { continue }
-            let lower = max(0, start - padding)
-            let upper = min(samples.count, end + padding)
+        powers(
+            samples, count: (samples.count + size - 1) / size,
+            range: {
+                ($0 * size)..<min(($0 + 1) * size, samples.count)
+            }
+        ) { _, span, energy in
+            guard energy > 0.0001 else { return }
+            let lower = max(0, span.lowerBound - padding)
+            let upper = min(samples.count, span.upperBound + padding)
             if let span = current, lower <= span.upperBound {
                 current = span.lowerBound..<upper
             } else {
@@ -142,13 +195,18 @@ public enum AudioProcessing {
 
     private static func applyGain(_ result: inout [Float]) {
         let frameSize = 16_000
-        for start in stride(from: 0, to: result.count, by: frameSize) {
-            let end = min(start + frameSize, result.count)
-            let rms = sqrt(
-                result[start..<end].reduce(Float.zero) { $0 + $1 * $1 } / Float(end - start))
-            let gain = min(4, 0.12 / max(rms, 0.01))
-            for index in start..<end {
-                result[index] = max(-1, min(1, result[index] * gain))
+        result.withUnsafeMutableBufferPointer { output in
+            let count = output.count
+            powers(
+                UnsafeBufferPointer(output), count: (count + frameSize - 1) / frameSize,
+                range: {
+                    ($0 * frameSize)..<min(($0 + 1) * frameSize, count)
+                }
+            ) { _, span, power in
+                let gain = min(4, 0.12 / max(sqrt(power), 0.01))
+                for index in span {
+                    output[index] = max(-1, min(1, output[index] * gain))
+                }
             }
         }
     }

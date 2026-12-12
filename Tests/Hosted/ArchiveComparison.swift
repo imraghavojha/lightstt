@@ -16,6 +16,11 @@ struct ArchiveComparison {
     }
 
     static func check(_ input: [Float]) {
+        for bins in [1, 3, 4, 7, 48, 61] {
+            let before = OriginalProcessing.waveform(input, bins: bins)
+            let after = AudioProcessing.waveform(input, bins: bins)
+            precondition(before.elementsEqual(after) { $0.bitPattern == $1.bitPattern })
+        }
         let a = OriginalProcessing.speechSegments(input)
         let b = AudioProcessing.speechSegments(input)
         precondition(
@@ -148,6 +153,19 @@ struct ArchiveComparison {
         }
         check([])
         check([-0.0, 0, -1, 1, .nan, .greatestFiniteMagnitude])
+        // A reassociated sum can flip an energy decision or change the
+        // normalization gain by one bit. Check both sides of every boundary.
+        for size in [
+            319, 320, 321, 1279, 1280, 1281, 15_999, 16_000, 16_001, 63_999, 64_000, 64_001,
+        ] {
+            for amplitude in [Float(0.01), Float(0.03), Float(0.12)] {
+                let values = [
+                    amplitude, -amplitude, amplitude.nextUp, amplitude.nextDown, -Float.zero,
+                ]
+                check((0..<size).map { values[($0 / 320) % values.count] })
+            }
+        }
+        print("PASS 36 energy-boundary cases and six waveform sizes per case")
         for gap in [0, 1, 9, 10, 11, 19, 20, 21, 22, 30, 40] {
             var input = [Float](repeating: 0, count: (gap + 2) * 320 + 1)
             input[0] = -1
