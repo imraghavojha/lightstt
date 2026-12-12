@@ -6,4 +6,14 @@ git archive HEAD Sources Tests Package.swift Package.resolved | tar -xC "$tmp"
 python3 scripts/virtual/check.py "$tmp"
 swift build -c release --product LightTTS --package-path "$tmp"
 bin="$(swift build -c release --show-bin-path --package-path "$tmp")"
-python3 scripts/virtual/check.py "$tmp" "$bin/LightTTS"
+if [[ ${DUAL:-0} == 1 ]]; then
+    swiftc -O -parse-as-library Sources/LightTTS/Platform/macOS/Capture/DeviceInput.swift \
+        Tests/VirtualInput/Planes.swift -o "$tmp/planes"
+    "$tmp/planes"
+    for mode in direct format failure; do
+        echo "Checking $mode"
+        INJECT="$mode" python3 scripts/virtual/check.py "$tmp" "$bin/LightTTS"
+    done
+else
+    python3 scripts/virtual/check.py "$tmp" "$bin/LightTTS"
+fi

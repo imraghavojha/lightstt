@@ -89,12 +89,14 @@ public final class CaptureService: CaptureServicing {
 
 extension CaptureService {
     public func open(
-        deviceUID: String, onLevel: @escaping @MainActor @Sendable (Float) -> Void,
+        deviceUID: String, retrying: Bool = false,
+        onLevel: @escaping @MainActor @Sendable (Float) -> Void,
         disconnected: @escaping @MainActor @Sendable () -> Void
     ) async throws -> InputRoute {
         guard driver == nil else { throw CaptureServiceError.alreadyRecording }
         draining = nil
-        guard let next = factory.makeDriver() as? any RoutedCaptureDriver else {
+        let fresh = retrying ? factory.makeRetryDriver() : factory.makeDriver()
+        guard let next = fresh as? any RoutedCaptureDriver else {
             throw CaptureServiceError.routeUnavailable
         }
         generation &+= 1

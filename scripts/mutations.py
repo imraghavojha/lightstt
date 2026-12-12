@@ -11,6 +11,7 @@ for file, before, after, invariant in [
     ('RecordingLifecycle.swift', ', self.revision == token else', ' else', 'retired opening timer fired'),
     ('RecordingLifecycle.swift', 'case .delivering: return 8', 'case .delivering: return 330', 'unbounded insertion'),
     ('RecordingLifecycle.swift', 'clock.monotonicTime - openedAt.uptime', 'clock.wallTime.timeIntervalSince(openedAt.wall)', 'wall clock changed take'),
+    ('InputSession.swift', 'retrying: attempt > 0', 'retrying: false', 'failed capture path repeated'),
     ('Diagnostics.swift', 'if signals == 3 {', 'if false {', 'signal storm evicted recent history'),
     ('PasteReadback.swift', 'return content.utf16.elementsEqual(text.utf16)', 'return true', 'false paste confirmation'),
     ('VolumeOwnership.swift', '!changed.contains(channel) && ', '', 'overwrote user volume'),
