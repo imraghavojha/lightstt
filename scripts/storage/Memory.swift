@@ -62,6 +62,29 @@ enum Memory {
             let invalid = PCM16k(nativeFloats: bytes, signalAt: bad)!
             precondition(!invalid.containsSignal && invalid.isSilent)
         }
+        for n in 0..<480 {
+            var calls = 0
+            let storage = CaptureStorage(
+                reserve: 1 + n % 17,
+                allocate: { size in
+                    calls += 1
+                    if calls == n % 7 { return nil }
+                    let ptr = mmap(nil, size, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0)
+                    return ptr == MAP_FAILED ? nil : ptr
+                })
+            var expected: [Float] = []
+            for i in 0..<24 {
+                var block = [Float](repeating: 0, count: 1 + (n * 199 + i * 13) % 3072)
+                if (n + i).isMultiple(of: 6) {
+                    block[block.count - 1] = Float(i % 2 == 0 ? 0.1 : 0.3)
+                }
+                if (n + 3 * i).isMultiple(of: 19) { block[0] = -Float.zero }
+                append(storage, block)
+                expected += block
+            }
+            same(storage.take(), expected)
+        }
+        print("PASS 480 mixed positive zero runs over growth and allocation failure")
         print("PASS positive zero runs and \(trials) nonempty tails including map failure")
     }
     static func check() {
