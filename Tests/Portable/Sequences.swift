@@ -89,9 +89,13 @@ private final class Player: PlayerControlling {
     var playing = true
     var acknowledgeOnly = false
     var valid = true
+    var onRead: (() -> Void)?
     var resumes = 0
     func runningPlayers() -> [String] { ["fixture"] }
-    func state(_ player: String) -> String? { playing ? "playing" : "paused" }
+    func state(_ player: String) -> String? {
+        onRead?()
+        return playing ? "playing" : "paused"
+    }
     func authorized(_ player: String) -> Bool { true }
     func pause(_ player: String) -> Bool {
         if !acknowledgeOnly { playing = false }
@@ -121,8 +125,19 @@ private func checkMedia(_ scenario: Int) throws {
     if scenario == 2 { player.playing = true }
     gate.stop()
     if scenario == 3 { _ = gate.start() }
+    if scenario == 5 || scenario == 6 {
+        var reads = 0
+        player.onRead = { [unowned player] in
+            reads += 1
+            // Either one of the paused replies belongs to another item.
+            player.valid = reads != scenario - 4
+        }
+    }
     session.end()
     session.end()
+    if scenario == 6 {
+        precondition(player.resumes == 0, "changed item while awaiting paused reply")
+    }
     precondition(player.resumes == (scenario == 4 ? 1 : 0), "unintended or missing resume")
 }
 
@@ -162,6 +177,9 @@ struct Sequences {
         await Replay.verify([.pressMouse, .escape, .pressMouse], seed: 0)
         try await DiagnosticReplay.check()
         await checkInputScenarios()
+        // Exercise every transport contract even when replaying one seed.
+        // Check ownership and command readback before crossing IPC boundaries.
+        for scenario in 0...6 { try checkMedia(scenario) }
         try checkMediaScenarios()
         checkPermissionScenarios()
         let board = Simulation()

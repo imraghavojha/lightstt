@@ -138,3 +138,198 @@ extension PasteObservationTests {
         }
     }
 }
+
+extension PasteObservationTests {
+    @MainActor
+    func testDeferredEditorCanConfirmOnceAfterTheReturnWindow() async {
+        let recorder = Recorder()
+        let observation = PasteObservation(duration: .seconds(3)) { recorder.record($0) }
+        let receipt = SubmissionReceipt()
+        receipt.submit(observing: observation)
+        observation.observe { _ in recorder.next() < 3 ? .unchanged : .observed }
+        let next = Task { await receipt.waitBeforeNextWrite() }
+        let restore = Task { await receipt.waitBeforeRestore() }
+        let send = await receipt.confirmedReturnDeadline()
+        XCTAssertNil(send)
+        XCTAssertTrue(receipt.awaitingPaste)
+        let accepted = await receipt.observedPaste()
+        await next.value
+        await restore.value
+        XCTAssertTrue(accepted)
+        XCTAssertFalse(receipt.awaitingPaste)
+        XCTAssertEqual(recorder.results, [true])
+        XCTAssertEqual(recorder.calls, 3)
+    }
+
+    @MainActor
+    func testMismatchAfterUnchangedSelectionIsTerminal() async {
+        let recorder = Recorder()
+        let observation = PasteObservation(duration: .seconds(3)) { recorder.record($0) }
+        observation.observe { _ in recorder.next() == 1 ? .unchanged : .rejected }
+        let accepted = await observation.confirmation()
+        XCTAssertFalse(accepted)
+        XCTAssertEqual(recorder.results, [false])
+        XCTAssertEqual(recorder.calls, 2)
+    }
+}
+
+extension PasteObservationTests {
+    @MainActor
+    func testDelayedChangeCanStillAuthorizeReturnInsideOriginalWindow() async {
+        let recorder = Recorder()
+        let observation = PasteObservation(duration: .milliseconds(2400)) { recorder.record($0) }
+        let ticket = SubmissionReceipt()
+        ticket.submit(observing: observation)
+        let posted = DispatchTime.now()
+        observation.observe { _ in
+            DispatchTime.now() >= posted + .milliseconds(330) ? .observed : .unchanged
+        }
+        let deadline = await ticket.confirmedReturnDeadline()
+        XCTAssertNotNil(deadline, "second read missed a timely change")
+        XCTAssertLessThan(DispatchTime.now(), posted + .milliseconds(550))
+        let confirmed = await ticket.observedPaste()
+        XCTAssertTrue(confirmed)
+        XCTAssertEqual(recorder.results, [true])
+    }
+}
+
+extension PasteObservationTests {
+    @MainActor
+    func testChangeSignalOnlyAdvancesTheFullCheck() async {
+        let recorder = Recorder()
+        let observation = PasteObservation(duration: .milliseconds(2400)) { recorder.record($0) }
+        let ticket = SubmissionReceipt()
+        ticket.submit(observing: observation)
+        let since = DispatchTime.now()
+        observation.observe(changed: { true }) { _ in recorder.next() == 1 ? .unchanged : .rejected
+        }
+        let deadline = await ticket.confirmedReturnDeadline()
+        XCTAssertNil(deadline)
+        XCTAssertLessThan(DispatchTime.now(), since + .milliseconds(420))
+        XCTAssertEqual(recorder.results, [false])
+        XCTAssertEqual(recorder.calls, 2)
+    }
+}
+
+extension PasteObservationTests {
+    @MainActor
+    func testTransientCursorChangeDoesNotExhaustTheReturnWindow() async {
+        // A layout or selection notification can precede actual insertion.
+        // Metadata alone cannot authorize Return, or use up the only chance
+        // to prove the later insertion.
+        let recorder = Recorder()
+        let post = DispatchTime.now()
+        let proof = PasteObservation(duration: .milliseconds(2400)) { recorder.record($0) }
+        let ticket = SubmissionReceipt()
+        ticket.submit(observing: proof)
+        proof.observe(changed: { true }) { _ in
+            _ = recorder.next()
+            return DispatchTime.now() < post + .milliseconds(350) ? .unchanged : .observed
+        }
+        let deadline = await ticket.confirmedReturnDeadline()
+        XCTAssertNotNil(deadline, "an early cursor hint consumed the proof opportunity")
+        if let deadline {
+            XCTAssertGreaterThanOrEqual(DispatchTime.now(), post + .milliseconds(350))
+            XCTAssertLessThan(DispatchTime.now(), deadline)
+        }
+        let observed = await ticket.observedPaste()
+        XCTAssertTrue(observed)
+        XCTAssertEqual(recorder.results, [true])
+        XCTAssertLessThanOrEqual(recorder.calls, 4)
+    }
+}
+
+extension PasteObservationTests {
+    @MainActor
+    func testSlowCursorHintLeavesTimeForTheExactRead() async {
+        let recorder = Recorder()
+        let post = DispatchTime.now()
+        let proof = PasteObservation(duration: .milliseconds(2400)) { recorder.record($0) }
+        let ticket = SubmissionReceipt()
+        ticket.submit(observing: proof)
+        proof.observe(changed: {
+            // An AX call can occupy its full 60 ms messaging budget, plus
+            // local scheduling and decoding. This is never proof of a paste.
+            Thread.sleep(forTimeInterval: 0.066)
+            return true
+        }) { _ in
+            _ = recorder.next()
+            return DispatchTime.now() < post + .milliseconds(355) ? .unchanged : .observed
+        }
+        let deadline = await ticket.confirmedReturnDeadline()
+        XCTAssertNotNil(deadline, "a full second hint consumed all the remaining time")
+        if let deadline { XCTAssertLessThan(DispatchTime.now(), deadline) }
+        let observed = await ticket.observedPaste()
+        XCTAssertTrue(observed)
+        XCTAssertEqual(recorder.results, [true])
+        XCTAssertLessThanOrEqual(recorder.calls, 4)
+    }
+}
+
+extension PasteObservationTests {
+    @MainActor
+    func testReturnBudgetIncludesTheActualCostOfTheExactRead() async {
+        let recorder = Recorder()
+        let start = DispatchTime.now()
+        let proof = PasteObservation(duration: .milliseconds(2400)) { recorder.record($0) }
+        let ticket = SubmissionReceipt()
+        ticket.submit(observing: proof)
+        // Selection appeared early, but two subsequent calls to read the
+        // selection and verify the text can take more than 105 ms in total.
+        proof.observe(changed: { true }) { _ in
+            _ = recorder.next()
+            if DispatchTime.now() < start + .milliseconds(355) { return .unchanged }
+            Thread.sleep(forTimeInterval: 0.110)
+            return .observed
+        }
+        let allowed = await ticket.confirmedReturnDeadline()
+        XCTAssertNotNil(allowed, "time reserved for proof excluded actual read cost")
+        if let allowed { XCTAssertLessThan(DispatchTime.now(), allowed) }
+        let observed = await ticket.observedPaste()
+        XCTAssertTrue(observed)
+        XCTAssertEqual(recorder.results, [true])
+        XCTAssertLessThanOrEqual(recorder.calls, 4)
+    }
+}
+
+extension PasteObservationTests {
+    @MainActor
+    func testEarlyReservationPreservesLateButTimelyInsertion() async {
+        let recorder = Recorder()
+        let start = DispatchTime.now()
+        let proof = PasteObservation(duration: .milliseconds(2400)) { recorder.record($0) }
+        let ticket = SubmissionReceipt()
+        ticket.submit(observing: proof)
+        proof.observe(changed: { true }) { _ in
+            _ = recorder.next()
+            return DispatchTime.now() < start + .milliseconds(432) ? .unchanged : .observed
+        }
+        let allowed = await ticket.confirmedReturnDeadline()
+        XCTAssertNotNil(allowed)
+        if let allowed { XCTAssertLessThan(DispatchTime.now(), allowed) }
+        XCTAssertEqual(recorder.results, [true])
+        XCTAssertLessThanOrEqual(recorder.calls, 4)
+    }
+}
+
+extension PasteObservationTests {
+    func testConfirmationCannotGetAheadOfObservedOutcome() async {
+        let inside = DispatchSemaphore(value: 0)
+        let hold = DispatchSemaphore(value: 0)
+        let finished = DispatchSemaphore(value: 0)
+        let proof = PasteObservation(duration: .seconds(2)) { _ in
+            inside.signal()
+            _ = hold.wait(timeout: .now() + 2)
+            finished.signal()
+        }
+        proof.observe { _ in .observed }
+        XCTAssertEqual(inside.wait(timeout: .now() + 1), .success)
+        XCTAssertFalse(proof.current)
+        DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(80)) {
+            hold.signal()
+        }
+        let matching = await proof.confirmation()
+        XCTAssertTrue(matching)
+        XCTAssertEqual(finished.wait(timeout: .now()), .success, "Outcome still unpublished")
+    }
+}

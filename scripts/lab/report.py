@@ -14,6 +14,8 @@ import re
 import statistics
 from pathlib import Path
 
+from measurements import CLIPS, compare_manifests, schedule, validate_manifest
+
 VERSIONS = {"main", "candidate", "previous", "verification", "twin"}
 ROLES = ("App", "Helper", "Total")
 COLUMNS = ["cpu_ms", "irq", "pkg", "energy_mJ", "footprint", "peak", "rss", "read", "written"]
@@ -35,13 +37,12 @@ COLD = [
     "Outside inference",
     "Stop to visible text",
     "External stop request to receipt",
-    "Start to panel order",
+    "Start to initial panel visibility check",
     "Reply to key post",
     "Key post to display",
     "Launch to ready",
     "Launch through first delivery",
 ]
-CLIPS = ("brief", "short", "medium", "long")
 
 
 def require(condition, note):
@@ -59,7 +60,7 @@ def numbers(row, n):
     return row
 
 
-def parse(data):
+def measurements(data):
     if data.lstrip().startswith("["):
         rows = json.loads(data)
     else:
@@ -69,6 +70,11 @@ def parse(data):
             match = re.search(r"(?:^|\s)LAB ([.a-z_0-9]+) (.*)$", line)
             if match:
                 rows.append((match.group(1), json.loads(match.group(2))))
+    return rows
+
+
+def parse(data):
+    rows = measurements(data)
     result = {}
     for k, v in rows:
         if k.endswith(".pacing_ms") or k == "verified_rounds":
@@ -78,8 +84,48 @@ def parse(data):
     return result
 
 
+def extract(data):
+    # Split only at a new calibrated counter record. A missing second pass
+    # or an appended duplicate fails joint provenance validation below.
+    rows = []
+    for k, v in measurements(data):
+        if k == "units" and rows:
+            yield parse(json.dumps(rows))
+            rows = []
+        rows.append([k, v])
+    require(bool(rows), "empty measurement file")
+    yield parse(json.dumps(rows))
+
+
 def q(values, p):
     return statistics.median(values) if p == 50 else sorted(values)[math.ceil(len(values) * p / 100) - 1]
+
+
+def check_timing(row):
+    require(
+        abs(row[4] - row[0] - row[3]) < 0.001 and abs(row[3] - row[1] - row[2]) < 0.001,
+        "invalid stop decomposition",
+    )
+    require(
+        row[7] + row[8] <= row[2] + 0.001 and row[5] + 1 >= row[4],
+        "impossible time between delivery stages",
+    )
+
+
+def check_summary(rows, summary):
+    require(rows and len(summary) == len(rows[0]), "missing timing stage")
+    for col, reference in zip(zip(*rows), summary):
+        require(
+            all(abs(q(col, p) - value) < 0.001 for p, value in zip((50, 95), numbers(reference, 2))),
+            "timings differ from native summary",
+        )
+
+
+def check_totals(rows, n, width=9):
+    require(len(rows) == n, "missing app or helper")
+    for row in rows:
+        numbers(row, width)
+    require(all(abs(sum(c[:-1]) - c[-1]) < 0.001 for c in zip(*rows)), "incorrect total")
 
 
 def validate(data):
@@ -101,7 +147,9 @@ def validate(data):
             "outside_inference",
             "stop_to_visible",
             "pipe_to_visible",
-            "start_to_popup",
+            "start_to_initial_panel"
+            if data.get("manifest", {}).get("version") == 4
+            else "start_to_popup",
             "reply_to_post",
             "post_to_display",
             "ready_cold",
@@ -119,38 +167,46 @@ def validate(data):
         "pair or receipt count",
     )
     names = sorted(names, key=lambda n: n == "candidate")
+    if "manifest" in data:
+        validate_manifest(data["manifest"], names)
+        require(data.get("helper_policy") == data["manifest"]["helper_policy"], "helper policy mismatch")
+    require(data["resources"] == [COLUMNS, "app", "helper", "sum"], "resource schema")
+    require(set(data["audio_seconds"]) == set(CLIPS), "input inventory")
+    seconds = numbers([data["audio_seconds"][k] for k in CLIPS], len(CLIPS))
+    require(0 < seconds[0] < seconds[1] < seconds[2] < 15 < seconds[3], "wrong clip lengths")
+    for k in ("idle.floor", "unloaded.floor"):
+        numbers(data[k], 9)
+    require(len(data["receiver.totals"]) == 2, "missing observer")
+    numbers(data["receiver.totals"][1], 9)
     paths = {}
     for name in names:
         item = paths[name] = {k.split(".", 1)[1]: v for k, v in data.items() if k.startswith(name + ".")}
-        for stage, n in [("idle", 3), ("active_per_minute", 3), ("unloaded", 2)]:
-            rows = item[stage]
-            require(len(rows) == n, "missing app or helper")
-            for r in rows:
-                numbers(r, 9)
-            require(all(abs(sum(c[:-1]) - c[-1]) < 0.001 for c in zip(*rows)), "incorrect total")
-        if "post" in item:
-            require(
-                len(item["post"]) == 3 and abs(item["post_seconds"] - 600) < 0.5,
-                "last delivery interval",
-            )
-            for r in item["post"]:
-                numbers(r, 9)
-            require(
-                all(abs(sum(c[:-1]) - c[-1]) < 0.001 for c in zip(*item["post"])), "incorrect post total"
-            )
+        for stage, n in [("idle", 3), ("active_per_minute", 3), ("unloaded", 2), ("post", 3)]:
+            check_totals(item[stage], n)
+        require(abs(item["post_seconds"] - 600) < 0.5, "last delivery interval")
+        for cutoff in [1, 3, 10, 30, 60, 120, 300]:
+            check_totals(item["quiescent." + str(cutoff)], 3)
+        for role in ["app", "helper", "total"]:
+            costs = item["cold_" + role]
+            require(len(costs) == len(COLUMNS), "missing cold process cost")
+            for pair_values in costs:
+                median, tail = numbers(pair_values, 2)
+                require(median <= tail, "inconsistent cold cost")
         numbers(item["concurrent_peaks"], 2)
         require(len(item["footprint_and_rss_after_each_take"]) == 50, "incomplete memory series")
         for sample in item["footprint_and_rss_after_each_take"]:
             numbers(sample, 4)
-        numbers(item["after_idle_ms"], 9)
+        check_timing(numbers(item["after_idle_ms"], 9))
         for clip in CLIPS:
-            measurements = item["per_minute_" + clip]
-            require(len(measurements) == 3, "per clip roles")
-            for row in measurements:
-                numbers(row, 4)
-            require(all(abs(sum(c[:-1]) - c[-1]) < 0.002 for c in zip(*measurements)), "per clip total")
-        for phase in ("empty", "loaded", "after_silence"):
+            check_totals(item["per_minute_" + clip], 3, 4)
+        for phase in ("empty", "loaded", "after_silence", *("after_" + k for k in CLIPS)):
             numbers(item["helper_" + phase], 9)
+        increment = numbers(item["load_increment"], 2)
+        for i, total in zip((4, 6), increment):
+            require(
+                abs(item["helper_loaded"][i] - item["helper_empty"][i] - total) < 0.001,
+                "incorrect model increment",
+            )
         for kind, n, width in [("cold", 24, 11), ("visible", 50, 9)]:
             table = {}
             for k, v in item.items():
@@ -161,25 +217,19 @@ def validate(data):
                 idx = int(parts[-1])
                 require(key in CLIPS and idx not in table, "duplicate trial or clip")
                 table[idx] = (key, numbers(v, width))
-                require(
-                    abs(v[4] - v[0] - v[3]) < 0.001 and abs(v[3] - v[1] - v[2]) < 0.001,
-                    "invalid stop decomposition",
-                )
+                check_timing(v)
             require(set(table) == set(range(n)), "missing trial")
             item[kind] = [table[i] for i in range(n)]
             summary = item["cold_ms" if kind == "cold" else "warm_all_ms"]
-            for i, col in enumerate(zip(*(r for key, r in item[kind]))):
-                require(
-                    all(
-                        abs(q(col, p) - reference) < 0.001
-                        for p, reference in zip((50, 95), numbers(summary[i], 2))
-                    ),
-                    "timings differ from native summary",
-                )
+            check_summary([row for _, row in item[kind]], summary)
+        require([clip for clip, _ in item["visible"]] == schedule(True), "different input order")
+        for key in CLIPS:
+            check_summary(
+                [row for clip, row in item["visible"] if clip == key], item["warm_" + key + "_ms"]
+            )
         seconds = sum(data["audio_seconds"][k] for k, _ in item["visible"])
         require(abs(seconds - item["active_seconds_of_input"]) < 0.001, "unmatched duration")
     a, b = map(paths.get, names)
-    require(("post" in a) == ("post" in b), "asymmetric clocks")
     require([r[0] for r in a["visible"]] == [r[0] for r in b["visible"]], "asymmetric workload")
     return names, a, b
 
@@ -222,7 +272,10 @@ def timings(pairs):
         left, right = ([r for _, a, b in pairs for clip, r in (a, b)[side][key]] for side in (0, 1))
         for i, (x, y) in enumerate(zip(zip(*left), zip(*right))):
             band = bootstrap(x, y, 95) if i in (0, 3, 4, 5, 9) else "—"
-            table(COLD[i], pair(q(x, 50), q(y, 50)), pair(q(x, 95), q(y, 95)), band)
+            stage = COLD[i]
+            if i == 6 and pairs[0][0]["times_ms"][6] == "start_to_popup":
+                stage = "Start to last panel order (may include confirmation)"
+            table(stage, pair(q(x, 50), q(y, 50)), pair(q(x, 95), q(y, 95)), band)
         if key == "visible":
             print()
             heading(
@@ -338,14 +391,77 @@ def usage(data, a, b):
         )
 
 
+def targets(a, b):
+    # Per-run thresholds. Never use a quiet interval from another runner.
+    mb = 1_000_000 / 2**20
+    for label, stage, role, col, factor in [
+        ("Post-delivery CPU ms", "post", 2, 0, 0.1),
+        ("Active CPU ms/min", "active_per_minute", 2, 0, 1 / 3),
+        ("Resident MiB", "idle", 2, 6, 1 / 9),
+        ("Physical footprint MiB", "idle", 2, 4, 0.5),
+    ]:
+        x = a[stage][role][col]
+        y = b[stage][role][col]
+        yield label, x, y, x * factor, b[stage][1][col], x > 0 and y <= x * factor
+    for label, stage, role, col, ceiling in [
+        ("Application footprint MiB", "idle", 0, 4, 10 * mb),
+        ("Unloaded footprint MiB", "unloaded", 1, 4, 20 * mb),
+        ("Application RSS MiB", "idle", 0, 6, 10 * mb),
+        ("Unloaded RSS MiB", "unloaded", 1, 6, 20 * mb),
+    ]:
+        x = a[stage][role][col]
+        y = b[stage][role][col]
+        yield label, x, y, ceiling, None, y < ceiling
+    for label, key in [("Cold", "cold_ms"), ("Warm", "warm_all_ms")]:
+        for col, p in enumerate((50, 95)):
+            x, y = a[key][4][col], b[key][4][col]
+            yield f"{label} visible p{p} ms", x, y, x / 2, b[key][0][col], x > 0 and y <= x / 2
+
+
+def scorecard(a, b):
+    print()
+    heading(
+        "Resource and latency goals",
+        "Baseline → candidate",
+        "Target",
+        "Candidate helper alone",
+        "Outcome",
+    )
+    missed = 0
+    for label, x, y, limit, helper, ok in targets(a, b):
+        table(
+            label,
+            pair(x, y),
+            f"{limit:.5f}",
+            "—" if helper is None else f"{helper:.5f}",
+            "Met" if ok else "Missed",
+        )
+        missed += int(not ok)
+    print(
+        "\nMB thresholds use decimal bytes. Helper timing here is inference alone. "
+        "Each percentile is taken on its own distribution. The helper column shows costs observed on these runners. "
+        "These numerical tests do not certify hardware behavior or long-term memory stability."
+    )
+    return missed
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("files", nargs="+", type=Path)
+    parser.add_argument(
+        "--require-manifest",
+        action="store_true",
+        help="reject logs predating exact source and fixture binding",
+    )
+    parser.add_argument(
+        "--require-targets",
+        action="store_true",
+        help="return failure on any missed numerical goal against main",
+    )
     args = parser.parse_args()
     names = None
     pairs = []
-    for filename in args.files:
-        data = parse(filename.read_text())
+    for data in (d for filename in args.files for d in extract(filename.read_text())):
         versions, a, b = validate(data)
         require(
             not names or (names == versions and pairs[0][0]["audio_seconds"] == data["audio_seconds"]),
@@ -353,6 +469,11 @@ def main():
         )
         names = versions
         pairs.append((data, a, b))
+    compare_manifests([row[0].get("manifest") for row in pairs])
+    if args.require_targets or args.require_manifest:
+        require(all("manifest" in r[0] for r in pairs), "missing release provenance")
+    if args.require_targets:
+        require(names[0] == "main", "targets require a pinned main baseline")
     print(f"# {names[0]} → {names[1]}\n")
     count = "One paired run" if len(pairs) == 1 else f"{len(pairs)} paired runs"
     print(
@@ -361,8 +482,18 @@ def main():
         "A dash means that a ratio or counter is unavailable."
     )
     timings(pairs)
+    missed = 0
     for i, run in enumerate(pairs, 1):
-        print(f"\n## Runner {i}")
+        print(f"\n## Measurement {i}")
+        if "manifest" in run[0]:
+            m = run[0]["manifest"]
+            version_order = " then ".join(f"{name} `{m['sources'][name][:12]}`" for name in m["order"])
+            print(
+                "Mini popup set to close immediately." if m["close"] else "Mini popup with confirmation."
+            )
+            print(f"\n{version_order}. Synthetic PCM digest `{m['input']}`.")
+        if names[0] == "main":
+            missed += scorecard(*run[1:])
         usage(*run)
     print(
         "\nActive CPU includes time while the paired app runs. The per-clip rows use only the individual take windows. "
@@ -371,6 +502,9 @@ def main():
         "The helper increment includes runtime allocations and caches. RSS may double-count shared mappings. "
         "The app and helper totals exclude the test receiver, which stands in for the destination application."
     )
+
+    if args.require_targets and missed:
+        raise SystemExit(f"{missed} numerical targets missed across {len(pairs)} measurements")
 
 
 if __name__ == "__main__":

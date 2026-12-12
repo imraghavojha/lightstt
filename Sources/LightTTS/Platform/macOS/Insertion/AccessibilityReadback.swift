@@ -39,7 +39,9 @@ enum AccessibilityReadback {
         before: PasteReadback, text: String, element: AXUIElement, ticket: PasteObservation
     ) -> PasteObservation.Result {
         var received = false
-        let matches = before.observes(text, after: snapshot(element)) { slice in
+        let after = snapshot(element)
+        if before == after, !IsSecureEventInputEnabled() { return .unchanged }
+        let matches = before.observes(text, after: after) { slice in
             var range = CFRange(location: slice.location, length: slice.length)
             var content: CFTypeRef?
             guard ticket.current, !IsSecureEventInputEnabled(),
