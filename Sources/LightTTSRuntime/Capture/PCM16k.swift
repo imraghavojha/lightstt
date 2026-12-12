@@ -8,10 +8,12 @@ public struct PCM16k: Equatable, Sendable {
     private enum Storage: Sendable {
         case array([Float])
         case region(Data)
+        case zeroFill(Int)
     }
     private let storage: Storage
     public var count: Int {
         switch storage {
+        case .zeroFill(let frames): return frames
         case .array(let array): return array.count
         case .region(let bytes): return bytes.count / MemoryLayout<Float>.stride
         }
@@ -23,6 +25,18 @@ public struct PCM16k: Equatable, Sendable {
         return withSamples { Array($0) }
     }
     public init(samples: [Float]) { storage = .array(samples) }
+
+    /// Only this representation guarantees a nonempty run of positive
+    /// zeroes. An array or region may contain silence too and needs checking.
+    public var isZeroFilled: Bool {
+        if case .zeroFill = storage { return true }
+        return false
+    }
+
+    public init(positiveZeroFrames frames: Int) {
+        precondition(frames > 0 && frames <= Int.max / MemoryLayout<Float>.stride)
+        storage = .zeroFill(frames)
+    }
 
     /// The native capture queue relinquishes the only writeable view before
     /// publishing this buffer. Small inline values are copied to aligned storage.
@@ -44,6 +58,10 @@ public struct PCM16k: Equatable, Sendable {
 
     public func withSamples<T>(_ use: (UnsafeBufferPointer<Float>) throws -> T) rethrows -> T {
         switch storage {
+        case .zeroFill(let frames):
+            // A caller that actually needs the samples gets every original
+            // byte. Normal silent-input handling needs only the frame count.
+            return try [Float](repeating: 0, count: frames).withUnsafeBufferPointer(use)
         case .array(let array): return try array.withUnsafeBufferPointer(use)
         case .region(let bytes):
             return try bytes.withUnsafeBytes { raw in

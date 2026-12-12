@@ -12,6 +12,7 @@ import Foundation
 /// the first callback, fault in pages as audio arrives and unmap them when
 /// *both* the helper and the archive finish. Never map a file or audio device.
 final class CaptureStorage {
+    /// Returns zero-initialized, page-aligned anonymous storage or nil.
     typealias Allocate = (Int) -> UnsafeMutableRawPointer?
     private let reserve: Int
     private let allocate: Allocate
@@ -37,6 +38,15 @@ final class CaptureStorage {
     func append(contentsOf chunk: UnsafeBufferPointer<Float>) {
         guard let data = chunk.baseAddress, !chunk.isEmpty else { return }
         let next = count + chunk.count
+        // Anonymous memory already reads as zero. Keep only the length
+        // until any bit differs. Comparing adjacent words after checking
+        // the first one preserves negative zero and even subnormal samples.
+        if start == nil, fallback == nil, data.pointee.bitPattern == 0,
+            chunk.count == 1 || memcmp(data, data + 1, (chunk.count - 1) * Self.width) == 0
+        {
+            count = next
+            return
+        }
         if fallback == nil && next > capacity {
             let size = max(next, max(reserve, capacity * 2))
             let previous = start
@@ -48,7 +58,7 @@ final class CaptureStorage {
             } else {
                 // An address-space reservation failure is not an audio error.
                 // Fall back to incremental array growth with the original prefix.
-                fallback = []
+                fallback = previous == nil ? [Float](repeating: 0, count: count) : []
                 if let previous {
                     let data = previous.assumingMemoryBound(to: Float.self)
                     fallback!.append(contentsOf: UnsafeBufferPointer(start: data, count: count))
@@ -73,7 +83,10 @@ final class CaptureStorage {
             count = 0
             capacity = 0
         }
-        guard let start else { return PCM16k(samples: fallback ?? []) }
+        guard let start else {
+            if let fallback { return PCM16k(samples: fallback) }
+            return count > 0 ? PCM16k(positiveZeroFrames: count) : PCM16k(samples: [])
+        }
         let bytes = count * Self.width
         let mapped = capacity * Self.width
         let page = Int(getpagesize())

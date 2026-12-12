@@ -19,7 +19,40 @@ enum Memory {
             precondition(expected.withUnsafeBytes { bytes.elementsEqual($0) })
         }
     }
+    static func checkSilence() {
+        var trials = 0
+        for length in [1, 2, 3, 31, 32, 171, 512, 1024, 4096, 8193] {
+            let zeros = [Float](repeating: 0, count: length)
+            for fallback in [false, true] {
+                let buffer =
+                    fallback
+                    ? CaptureStorage(reserve: 256, allocate: { _ in nil })
+                    : CaptureStorage(reserve: 256)
+                append(buffer, zeros)
+                append(buffer, zeros)
+                precondition(buffer.capacity == 0 && buffer.count == 2 * length)
+                let silent = buffer.take()
+                precondition(silent.isZeroFilled && !silent.isEmpty && buffer.take().isEmpty)
+                same(silent, zeros + zeros)
+                for bits: UInt32 in [1, 0x80000000, 0x3f800000, 0x7fc00001] {
+                    for position in [0, length / 2, length - 1] {
+                        var changed = zeros
+                        changed[position] = Float(bitPattern: bits)
+                        append(buffer, zeros)
+                        append(buffer, changed)
+                        append(buffer, zeros)
+                        let original = buffer.take()
+                        precondition(!original.isZeroFilled)
+                        same(original, zeros + changed + zeros)
+                        trials += 1
+                    }
+                }
+            }
+        }
+        print("PASS positive zero runs and \(trials) nonempty tails including map failure")
+    }
     static func check() {
+        checkSilence()
         var state: UInt64 = 93
         func pick(_ ceiling: Int) -> Int {
             state = state &* 6364136223846793005 &+ 1

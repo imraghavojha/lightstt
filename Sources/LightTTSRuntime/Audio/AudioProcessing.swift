@@ -11,6 +11,18 @@ public struct RecordingSegment: Codable, Hashable, Sendable {
 }
 
 public enum AudioProcessing {
+    private static let silentInput =
+        "Microphone input is silent: check the selected mic / input volume."
+
+    public static func recordingError(samples: PCM16k, duration: TimeInterval, pushToTalk: Bool)
+        -> String?
+    {
+        if samples.isZeroFilled { return silentInput }
+        return samples.withSamples {
+            recordingError(samples: $0, duration: duration, pushToTalk: pushToTalk)
+        }
+    }
+
     public static func recordingError(samples: [Float], duration: TimeInterval, pushToTalk: Bool)
         -> String?
     {
@@ -28,7 +40,7 @@ public enum AudioProcessing {
             return "Microphone delivered no audio. Check the selected input and microphone access."
         }
         if samples.allSatisfy({ $0 == 0 }) {
-            return "Microphone input is silent: check the selected mic / input volume."
+            return silentInput
         }
         if duration < 0.5 {
             return pushToTalk
