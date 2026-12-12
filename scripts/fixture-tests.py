@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare every audio observer in a scratch tree. Do not run native code here."""
+"""Prepare audio and delivery observers in a scratch tree. Do not run native code here."""
 
 from pathlib import Path
 import os
@@ -44,7 +44,9 @@ def prepare(root, kind, options):
     if "LEVELS" in options:
         guarded = (app / "Platform/macOS/Audio/SystemVolume.swift").read_text()
         assert (
-            guarded.count('uid == "org.lighttts.ci.signal.4" && InputDevice.systemDefault?.id != uid')
+            guarded.count(
+                'uid == "org.lighttts.ci.signal.4" && InputDevice.systemDefault?.id != uid'
+            )
             == 1
         )
     parse(root)
@@ -111,6 +113,28 @@ def check():
             root = data / str(version)
             shutil.copytree(sources, root / "Sources")
             return root
+
+        board = data / "board"
+        board.mkdir()
+        subprocess.run(
+            [sys.executable, "scripts/lab/prepare_clipboard.py", board], check=True, timeout=30
+        )
+        prepared = (board / "ClipboardSession.swift").read_text()
+        assert (
+            "board.pasteboardItems" not in prepared and prepared.count("ClipboardRace.items") == 2
+        )
+        subprocess.run(
+            [
+                "swiftc",
+                "-frontend",
+                "-parse",
+                *board.rglob("*.swift"),
+                "Tests/Hosted/ClipboardRace.swift",
+            ],
+            check=True,
+            timeout=30,
+        )
+        print("PASS prepared the clipboard marker, read and replacement faults")
 
         latest = Path("Sources")
         for options in [[], ["PROFILE"], ["PROFILE", "RATE"], ["LEVELS"], ["DUAL"], ["RAW_AUDIT"]]:
