@@ -19,6 +19,8 @@ public final class InputSession {
     private let scheduler: any RuntimeScheduling
     private let diagnostics: Diagnostics
     private var observe: (@MainActor (Event) -> Void)?
+    private var ready: (any ScheduledCancellation)?
+    private var retry: UInt64 = 0
     private var watch: (any ScheduledCancellation)?
     private var work: Task<Void, Never>?
     private var epoch: UInt64 = 0
@@ -78,18 +80,35 @@ public final class InputSession {
         } catch {
             guard epoch == token else { return }
             health = nil
-            // Bluetooth can briefly expose an output-only route as the headset changes profile.
-            guard attempt < 2 else {
+            // A connected headset may publish the input side of a new
+            // profile later than the device itself. Only a verified, live
+            // pin with no stream qualifies for the additional wait.
+            let attached = !uid.isEmpty && error as? CaptureServiceError == .awaitingInputStream
+            let delay: TimeInterval
+            switch attempt {
+            case 0: delay = 0.12
+            case 1: delay = 0.35
+            case 2 where attached: delay = 1.5
+            default:
                 fail(.unavailable)
                 return
             }
             diagnostics.record(.routeRetry)
-            watch = scheduler.schedule(after: attempt == 0 ? 0.12 : 0.35) { [weak self] in
-                guard let self, self.epoch == token else { return }
+            retry &+= 1
+            let ticket = retry
+            let resume: @MainActor () -> Void = { [weak self] in
+                guard let self, self.epoch == token, self.retry == ticket else { return }
+                self.retry &+= 1
+                self.watch?.cancel()
+                self.watch = nil
+                self.ready?.cancel()
+                self.ready = nil
                 self.work = Task { [weak self] in
                     await self?.open(uid, token: token, attempt: attempt + 1)
                 }
             }
+            watch = scheduler.schedule(after: delay, resume)
+            if attached { ready = service.onInputReady(uid, resume) }
         }
     }
 
@@ -146,6 +165,8 @@ public final class InputSession {
 
     private func invalidate() {
         epoch &+= 1
+        ready?.cancel()
+        ready = nil
         watch?.cancel()
         watch = nil
         work?.cancel()

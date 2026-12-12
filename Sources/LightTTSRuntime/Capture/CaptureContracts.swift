@@ -45,6 +45,17 @@ extension CaptureDriver {
 @MainActor
 public protocol CaptureDriverFactory {
     func makeDriver() -> any CaptureDriver
+    /// Optional one-shot hint for an attached pin that has no input stream yet.
+    /// The next open still has to verify the hardware.
+    func onInputReady(_ uid: String, _ ready: @escaping @MainActor () -> Void) -> (
+        any ScheduledCancellation
+    )?
+}
+
+extension CaptureDriverFactory {
+    public func onInputReady(_ uid: String, _ ready: @escaping @MainActor () -> Void) -> (
+        any ScheduledCancellation
+    )? { nil }
 }
 
 @MainActor
