@@ -5,7 +5,7 @@ import sys
 
 tmp = pathlib.Path(sys.argv[1])
 files = list(map(pathlib.Path, sys.argv[2:]))
-for file, before, after, invariant in [
+changes = [
     ('RecordingTriggerRouter.swift', 'mouseDownTime = nil\n            mouseSession = nil',
      'if mouseDownTime != nil { return }\n            mouseSession = nil', 'oracle lifecycle'),
     ('RecordingLifecycle.swift', ', self.revision == token else', ' else', 'retired opening timer fired'),
@@ -38,11 +38,20 @@ for file, before, after, invariant in [
     ('MediaPauseSession.swift', 'guard confirmed == "paused",', 'guard confirmed != "dummy",', 'played after a manual change'),
     ('MediaPauseSession.swift', 'observe("paused", for: player)', 'true', 'unobserved pause'),
     ('MediaPauseSession.swift', '(state != "paused" || !players.ownershipValid(player))', 'false', 'reused a superseded pause after rapid restart'),
-    ('MediaPauseSession.swift', 'guard let reply else { postpone(); continue }', 'guard let reply, reply else { postpone(); continue }', 'issued a second Play after a lost reply'),
-]:
-    source = next(f for f in files if f.name == file)
+    ('MediaPauseSession.swift', 'guard let reply else { resumable.insert(player); return }', 'guard let reply, reply else { resumable.insert(player); return }', 'issued a second Play after a lost reply'),
+]
+
+# Check every anchor before spending minutes compiling individual controls.
+if not __debug__:
+    sys.exit("Mutation tests require Python assertions")
+for file, before, after, invariant in changes:
+    source, = [f for f in files if f.name == file]
+    assert before != after and source.read_text().count(before) == 1, (file, invariant)
+
+for file, before, after, invariant in changes:
+    source, = [f for f in files if f.name == file]
     code = source.read_text()
-    assert code.count(before) == 1
+    assert code.count(before) == 1, (file, invariant)
     mutant = tmp/file
     mutant.write_text(code.replace(before, after))
     binary = tmp/'mutated'
