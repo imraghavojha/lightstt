@@ -24,7 +24,14 @@ p=Path(sys.argv[1])
 s=p.read_text()
 anchor="        let target = NSAppleEventDescriptor(processIdentifier: pid)"
 assert s.count(anchor)==1
-p.write_text(s.replace(anchor, "        AddressLookup.interrupt?(eventID, intent, bundle(player))\n"+anchor))
+s=s.replace(anchor, "        AddressLookup.interrupt?(eventID, intent, bundle(player))\n"+anchor)
+# Simulate the distributed observer posting during the final command closure,
+# after the last remote state and item query have already returned.
+pause="                intent.begin(player)"
+play="                tracks.removeValue(forKey: player)"
+assert s.count(pause)==1 and s.count(play)==1
+s=s.replace(pause, '                AddressLookup.interrupt?("Hold", intent, bundle(player))\n'+pause)
+p.write_text(s.replace(play, play+'\n                AddressLookup.interrupt?("Give", intent, bundle(player))'))
 PY3
     fi
     swiftc -O -parse-as-library "${flags[@]}" -import-objc-header scripts/players/Local.h "$tmp/Player.o" \
