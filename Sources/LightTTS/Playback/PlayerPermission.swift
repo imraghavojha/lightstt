@@ -70,7 +70,7 @@ final class PlayerPermissionProbe: Sendable {
         self.preflight = preflight
     }
 
-    /// Settings and final authorization before Play are single checks.
+    /// Settings and callers without a session use a single check.
     /// Called off the main thread, with no cached positive or negative answers.
     func check(_ player: String, until deadline: DispatchTime = .now() + 1) -> PlayerPermission {
         var result = PlayerPermission.unavailable
@@ -82,18 +82,19 @@ final class PlayerPermissionProbe: Sendable {
     /// noninteractive permission reads run concurrently. A late reply holds
     /// no reference to the session, transport, player, or a later request.
     func visit(
-        _ players: [String], gate: MediaGate?, until deadline: DispatchTime = .now() + 1,
+        _ players: [String], gate: MediaGate?, phase: MediaGate.Phase = .pause,
+        until deadline: DispatchTime = .now() + 1,
         receive: (String, PlayerPermission) -> Void
     ) {
         let replies = Replies()
-        if let gate, !gate.watchForStop(replies.ready) { return }
+        if let gate, !gate.watch(phase, replies.ready) { return }
         var pending = Dictionary(grouping: players) { String($0.prefix(while: { $0 != "|" })) }
         defer {
             gate?.forget(replies.ready)
             for key in pending.keys { lanes[key]?.cancel(replies) }
         }
 
-        func active() -> Bool { gate?.operationIsActive() ?? true }
+        func active() -> Bool { gate?.permits(phase) ?? true }
         func request(_ key: String) {
             guard let lane = lanes[key] else {
                 replies.publish(.decision(key, .unavailable))
