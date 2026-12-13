@@ -171,6 +171,7 @@ jobs:
         with:
           persist-credentials: false
       - run: scripts/players/run.sh --port
+      - run: scripts/players/preflight.sh --mutate
   block-equivalence:
     if: contains(github.event.head_commit.message, '[blocks]') || contains(github.event.head_commit.message, '[compare-blocks]')
     runs-on: macos-26
@@ -308,7 +309,7 @@ jobs:
       - run: scripts/virtual/fixture.sh levels
       - run: LEVELS=1 scripts/virtual/run.sh
   release-series:
-    if: contains(github.event.head_commit.message, '[v3-series]')
+    if: contains(github.event.head_commit.message, '[v3-series]') || contains(github.event.head_commit.message, '[v3-default-series]')
     runs-on: macos-26
     timeout-minutes: 115
     steps:
@@ -322,7 +323,9 @@ jobs:
           swift --version
           sysctl hw.memsize hw.ncpu
           python3 scripts/lab/model.py
-      - run: scripts/lab/releases.sh series
+      - env:
+          SERIES: ${{ contains(github.event.head_commit.message, '[v3-default-series]') && 'default-series' || 'series' }}
+        run: scripts/lab/releases.sh "$SERIES"
       - if: always()
         run: python3 scripts/lab/model.py
   release-confirmation:
@@ -444,7 +447,9 @@ jobs:
       - run: LAB_SUSTAINED=yes scripts/virtual/fixture.sh speech
       - run: SOURCE_AUDIT=1 LAB_SUSTAINED=yes scripts/lab/live-cost.sh
   packet-endurance:
-    if: contains(github.event.head_commit.message, '[packet-endurance]')
+    if: contains(github.event.head_commit.message, '[packet-endurance]') || contains(github.event.head_commit.message, '[packet-pair]')
+    env:
+      PACKET_PAIR: ${{ contains(github.event.head_commit.message, '[packet-pair]') && '1' || '0' }}
     runs-on: macos-26
     timeout-minutes: 245
     steps:
@@ -541,35 +546,47 @@ jobs:
           test "$(uname -m)" = arm64
           Tests/LightTTSTests/run-checks.sh
           swift test --filter History
-  editor-clients:
-    if: contains(github.event.head_commit.message, '[editors]')
+  missing-range:
+    if: contains(github.event.head_commit.message, '[missing-range]')
     runs-on: macos-26
-    timeout-minutes: 12
+    timeout-minutes: 9
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - run: scripts/editors/run.sh textedit
+      - run: LAB_NO_RANGE=1 scripts/lab/delivery.sh
+  listener-probe:
+    if: contains(github.event.head_commit.message, '[listeners]')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/listener/run.sh
+  hal-growth:
+    if: contains(github.event.head_commit.message, '[hal-growth]')
+    runs-on: macos-26
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/lab/hal-growth.sh
+  session-growth:
+    if: contains(github.event.head_commit.message, '[session-growth]')
+    runs-on: macos-26
+    timeout-minutes: 255
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/virtual/fixture.sh speech
+      - run: python3 scripts/lab/model.py
+      - run: SOAK_HEAP=1 LIGHTTTS_SOAK=extended scripts/virtual/speech.sh
       - if: always()
-        run: scripts/editors/run.sh web
-  editor-parity:
-    if: contains(github.event.head_commit.message, '[editor-parity]')
-    runs-on: macos-26
-    timeout-minutes: 12
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - run: scripts/editors/run.sh textedit
-      - if: always()
-        run: EDITOR_TEST=parity scripts/editors/run.sh web
-
-  editor-launch:
-    if: contains(github.event.head_commit.message, '[editor-launch]')
-    runs-on: macos-26
-    timeout-minutes: 14
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - run: EDITOR_TRACE=1 EDITOR_REPEATS=22 scripts/editors/run.sh textedit
+        run: python3 scripts/lab/model.py

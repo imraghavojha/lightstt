@@ -146,6 +146,27 @@ def check():
         root = copy(latest)
         packet_trace.install(root)
         parse(root)
+        routes = copy(latest)
+        subprocess.run([sys.executable, "scripts/lab/routes.py", routes], check=True, timeout=30)
+        parse(routes)
+        observer = data / "census"
+        root = observer / "source"
+        version += 1
+        shutil.copytree(latest, root / "Sources")
+        subprocess.run(
+            [sys.executable, "scripts/lab/hal_growth.py", observer, "patch"], check=True, timeout=30
+        )
+        shutil.copy("scripts/lab/hal_growth.swift", root / "Sources/LightTTS/HALGrowth.swift")
+        parse(root)
+        for scratch in [routes, root]:
+            app = scratch / "Sources/LightTTS"
+            assert (
+                "await AVCaptureDevice.requestAccess"
+                not in (app / "AppController.swift").read_text()
+            )
+            monitor = (app / "Platform/macOS/Capture/RouteMonitor.swift").read_text()
+            assert "LTHALObservation(" in monitor
+
         for script in ["install_exercise.py", "observe.py"]:
             root = copy(latest)
             subprocess.run(

@@ -1,6 +1,7 @@
 import CoreAudio
 import Foundation
 import LightTTSRuntime
+import LightTTSHAL
 
 /// Subscribe before enumerating inputs. A headset can keep the very same
 /// device ID and UID while changing from output-only to a usable microphone.
@@ -9,7 +10,7 @@ actor InputInventoryReader {
     private final class Observation {
         private let device: AudioObjectID
         private let listener: AudioObjectPropertyListenerBlock
-        private var registrations: [AudioObjectPropertyAddress] = []
+        private var registrations: [LTHALObservation] = []
         private(set) var failed = false
 
         init(_ device: AudioObjectID, changes: @escaping @Sendable () -> Void) {
@@ -29,19 +30,15 @@ actor InputInventoryReader {
             _ selector: AudioObjectPropertySelector,
             scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal
         ) {
-            var address = AudioObjectPropertyAddress(
+            let address = AudioObjectPropertyAddress(
                 mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
-            if AudioObjectAddPropertyListenerBlock(device, &address, .main, listener) == noErr {
-                registrations.append(address)
+            if let observation = LTHALObservation(
+                object: device, property: address, queue: .main, handler: listener)
+            {
+                registrations.append(observation)
             } else {
                 failed = true
                 Diagnostics.shared.record(.routeWatchUnavailable)
-            }
-        }
-
-        deinit {
-            for var address in registrations {
-                AudioObjectRemovePropertyListenerBlock(device, &address, .main, listener)
             }
         }
     }

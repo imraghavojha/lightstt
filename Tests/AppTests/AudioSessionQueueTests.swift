@@ -101,8 +101,52 @@ private final class HeldPlayerReply: NowPlayingClient, @unchecked Sendable {
     }
 }
 
+private final class LatePauseFailure: MediaControlling, @unchecked Sendable {
+    let entered = DispatchSemaphore(value: 0)
+    let release = DispatchSemaphore(value: 0)
+    var denied = false
+
+    func pausePlaying() throws -> [String] {
+        guard !denied else { return [] }
+        denied = true
+        entered.signal()
+        XCTAssertEqual(release.wait(timeout: .now() + 5), .success)
+        throw PlayerPauseError(paused: [])
+    }
+
+    func resume(_ players: [String]) -> [String] { [] }
+}
+
 @MainActor
 final class AudioSessionQueueTests: XCTestCase {
+    func testCancelledPauseFailureBelongsToTheFirstTake() async throws {
+        let log = Diagnostics()
+        let player = LatePauseFailure()
+        let settings = AudioSettings(log: log, media: { _ in player })
+        let options = DuckingOptions(mode: .pause, increaseMicrophoneVolume: false)
+        log.record(.start)
+        settings.begin(options: options) { _ in XCTFail("late warning after cancellation") }
+        let reached = await Task.detached {
+            player.entered.wait(timeout: .now() + 5) == .success
+        }.value
+        XCTAssertTrue(reached)
+        log.record(.cancel)
+        settings.end()
+        log.record(.start)
+        settings.begin(options: options) { issue in XCTAssertNil(issue) }
+        player.release.signal()
+        await settings.waitForRestoration()
+        settings.end()
+        await settings.waitForRestoration()
+        let data = try log.export()
+        let report = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let events = try XCTUnwrap(report["events"] as? [[String: Any]])
+        XCTAssertEqual(
+            events.compactMap { $0["event"] as? String },
+            ["start", "pauseRequested", "cancel", "start", "pauseUnconfirmed", "pauseRequested"])
+        XCTAssertEqual(report["takes"] as? [Int], [1, 1, 0, 2, 1, 2])
+    }
+
     func testQueuedRestartsDuringEveryPlayerRoundTrip() async {
         let options = DuckingOptions(mode: .pause, increaseMicrophoneVolume: false)
         for point in HeldPlayerReply.Point.allCases {

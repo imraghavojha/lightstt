@@ -5,20 +5,24 @@ import LightTTSRuntime
 
 final class AudioSettings: @unchecked Sendable {
     private let gate = MediaGate()
+    private let log: Diagnostics
+    private let trace: PlaybackTrace
     private let sessionQueue = DispatchQueue(label: "com.lighttts.audio-session")
     private var volumeSession: SystemVolume?
     private var boosted: SystemVolume?
     private let pauseSession: MediaPauseSession
     private let systemAudio: Bool
 
-    init(media: ((MediaGate) -> any MediaControlling)? = nil) {
+    init(log: Diagnostics = .shared, media: ((MediaGate) -> any MediaControlling)? = nil) {
+        self.log = log
+        trace = PlaybackTrace(log: log)
         // A supplied transport shares the production ordering and cancellation gate.
         // It must never fall through to the system mixer on failure.
         systemAudio = media == nil && (ProcessInfo.processInfo.environment["LIGHTTTS_TEST_AUDIO"] ?? "").isEmpty
         if let media {
             pauseSession = MediaPauseSession(controller: media(gate))
         } else if systemAudio {
-            pauseSession = MediaPauseSession(controller: SystemMediaController(gate: gate))
+            pauseSession = MediaPauseSession(controller: SystemMediaController(gate: gate, trace: trace))
         } else {
             pauseSession = MediaPauseSession(controller: NoopMediaController())
         }
@@ -72,9 +76,11 @@ final class AudioSettings: @unchecked Sendable {
     }
     func begin(options: DuckingOptions, completion: @escaping @Sendable (String?) -> Void) {
         let token = gate.start()
+        let attempt = log.currentAttempt()
         sessionQueue.async { [self] in
             guard gate.isCurrent(token) else { return }
             gate.setOperation(token)
+            trace.begin(attempt)
             let warning = beginSession(options: options)
             if !gate.isCurrent(token) { endSession() } else { completion(warning) }
         }
@@ -85,19 +91,19 @@ final class AudioSettings: @unchecked Sendable {
         {
             // The session queue can be held up by a previous player reply.
             // Never resolve an old device number or the next take's preference here.
-            if let session = SystemVolume(input: input, queue: sessionQueue), gate.operationIsActive() {
+            if let session = SystemVolume(input: input, queue: sessionQueue, trace: trace), gate.operationIsActive() {
                 boosted = session
                 _ = session.start(factor: nil)
             } else {
-                Diagnostics.shared.record(.volumeUnconfirmed)
+                trace.record(.volumeUnconfirmed)
             }
         }
         switch options.mode {
         case .pause:
-            Diagnostics.shared.record(.pauseRequested)
+            trace.record(.pauseRequested)
             do { try pauseSession.begin() }
             catch {
-                Diagnostics.shared.record(.pauseUnconfirmed)
+                trace.record(.pauseUnconfirmed)
                 let muted = systemAudio && applyOutputVolume(factor: 0)
                 return muted ? "Pause unconfirmed. Default output muted for this recording." : "Could not verify pause or mute. Check Automation permission."
             }
@@ -111,7 +117,7 @@ final class AudioSettings: @unchecked Sendable {
     }
     private func applyOutputVolume(factor: Float) -> Bool {
         guard gate.operationIsActive(), let device = Self.defaultDevice(scope: kAudioDevicePropertyScopeOutput) else { return false }
-        guard let session = SystemVolume(output: device, queue: sessionQueue) else { return false }
+        guard let session = SystemVolume(output: device, queue: sessionQueue, trace: trace) else { return false }
         volumeSession = session
         return session.start(factor: factor)
     }

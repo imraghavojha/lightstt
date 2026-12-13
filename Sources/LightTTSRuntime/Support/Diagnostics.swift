@@ -16,6 +16,7 @@ public final class Diagnostics: @unchecked Sendable {
         case inputClockGap, inputClockReset, renderOverrun, renderFailure, renderTimeout
         case conversionFailure, captureClosed, deviceStopFailed
         case warming, ready, inference, reply, engineFailure, timeout, unloaded
+        case playerConsentNeeded, playerAccessDenied, playerAccessUnknown
         case pauseRequested, pauseObserved, pauseUnconfirmed, resumeRequested, resumeObserved
         case resumeUnconfirmed, playbackIdle, playbackChanged
         case volumeChanged, volumeAdjusted, volumeRestored, volumeUnconfirmed
@@ -40,7 +41,7 @@ public final class Diagnostics: @unchecked Sendable {
         let event: Event
     }
     private struct Report: Encodable {
-        let schema = 4
+        let schema = 5
         let wrapped: Bool
         let version: String
         let build: String
@@ -78,7 +79,14 @@ public final class Diagnostics: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         if event == .start { sequence &+= 1 }
-        let tag = event.linksDelivery ? (attempt ?? Attempt(serial: sequence)) : nil
+        let tag: Attempt?
+        if event.linksDelivery {
+            tag = attempt ?? Attempt(serial: sequence)
+        } else if event.linksPlayback {
+            tag = attempt
+        } else {
+            tag = nil
+        }
         let entry = Entry(
             ms: (DispatchTime.now().uptimeNanoseconds - start) / 1_000_000, event: event,
             attempt: tag)
@@ -146,6 +154,18 @@ public final class Diagnostics: @unchecked Sendable {
 extension Diagnostics.Event {
     // Only attach a number if the emitter owns this take. Background work
     // such as a Library write may belong to an earlier or imported recording.
+    var linksPlayback: Bool {
+        switch self {
+        case .pauseRequested, .pauseObserved, .pauseUnconfirmed,
+            .playerConsentNeeded, .playerAccessDenied, .playerAccessUnknown,
+            .resumeRequested, .resumeObserved, .resumeUnconfirmed,
+            .playbackIdle, .playbackChanged, .volumeWatchUnavailable,
+            .volumeChanged, .volumeAdjusted, .volumeRestored, .volumeUnconfirmed:
+            return true
+        default: return false
+        }
+    }
+
     var linksDelivery: Bool {
         switch self {
         case .start, .stop, .deliveryClaimed, .submitted, .historyOnly,
