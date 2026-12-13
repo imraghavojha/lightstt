@@ -29,23 +29,38 @@ import AVFoundation
         }
         return bad
     }
-    static func trial(_ hz: Int, _ channels: Int, _ pattern: [Int], _ silent: Bool) -> [Int] {
+    enum Supply { case reused, distinct, scrubbed }
+    static func run(_ hz: Int, _ channels: Int, _ pattern: [Int], _ silent: Bool, _ kind: Supply)
+        -> ([Int], [Float])
+    {
         let format = AVAudioFormat(
             standardFormatWithSampleRate: Double(hz), channels: UInt32(channels))!
         let stream = MicrophoneStream(format)!
-        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: UInt32(pattern.max()!))!
-        let planes = buffer.floatChannelData!
+        let storage = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: UInt32(pattern.max()!))!
+        var held = [AVAudioPCMBuffer]()
+        defer { withExtendedLifetime(held) {} }
         var pcm = [Float]()
         var offset = 0
         var packet = 0
         while offset < hz * 2 {
             let n = min(pattern[packet % pattern.count], hz * 2 - offset)
+            let buffer: AVAudioPCMBuffer
+            if kind == .distinct {
+                buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: UInt32(n))!
+                held.append(buffer)
+            } else {
+                buffer = storage
+            }
+            let planes = buffer.floatChannelData!
             buffer.frameLength = UInt32(n)
             for i in 0..<n {
                 planes[0][i] = silent ? 0 : amplitude(((offset + i) * marks) / (hz * 2))
             }
             for c in 1..<channels { planes[c].update(from: planes[0], count: n) }
             _ = stream.receive(buffer, into: &pcm)
+            if kind == .scrubbed {
+                for c in 0..<channels { planes[c].update(repeating: 0.9, count: n) }
+            }
             offset += n
             packet += 1
         }
@@ -53,12 +68,42 @@ import AVFoundation
         stream.finish(into: &pcm)
         let receipt = pcm
         stream.finish(into: &pcm)
-        let late = stream.receive(buffer, into: &pcm)
+        let late = stream.receive(storage, into: &pcm)
         precondition(pcm == receipt && late == nil)
-        return [
-            pcm.count - total, faults(pcm, silent: silent), stream.failed ? 1 : 0, packet,
-            total - before,
-        ]
+        return (
+            [
+                pcm.count - total, faults(pcm, silent: silent), stream.failed ? 1 : 0, packet,
+                total - before,
+            ], pcm
+        )
+    }
+    static func diff(_ first: [Float], _ second: [Float]) -> [Int] {
+        var start = -1
+        var end = -1
+        var errors = 0
+        for i in 0..<min(first.count, second.count)
+        where first[i].bitPattern != second[i].bitPattern {
+            if start < 0 { start = i }
+            end = i
+            errors += 1
+        }
+        return [start, end, errors, first.count - second.count]
+    }
+    static func trial(_ hz: Int, _ channels: Int, _ pattern: [Int], _ silent: Bool) -> [Int] {
+        let (stats, used) = run(hz, channels, pattern, silent, .reused)
+        let (reference, fresh) = run(hz, channels, pattern, silent, .distinct)
+        let (poisoned, invalidated) = run(hz, channels, pattern, silent, .scrubbed)
+        let errors =
+            stats.prefix(3).contains { $0 != 0 } || reference != stats || poisoned != stats
+            || used != fresh || fresh != invalidated
+        if errors {
+            let coords = [hz, channels, pattern[0], silent ? 1 : 0]
+            print(
+                "LAB drain.distinct",
+                coords + stats + reference + poisoned + diff(fresh, used) + diff(fresh, invalidated)
+            )
+        }
+        return stats + [errors ? 1 : 0]
     }
     static func main() {
         let proof = (0..<total).map { amplitude($0 / span) }
@@ -74,7 +119,8 @@ import AVFoundation
                 == 1)
         precondition(faults(proof, silent: true) > 0)
         let patterns = [
-            [80], [128], [512], [1023], [1024], [1025], [2048], [4096], [4800], [16384],
+            [80], [128], [512], [1023], [1024], [1025], [2048], [4096], [4800], [16384], [1536],
+            [3072], [4095], [7680], [960], [2113], [2880], [1408],
             [1, 5, 7, 3, 80, 131, 191, 647, 1, 1037, 17, 807, 11, 13],
             [2048, 1, 8192, 400, 960, 13, 49, 4800, 113, 17],
             [
@@ -97,7 +143,7 @@ import AVFoundation
                         let row = autoreleasepool { trial(rate, channels, pattern, silent) }
                         done += 1
                         worst = max(worst, abs(row[4]))
-                        if row.prefix(3).contains(where: { $0 != 0 }) {
+                        if row.last == 1 {
                             errors += 1
                             print("LAB drain.fault", [rate, channels, i, silent ? 1 : 0] + row)
                         }
