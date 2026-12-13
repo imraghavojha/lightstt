@@ -19,9 +19,10 @@ for variant in Standard Diagnostics; do
     export LIGHTTTS_VARIANT=$variant
     export LIGHTTTS_APP_OUTPUT="$scratch/$variant/LightTTS.app"
     scripts/build-app.sh
+    node scripts/trace/cli.js --build "$directory/LightTTS Analyzer.html"
     zip="LightTTS-$variant-arm64-${sha:0:12}.zip"
     ditto -c -k --keepParent --sequesterRsrc "$LIGHTTTS_APP_OUTPUT" "$directory/$zip"
-    (cd "$directory" && shasum -a 256 "$zip" | tee SHA256SUMS && shasum -a 256 -c SHA256SUMS)
+    (cd "$directory" && shasum -a 256 "$zip" "LightTTS Analyzer.html" | tee SHA256SUMS && shasum -a 256 -c SHA256SUMS)
     mkdir "$scratch/extracted-$variant"
     ditto -x -k "$directory/$zip" "$scratch/extracted-$variant"
     app="$scratch/extracted-$variant/LightTTS.app"

@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 [[ $(uname -s) == Linux ]] || { echo 'Use the native job on macOS.' >&2; exit 64; }
 unset PYTHONOPTIMIZE
 export PYTHONDONTWRITEBYTECODE=1
-for tool in cc git python3 swift swiftc; do
+for tool in cc git node python3 swift swiftc; do
     command -v "$tool" >/dev/null || { echo "Missing $tool" >&2; exit 1; }
 done
 swift --version
@@ -33,6 +33,7 @@ check scripts/compare-index.sh
 check scripts/storage/run.sh
 check scripts/worker.sh
 check scripts/trace/run.sh
+check node scripts/trace/test.js
 check scripts/model-files.sh --mutate
 check scripts/virtual/oracle.sh
 echo 'PASS all Linux checks'

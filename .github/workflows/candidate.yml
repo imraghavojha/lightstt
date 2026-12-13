@@ -6,6 +6,15 @@ on:
 permissions:
   contents: read
 jobs:
+  viewer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: node scripts/trace/test.js
+      - run: node scripts/trace/browser.js
   packaging:
     if: contains(github.event.head_commit.message, '[rc-smoke]') || contains(github.event.head_commit.message, '[review-builds]')
     runs-on: macos-26
@@ -27,6 +36,7 @@ jobs:
           afconvert "$RUNNER_TEMP/speech.aiff" "$RUNNER_TEMP/candidate.wav" -f WAVE -d LEI16@16000 -c 1
           swiftc -parse-as-library scripts/candidate/Quit.swift -o "$RUNNER_TEMP/quit"
           python3 scripts/candidate/smoke.py "$RUNNER_TEMP/out"
+          node scripts/trace/test.js "$HOME/Library/Application Support/LightTTS-Local-Traces/local-0.jsonl"
       - if: contains(github.event.head_commit.message, '[review-builds]')
         uses: actions/upload-artifact@v4
         with:
