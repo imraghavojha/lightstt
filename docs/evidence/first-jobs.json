@@ -1,0 +1,894 @@
+{
+  "sha": "a867d0340da7007383f6df402082e951fba3e55b",
+  "branch": "cloud/lightstt-unified-dec12",
+  "id": 49067961250,
+  "attempt": 1,
+  "outcome": "failure",
+  "jobs": [
+    {
+      "id": 150934622536,
+      "name": "plan",
+      "status": "success",
+      "labels": [
+        "ubuntu-24.04"
+      ],
+      "start": "2026-12-13T04:42:40Z",
+      "end": "2026-12-13T04:42:44Z",
+      "failed": []
+    },
+    {
+      "id": 150934651328,
+      "name": "packaging",
+      "status": "success",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T04:42:54Z",
+      "end": "2026-12-13T04:47:56Z",
+      "failed": []
+    },
+    {
+      "id": 150934651376,
+      "name": "core / portable",
+      "status": "success",
+      "labels": [
+        "ubuntu-24.04"
+      ],
+      "start": "2026-12-13T04:42:46Z",
+      "end": "2026-12-13T04:50:27Z",
+      "failed": []
+    },
+    {
+      "id": 150934651382,
+      "name": "core / native",
+      "status": "success",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T04:57:11Z",
+      "end": "2026-12-13T05:09:50Z",
+      "failed": []
+    },
+    {
+      "id": 150934651398,
+      "name": "core / viewer",
+      "status": "success",
+      "labels": [
+        "ubuntu-24.04"
+      ],
+      "start": "2026-12-13T04:42:47Z",
+      "end": "2026-12-13T04:43:12Z",
+      "failed": []
+    },
+    {
+      "id": 150934651427,
+      "name": "core / memory",
+      "status": "success",
+      "labels": [
+        "ubuntu-24.04"
+      ],
+      "start": "2026-12-13T04:42:46Z",
+      "end": "2026-12-13T04:43:50Z",
+      "failed": []
+    },
+    {
+      "id": 150934651854,
+      "name": "idle-control",
+      "status": "success",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T04:44:43Z",
+      "end": "2026-12-13T04:56:00Z",
+      "failed": []
+    },
+    {
+      "id": 150934651864,
+      "name": "session-growth",
+      "status": "failure",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T05:21:06Z",
+      "end": "2026-12-13T07:50:33Z",
+      "failed": [
+        3
+      ]
+    },
+    {
+      "id": 150934651870,
+      "name": "model-rotations",
+      "status": "success",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T07:16:05Z",
+      "end": "2026-12-13T07:33:46Z",
+      "failed": []
+    },
+    {
+      "id": 150934651871,
+      "name": "asset-probe",
+      "status": "success",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T05:15:10Z",
+      "end": "2026-12-13T05:15:31Z",
+      "failed": []
+    },
+    {
+      "id": 150934651877,
+      "name": "fixture-control",
+      "status": "success",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T05:48:25Z",
+      "end": "2026-12-13T05:49:43Z",
+      "failed": []
+    },
+    {
+      "id": 150934651884,
+      "name": "release-pair",
+      "status": "success",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T04:54:09Z",
+      "end": "2026-12-13T05:22:44Z",
+      "failed": []
+    },
+    {
+      "id": 150934651889,
+      "name": "capture-stress",
+      "status": "success",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T04:46:38Z",
+      "end": "2026-12-13T04:51:44Z",
+      "failed": []
+    },
+    {
+      "id": 150934651890,
+      "name": "trace-series (diagnostic-series)",
+      "status": "failure",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T05:49:24Z",
+      "end": "2026-12-13T06:47:07Z",
+      "failed": [
+        3
+      ]
+    },
+    {
+      "id": 150934651892,
+      "name": "scratch-control",
+      "status": "success",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T05:11:15Z",
+      "end": "2026-12-13T05:12:07Z",
+      "failed": []
+    },
+    {
+      "id": 150934651898,
+      "name": "model-install",
+      "status": "success",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T05:22:47Z",
+      "end": "2026-12-13T05:26:29Z",
+      "failed": []
+    },
+    {
+      "id": 150934651903,
+      "name": "original-speech",
+      "status": "failure",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T05:26:32Z",
+      "end": "2026-12-13T05:29:55Z",
+      "failed": [
+        3
+      ]
+    },
+    {
+      "id": 150934651907,
+      "name": "releases",
+      "status": "success",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T05:36:07Z",
+      "end": "2026-12-13T06:09:14Z",
+      "failed": []
+    },
+    {
+      "id": 150934651912,
+      "name": "release-series",
+      "status": "failure",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T05:50:27Z",
+      "end": "2026-12-13T06:49:33Z",
+      "failed": [
+        3
+      ]
+    },
+    {
+      "id": 150934651913,
+      "name": "repeated-capture",
+      "status": "failure",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T06:58:43Z",
+      "end": "2026-12-13T07:04:32Z",
+      "failed": [
+        3
+      ]
+    },
+    {
+      "id": 150934651914,
+      "name": "trace-series (overhead-series)",
+      "status": "success",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T06:38:15Z",
+      "end": "2026-12-13T07:36:52Z",
+      "failed": []
+    },
+    {
+      "id": 150934651915,
+      "name": "picker-signals",
+      "status": "success",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T04:45:28Z",
+      "end": "2026-12-13T04:48:21Z",
+      "failed": []
+    },
+    {
+      "id": 150934651923,
+      "name": "block-equivalence",
+      "status": "success",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T06:21:14Z",
+      "end": "2026-12-13T06:21:41Z",
+      "failed": []
+    },
+    {
+      "id": 150934651926,
+      "name": "audio-drain",
+      "status": "success",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T05:48:41Z",
+      "end": "2026-12-13T05:49:22Z",
+      "failed": []
+    },
+    {
+      "id": 150934651929,
+      "name": "block-capture",
+      "status": "success",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T06:59:28Z",
+      "end": "2026-12-13T07:06:25Z",
+      "failed": []
+    },
+    {
+      "id": 150934651937,
+      "name": "raw-continuity",
+      "status": "failure",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T05:30:30Z",
+      "end": "2026-12-13T05:36:56Z",
+      "failed": [
+        3
+      ]
+    },
+    {
+      "id": 150934651960,
+      "name": "settings-picker",
+      "status": "success",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T06:53:14Z",
+      "end": "2026-12-13T06:57:52Z",
+      "failed": []
+    },
+    {
+      "id": 150934651971,
+      "name": "source-audit",
+      "status": "failure",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T06:21:43Z",
+      "end": "2026-12-13T06:38:12Z",
+      "failed": [
+        3
+      ]
+    },
+    {
+      "id": 150934651974,
+      "name": "live-audio",
+      "status": "success",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T06:49:35Z",
+      "end": "2026-12-13T06:53:11Z",
+      "failed": []
+    },
+    {
+      "id": 150934651980,
+      "name": "live-cost",
+      "status": "failure",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T07:36:28Z",
+      "end": "2026-12-13T07:48:35Z",
+      "failed": [
+        3
+      ]
+    },
+    {
+      "id": 150934651989,
+      "name": "listener-probe (macos-15)",
+      "status": "success",
+      "labels": [
+        "macos-15"
+      ],
+      "start": "2026-12-13T04:47:59Z",
+      "end": "2026-12-13T04:48:38Z",
+      "failed": []
+    },
+    {
+      "id": 150934651999,
+      "name": "virtual-levels",
+      "status": "success",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T07:10:45Z",
+      "end": "2026-12-13T07:14:21Z",
+      "failed": []
+    },
+    {
+      "id": 150934652007,
+      "name": "silent-players",
+      "status": "failure",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T07:11:43Z",
+      "end": "2026-12-13T07:12:27Z",
+      "failed": [
+        3
+      ]
+    },
+    {
+      "id": 150934652014,
+      "name": "local-events",
+      "status": "failure",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T06:58:17Z",
+      "end": "2026-12-13T06:58:41Z",
+      "failed": [
+        3
+      ]
+    },
+    {
+      "id": 150934652020,
+      "name": "virtual-fixture",
+      "status": "success",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T07:12:30Z",
+      "end": "2026-12-13T07:16:21Z",
+      "failed": []
+    },
+    {
+      "id": 150934652023,
+      "name": "sustained-input",
+      "status": "failure",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T07:16:24Z",
+      "end": "2026-12-13T07:28:26Z",
+      "failed": [
+        3
+      ]
+    },
+    {
+      "id": 150934652027,
+      "name": "independent",
+      "status": "success",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T07:14:55Z",
+      "end": "2026-12-13T07:15:47Z",
+      "failed": []
+    },
+    {
+      "id": 150934652028,
+      "name": "trace-live",
+      "status": "success",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T07:04:35Z",
+      "end": "2026-12-13T07:11:41Z",
+      "failed": []
+    },
+    {
+      "id": 150934652031,
+      "name": "editor-clients",
+      "status": "failure",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T07:06:26Z",
+      "end": "2026-12-13T07:08:03Z",
+      "failed": [
+        3
+      ]
+    },
+    {
+      "id": 150934652035,
+      "name": "virtual-rate",
+      "status": "success",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T07:39:06Z",
+      "end": "2026-12-13T07:41:50Z",
+      "failed": []
+    },
+    {
+      "id": 150934652045,
+      "name": "virtual-speech",
+      "status": "success",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T07:44:08Z",
+      "end": "2026-12-13T07:52:23Z",
+      "failed": []
+    },
+    {
+      "id": 150934652046,
+      "name": "virtual-profile",
+      "status": "failure",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T07:18:01Z",
+      "end": "2026-12-13T07:21:16Z",
+      "failed": [
+        3
+      ]
+    },
+    {
+      "id": 150934652050,
+      "name": "focus-changes",
+      "status": "success",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T07:08:06Z",
+      "end": "2026-12-13T07:10:43Z",
+      "failed": []
+    },
+    {
+      "id": 150934652052,
+      "name": "delivery",
+      "status": "success",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T07:14:23Z",
+      "end": "2026-12-13T07:16:02Z",
+      "failed": []
+    },
+    {
+      "id": 150934652053,
+      "name": "listener-probe (macos-26)",
+      "status": "success",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T07:47:09Z",
+      "end": "2026-12-13T07:47:50Z",
+      "failed": []
+    },
+    {
+      "id": 150934652055,
+      "name": "direct-fallback",
+      "status": "success",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T07:31:58Z",
+      "end": "2026-12-13T07:39:01Z",
+      "failed": []
+    },
+    {
+      "id": 150934652061,
+      "name": "receipt-clock",
+      "status": "failure",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T07:28:35Z",
+      "end": "2026-12-13T07:31:55Z",
+      "failed": [
+        3
+      ]
+    },
+    {
+      "id": 150934652063,
+      "name": "player-descriptors",
+      "status": "success",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T07:27:26Z",
+      "end": "2026-12-13T07:28:33Z",
+      "failed": []
+    },
+    {
+      "id": 150934652064,
+      "name": "recipient-race",
+      "status": "failure",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T07:39:43Z",
+      "end": "2026-12-13T07:41:10Z",
+      "failed": [
+        3
+      ]
+    },
+    {
+      "id": 150934652068,
+      "name": "recipient-safety (macos-26)",
+      "status": "success",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T07:41:12Z",
+      "end": "2026-12-13T07:42:39Z",
+      "failed": []
+    },
+    {
+      "id": 150934652079,
+      "name": "missing-range",
+      "status": "success",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T07:15:50Z",
+      "end": "2026-12-13T07:17:24Z",
+      "failed": []
+    },
+    {
+      "id": 150934652088,
+      "name": "board-stages",
+      "status": "success",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T07:42:41Z",
+      "end": "2026-12-13T07:44:04Z",
+      "failed": []
+    },
+    {
+      "id": 150934652097,
+      "name": "clipboard-compatibility",
+      "status": "success",
+      "labels": [
+        "macos-15"
+      ],
+      "start": "2026-12-13T05:13:45Z",
+      "end": "2026-12-13T05:14:37Z",
+      "failed": []
+    },
+    {
+      "id": 150934652100,
+      "name": "rollback",
+      "status": "success",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T07:33:48Z",
+      "end": "2026-12-13T07:34:31Z",
+      "failed": []
+    },
+    {
+      "id": 150934652103,
+      "name": "recipient-safety (macos-15)",
+      "status": "success",
+      "labels": [
+        "macos-15"
+      ],
+      "start": "2026-12-13T04:52:46Z",
+      "end": "2026-12-13T04:54:07Z",
+      "failed": []
+    },
+    {
+      "id": 150934652104,
+      "name": "board-heap",
+      "status": "failure",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T07:42:54Z",
+      "end": "2026-12-13T07:43:26Z",
+      "failed": [
+        3
+      ]
+    },
+    {
+      "id": 150934652116,
+      "name": "quit-safety",
+      "status": "success",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T07:43:29Z",
+      "end": "2026-12-13T07:47:06Z",
+      "failed": []
+    },
+    {
+      "id": 150934652121,
+      "name": "storage-release",
+      "status": "success",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T07:28:28Z",
+      "end": "2026-12-13T07:36:25Z",
+      "failed": []
+    },
+    {
+      "id": 150934652124,
+      "name": "history-roundtrip",
+      "status": "success",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T07:13:44Z",
+      "end": "2026-12-13T07:14:08Z",
+      "failed": []
+    },
+    {
+      "id": 150934652127,
+      "name": "focus-readback (role)",
+      "status": "success",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T07:39:56Z",
+      "end": "2026-12-13T07:42:31Z",
+      "failed": []
+    },
+    {
+      "id": 150934652135,
+      "name": "editor-parity",
+      "status": "success",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T07:47:52Z",
+      "end": "2026-12-13T07:49:34Z",
+      "failed": []
+    },
+    {
+      "id": 150934652137,
+      "name": "library-index",
+      "status": "success",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T07:41:54Z",
+      "end": "2026-12-13T07:42:52Z",
+      "failed": []
+    },
+    {
+      "id": 150934652138,
+      "name": "fullscreen",
+      "status": "success",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T07:23:28Z",
+      "end": "2026-12-13T07:27:24Z",
+      "failed": []
+    },
+    {
+      "id": 150934652139,
+      "name": "quit-alert",
+      "status": "success",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T07:34:34Z",
+      "end": "2026-12-13T07:39:04Z",
+      "failed": []
+    },
+    {
+      "id": 150934652149,
+      "name": "return-trials",
+      "status": "success",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T07:42:34Z",
+      "end": "2026-12-13T07:49:06Z",
+      "failed": []
+    },
+    {
+      "id": 150934652162,
+      "name": "archive",
+      "status": "success",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T07:39:03Z",
+      "end": "2026-12-13T07:39:40Z",
+      "failed": []
+    },
+    {
+      "id": 150934652166,
+      "name": "storage",
+      "status": "success",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T07:17:27Z",
+      "end": "2026-12-13T07:17:58Z",
+      "failed": []
+    },
+    {
+      "id": 150934652167,
+      "name": "focus-readback (element)",
+      "status": "failure",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T07:36:55Z",
+      "end": "2026-12-13T07:39:54Z",
+      "failed": [
+        3
+      ]
+    },
+    {
+      "id": 150934652174,
+      "name": "editor-launch",
+      "status": "success",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T07:21:18Z",
+      "end": "2026-12-13T07:23:25Z",
+      "failed": []
+    },
+    {
+      "id": 150934652194,
+      "name": "clipboard-race",
+      "status": "success",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T07:14:10Z",
+      "end": "2026-12-13T07:14:53Z",
+      "failed": []
+    },
+    {
+      "id": 150934654387,
+      "name": "popup-click (macos-15)",
+      "status": "success",
+      "labels": [
+        "macos-15"
+      ],
+      "start": "2026-12-13T05:36:59Z",
+      "end": "2026-12-13T05:37:47Z",
+      "failed": []
+    },
+    {
+      "id": 150934654390,
+      "name": "settings-reentry (macos-15)",
+      "status": "success",
+      "labels": [
+        "macos-15"
+      ],
+      "start": "2026-12-13T05:24:27Z",
+      "end": "2026-12-13T05:30:27Z",
+      "failed": []
+    },
+    {
+      "id": 150934654396,
+      "name": "settings-reentry (macos-26)",
+      "status": "success",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T07:49:10Z",
+      "end": "2026-12-13T07:56:03Z",
+      "failed": []
+    },
+    {
+      "id": 150934654402,
+      "name": "backing",
+      "status": "success",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T07:48:38Z",
+      "end": "2026-12-13T07:54:42Z",
+      "failed": []
+    },
+    {
+      "id": 150934654410,
+      "name": "settings-lifetime (macos-15)",
+      "status": "failure",
+      "labels": [
+        "macos-15"
+      ],
+      "start": "2026-12-13T05:37:50Z",
+      "end": "2026-12-13T05:47:48Z",
+      "failed": [
+        3
+      ]
+    },
+    {
+      "id": 150934654429,
+      "name": "settings-lifetime (macos-26)",
+      "status": "failure",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T07:50:18Z",
+      "end": "2026-12-13T07:59:41Z",
+      "failed": [
+        3
+      ]
+    },
+    {
+      "id": 150934654431,
+      "name": "popup-click (macos-26)",
+      "status": "success",
+      "labels": [
+        "macos-26"
+      ],
+      "start": "2026-12-13T07:49:36Z",
+      "end": "2026-12-13T07:50:17Z",
+      "failed": []
+    }
+  ]
+}

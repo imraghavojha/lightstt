@@ -1,0 +1,3 @@
+"utc","session","take","seq","event","description","before"
+"2026-01-09T12:01:54.954Z","1","26","813","pasteUnconfirmed","Paste was posted but exact insertion was not observed.","reply → deliveryClaimed → clipboardVerified → pastePosted → submitted → historySaved"
+"2026-01-09T12:02:04.605Z","1","27","818","inputStalled","Sample arrival stopped or never began.","historySaved → pasteUnconfirmed → clipboardRestored → phaseIdle → start → waiting"
