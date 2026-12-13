@@ -71,6 +71,9 @@ final class HistoryLibrary {
         || !(ProcessInfo.processInfo.environment["LIGHTTTS_TEST_AUDIO"] ?? "").isEmpty
     var url: URL {
         if let fixedFolder { return fixedFolder.appendingPathComponent("history.json") }
+        #if LIGHTTTS_EXERCISE
+            if fixture { return HostedInteraction.historyURL }
+        #endif
         let configured = UserDefaults.standard.string(forKey: "historyFolder")
         let folder =
             fixture

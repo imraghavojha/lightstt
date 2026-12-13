@@ -38,6 +38,9 @@ final class NativeCaptureDriverFactory: CaptureDriverFactory {
 @MainActor
 private final class NativeCaptureDriver: RoutedCaptureDriver {
     private var capture: AudioCapture?
+    #if LIGHTTTS_EXERCISE
+        deinit { FixtureOwnership.shared.dropped() }
+    #endif
     private let preferDirect: Bool
 
     init(preferDirect: Bool) { self.preferDirect = preferDirect }

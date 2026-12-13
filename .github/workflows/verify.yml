@@ -1,8 +1,10 @@
-name: Dictation verification
+name: Dictation checks
 on:
+  pull_request:
   push:
-    branches: [cloud/lightstt-unified-dec12, cloud/lightstt-dictation-dec12, cloud/lightstt-efficiency-dec12]
-    paths-ignore: [VERIFICATION.md, 'docs/evidence/**']
+    branches: [main]
+  workflow_call:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -48,69 +50,6 @@ jobs:
         run: LIGHTTTS_TEST_ADHOC=1 scripts/build-app.sh
       - if: always()
         run: scripts/check-format.sh
-  original-speech:
-    runs-on: macos-26
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - run: scripts/compare-default-voice.sh
-  release-pair:
-    if: contains(github.event.head_commit.message, '[measure]')
-    runs-on: macos-26
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - run: scripts/measure/run.sh
-  thread-sweep:
-    if: contains(github.event.head_commit.message, '[threads]')
-    runs-on: macos-26
-    timeout-minutes: 12
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - run: scripts/measure/threads.sh
-  fixture-control:
-    if: contains(github.event.head_commit.message, '[control]')
-    runs-on: macos-26
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - run: scripts/measure/threads.sh --fixtures
-  scratch-control:
-    if: contains(github.event.head_commit.message, '[costs]')
-    runs-on: macos-26
-    timeout-minutes: 12
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - run: scripts/measure/threads.sh --state
-  idle-control:
-    if: contains(github.event.head_commit.message, '[costs]')
-    runs-on: macos-26
-    timeout-minutes: 16
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - run: |
-          test "$(uname -m)" = arm64
-          clang -fobjc-arc -O2 -framework AppKit scripts/measure/floor.m -o "$RUNNER_TEMP/floor"
-          "$RUNNER_TEMP/floor" &
-          plain=$!
-          "$RUNNER_TEMP/floor" status &
-          status=$!
-          wait "$plain"
-          wait "$status"
   memory:
     runs-on: ubuntu-24.04
     timeout-minutes: 9
@@ -120,3 +59,11 @@ jobs:
           persist-credentials: false
       - run: scripts/verify-memory.sh
       - run: scripts/runtime-tests.sh --sanitize thread
+  viewer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: node scripts/trace/browser.js

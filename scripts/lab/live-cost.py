@@ -6,17 +6,10 @@ from pathlib import Path
 import re
 import selectors
 import subprocess
-import sys
 import time
 import tempfile
 
 assert os.environ["RUNNER_ENVIRONMENT"] == "github-hosted"
-if len(sys.argv) == 2:
-    from live_instrument import install
-
-    install(Path(sys.argv[1]))
-    sys.exit()
-
 from resources import sample, delta, rounded, report
 
 
@@ -129,14 +122,12 @@ for i, name in enumerate(plan):
             assert proof[0][0] == received and proof[0][1] * 4 == fixture.stat().st_size
             assert proof[0][4] == 1, "captured PCM differed"
     except (AssertionError, BrokenPipeError, subprocess.TimeoutExpired):
-        if not sustained:
-            raise
         errors.seek(0)
         # Only line numbers of assertions in this measurement source can
         # leave the process. Native stack text can contain other content.
         lines = re.findall(rb"InputCost\.swift:([0-9]{1,4})", errors.read(64000))
         report(
-            "sustained.fault",
+            "sustained.fault" if sustained else "live.fault",
             [
                 i,
                 len(marks),
@@ -149,7 +140,7 @@ for i, name in enumerate(plan):
         if 4 in marks:
             elapsed = marks[4] - marks[3]
             report(
-                "sustained.beforeFault",
+                "sustained.beforeFault" if sustained else "live.beforeFault",
                 [i, round(1000 * elapsed), delta(counters[3], counters[4], 60 / elapsed)],
             )
         failures.append(i)

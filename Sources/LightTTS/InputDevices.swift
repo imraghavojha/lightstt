@@ -167,3 +167,11 @@ extension InputDeviceDescriptor {
         }
     }
 }
+
+#if LIGHTTTS_EXERCISE
+extension InputCatalogue {
+    func exerciseSet(_ devices: [InputDevice], default selected: InputDevice) {
+        inventory = InputInventory(available: devices, systemDefault: selected)
+    }
+}
+#endif

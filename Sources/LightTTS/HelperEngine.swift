@@ -129,6 +129,11 @@ final class HelperEngine: TranscriptionEngine, @unchecked Sendable {
                         LaunchTrace.mark("helper-request-write-start")
                         try writeCommand(command, action: action, deadline: deadline)
                         LaunchTrace.mark("helper-request-write-end")
+                        #if LIGHTTTS_EXERCISE
+                        if action == "transcribe" {
+                            DispatchQueue.main.async { HostedInteraction.sent() }
+                        }
+                        #endif
                         let fd = output.fileHandleForReading.fileDescriptor
                         var bytes = [UInt8](repeating: 0, count: 16384)
                         while true {

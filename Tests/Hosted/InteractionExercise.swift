@@ -53,12 +53,22 @@ enum HostedInteraction {
         }
     }
 
+    nonisolated static var historyURL: URL {
+        let folder = ProcessInfo.processInfo.environment["LAB_HISTORY"]!
+        return URL(fileURLWithPath: folder, isDirectory: true).appendingPathComponent(
+            "history.json")
+    }
+
     static func exercise(_ app: AppController, menu: MenuBarController) async {
         let env = ProcessInfo.processInfo.environment
         require(
             env["GITHUB_ACTIONS"] == "true" && env["RUNNER_ENVIRONMENT"] == "github-hosted")
         require(env["LIGHTTTS_TEST_AUDIO"]?.hasSuffix("short.wav") == true)
         require(env["LIGHTTTS_TEST_PASTE"] == "1" && env["LIGHTTTS_TEST_MODEL"] == nil)
+        if env["LAB_STALL"] == "1" {
+            await DeliveryStall.run(app)
+            return
+        }
         let defaults = UserDefaults.standard
         require(!defaults.bool(forKey: "autoPaste"))
         require(defaults.bool(forKey: "keepModelLoaded"))

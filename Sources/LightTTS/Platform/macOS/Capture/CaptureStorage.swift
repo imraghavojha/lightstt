@@ -99,8 +99,19 @@ final class CaptureStorage {
         var length = mapped
         if mapped > used && munmap(start.advanced(by: used), mapped - used) == 0 { length = used }
         let size = length
+        #if LIGHTTTS_EXERCISE
+            FixtureOwnership.shared.mapped()
+        #endif
         let value = Data(
-            bytesNoCopy: start, count: bytes, deallocator: .custom { ptr, _ in munmap(ptr, size) })
+            bytesNoCopy: start, count: bytes,
+            deallocator: .custom { ptr, _ in
+                #if LIGHTTTS_EXERCISE
+                    precondition(munmap(ptr, size) == 0)
+                    FixtureOwnership.shared.unmapped()
+                #else
+                    munmap(ptr, size)
+                #endif
+            })
         // Every append above uses a whole number of native Float frames.
         return PCM16k(nativeFloats: value, signalAt: signal)!
     }

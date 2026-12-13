@@ -20,8 +20,19 @@ for name in "${names[@]}"; do
     git archive "$revision" Package.swift Sources | tar -x -C "$src"
     python3 scripts/lab/check_manifest.py "$revision" "$src"
     find "$src/Sources" -type f -exec touch {} +
-    python3 scripts/lab/live-cost.py "$src"
-    swift build -c release --product LightTTS --package-path "$src"
+    cp Tests/Hosted/InputCost.swift "$src/Sources/LightTTS/"
+    flags=()
+    if [[ $name == main ]]; then
+        # This reviewed patch applies exclusively to the pinned, immutable base.
+        git -C "$src" apply --unidiff-zero "$root/Tests/Controls/input-main.patch"
+    else
+        flags+=(-Xswiftc -DLIGHTTTS_LIVE)
+        if [[ ${SOURCE_AUDIT:-} == 1 ]]; then
+            cp Tests/Hosted/SourceCheck.swift "$src/Sources/LightTTS/"
+            flags+=(-Xswiftc -DLIGHTTTS_SOURCE_AUDIT)
+        fi
+    fi
+    swift build -c release --product LightTTS --package-path "$src" ${flags[@]+"${flags[@]}"}
     bin=$(swift build -c release --show-bin-path --package-path "$src")
     cp "$bin/LightTTS" "$tmp/$name"
 done

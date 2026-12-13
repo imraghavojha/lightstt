@@ -94,12 +94,12 @@ if len(sys.argv)==2:
             notified+=1
             onLevel(InputCost.mode=="motion" ? Float(notified%12)/12 : level)
         }''')
-    tweak('AudioCapture.swift','        InputCost.event(5, samples.count);','''        if let source {
+    tweak('AudioCapture.swift','        InputCost.event(5, samples.count)','''        if let source {
             print("LAB breakdown",source.totals+[packets,signals,notified,Int(drainCost/1000),broken ? 1:0]+source.extra)
             fflush(stdout)
         }
         precondition(!broken)
-        InputCost.event(5, samples.count);''')
+        InputCost.event(5, samples.count)''')
     tweak('AppController.swift','        Diagnostics.shared.record(.failure)',"""        if text.contains("disconnected") { print("LAB problem 1") }
         else if text.contains("delivering") { print("LAB problem 2") }
         else { print("LAB problem 3") }

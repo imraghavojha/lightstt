@@ -143,3 +143,9 @@ enum SettingsWindowSizing {
     func windowDidMiniaturize(_ notification: Notification) { didHide() }
     func windowDidDeminiaturize(_ notification: Notification) { host?.rootView = root }
 }
+
+#if LIGHTTTS_EXERCISE
+    extension SettingsWindowPresenter {
+        var exerciseWindow: NSWindow? { window }
+    }
+#endif

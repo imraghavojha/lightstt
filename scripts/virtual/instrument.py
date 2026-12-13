@@ -172,8 +172,9 @@ def install(root):
         )
     if os.getenv("RAW_AUDIT") == "1":
         shutil.copy("Tests/VirtualInput/RawAudit.swift", app)
-        patch(hal, "private let planes: UnsafePointer", "fileprivate let planes: UnsafePointer")
-        patch(hal, "private let channels: Int", "fileprivate let channels: Int")
+        block = "Platform/macOS/Capture/InputBlock.swift"
+        patch(block, "private let planes: UnsafePointer", "let planes: UnsafePointer")
+        patch(block, "private let channels: Int", "let channels: Int")
         patch(
             hal,
             "private(set) var testFrames = 0",

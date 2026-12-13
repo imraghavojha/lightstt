@@ -1,11 +1,1 @@
-Verify the integrated LightSTT candidate and seal both review builds
-
-[review-builds] [rc-suite] [v3-default-series] [v3-compare] [measure] [control] [costs]
-[roundtrip] [archive-cost] [library-index] [storage] [storage-release] [asset-probe] [model-install]
-[rotations] [quit-alert] [quit-safety] [spaces] [popup-click] [backing] [settings-lifetime] [settings-reentry]
-[hal] [stall] [live-cost] [source-audit] [sustained-input] [blocks] [listeners] [audio-drain]
-[picker] [picker-signals] [virtual-signals] [profile] [rate] [levels] [fallback] [raw-continuity]
-[virtual-speech] [session-growth] [repeat-capture] [native-player] [self-player] [player-port] [independent]
-[delivery] [focus-changes] [missing-range] [focus-readback] [return-trials] [receipt-clock]
-[recipient-race] [recipient-safety] [editors] [editor-parity] [editor-launch]
-[clipboard-race] [clipboard-compatibility] [board-heap] [board-stages] [rollback]
+model-rotations,source-audit,live-cost,block-capture,block-equivalence,trace-live,live-audio,focus-changes,raw-continuity,delivery,fullscreen,trace-witness,packet-sample,picker-signals

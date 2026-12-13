@@ -48,6 +48,9 @@ enum HelperLauncher {
         var pid: pid_t = 0
         LaunchTrace.mark("helper-spawn-start")
         try check(posix_spawn(&pid, executable.path, &actions, &attributes, &argv, &envp))
+        #if LIGHTTTS_EXERCISE
+            DispatchQueue.main.async { HostedInteraction.launches += 1 }
+        #endif
         return pid
     }
 

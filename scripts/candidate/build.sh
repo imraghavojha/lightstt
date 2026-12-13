@@ -55,6 +55,11 @@ for variant in Standard Diagnostics; do
     fi
     for file in MacOS/LightTTS Helpers/LightTTSEngine; do
         [[ -x $bundle/$file && $(lipo -archs "$bundle/$file") == arm64 ]]
+        # Stripping symbols does not remove active environment keys.
+        if LC_ALL=C grep -aEq 'LAB_(HISTORY|FAULT|STALL)|LIGHTTTS_CONTROL_PCM|SUSTAINED_PCM|SOAK_SOURCE' "$bundle/$file"; then
+            echo "Unexpected hosted test controls in $file" >&2
+            exit 1
+        fi
         copy="$scratch/$variant-${file##*/}"
         cp "$bundle/$file" "$copy"
         codesign --remove-signature "$copy"

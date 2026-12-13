@@ -3,7 +3,7 @@ set -euo pipefail
 [[ $RUNNER_ENVIRONMENT == github-hosted && $(uname -m) == arm64 ]]
 tmp=$(mktemp -d)
 git archive HEAD Sources Tests Package.swift Package.resolved | tar -xC "$tmp"
-python3 scripts/lab/spaces.py "$tmp"
+python3 scripts/hosted/spaces.py "$tmp"
 app="$tmp/Spaces.app/Contents"
 mkdir -p "$app/MacOS"
 swiftc -O -parse-as-library Tests/Hosted/SpaceReceiver.swift -o "$app/MacOS/Receiver"
@@ -18,4 +18,4 @@ cat > "$app/Info.plist" <<'PLIST'
 PLIST
 swift build -c release --product LightTTS --package-path "$tmp"
 bin="$(swift build -c release --show-bin-path --package-path "$tmp")"
-python3 scripts/lab/spaces.py "$tmp" "$bin/LightTTS"
+python3 scripts/hosted/spaces.py "$tmp" "$bin/LightTTS"

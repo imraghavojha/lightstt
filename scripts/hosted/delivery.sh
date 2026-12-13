@@ -38,12 +38,12 @@ for kind in field plain rich; do
 PLIST
     if [[ ${LAB_NO_RANGE:-} == 1 ]]; then
         if [[ $kind == plain ]]; then
-            python3 scripts/lab/no_range.py "$app/MacOS/Receiver" "$kind" "$tmp/Publisher"
+            python3 scripts/hosted/no_range.py "$app/MacOS/Receiver" "$kind" "$tmp/Publisher"
         fi
         continue
     fi
     if [[ "$kind" = plain && ${SEND_TRIALS:-0} == 1 ]]; then
-        python3 -u scripts/lab/return_trials.py "$app/MacOS/Receiver" "$kind" "$tmp/Publisher"
+        python3 -u scripts/hosted/return_trials.py "$app/MacOS/Receiver" "$kind" "$tmp/Publisher"
     fi
     modes=(action keys)
     if [[ "$kind" = plain ]]; then modes+=(drop corrupt late); fi

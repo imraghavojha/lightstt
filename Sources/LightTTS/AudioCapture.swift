@@ -45,6 +45,11 @@ final class AudioCapture: @unchecked Sendable {
                     do { try file.read(into: buffer, frameCount: 1024) } catch { return }
                     guard buffer.frameLength > 0, let data = buffer.floatChannelData?[0] else { return }
                     self.append(UnsafeBufferPointer(start: data, count: Int(buffer.frameLength)))
+                    #if LIGHTTTS_EXERCISE
+                    if file.framePosition == file.length {
+                        DispatchQueue.main.async { HostedInteraction.ended += 1 }
+                    }
+                    #endif
                     Thread.sleep(forTimeInterval: Double(buffer.frameLength) / 16000)
                 }
             }
@@ -86,6 +91,9 @@ final class AudioCapture: @unchecked Sendable {
         }
         guard isActive else { throw CancellationError() }
         try unit.start()
+        #if LIGHTTTS_LIVE
+        InputCost.checkDevice(unit.device)
+        #endif
         guard isActive, unit.healthy, InputDevice.matches(unit.device, expected: expected, attempt: attempt) else {
             throw SpeechError.audio("The active microphone does not match the selection.")
         }
@@ -202,7 +210,16 @@ final class AudioCapture: @unchecked Sendable {
             Diagnostics.shared.record(.conversionFailure, attempt: attempt)
             lock.withLock { broken = true }
         }
+        #if LIGHTTTS_LIVE
+        InputCost.event(5, samples.count)
+        #endif
         let result = samples.take()
+        #if LIGHTTTS_LIVE
+        result.withSamples(InputCost.proof)
+        #endif
+        #if LIGHTTTS_SOURCE_AUDIT
+        source?.verify(result)
+        #endif
         stream = nil
         LaunchTrace.mark("capture-stop-end")
         return result

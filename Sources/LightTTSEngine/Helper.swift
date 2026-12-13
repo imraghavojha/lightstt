@@ -141,6 +141,9 @@ import LightTTSInference
                         throw SpeechError.audio("Missing PCM data")
                     }
                     trace("helper-pcm-read-end")
+                    #if LIGHTTTS_EXERCISE
+                        try HelperFault.check(samples)
+                    #endif
                     response.readUS = elapsed(reading)
                     let inference = start()
                     defer { response.inferenceUS = elapsed(inference) }

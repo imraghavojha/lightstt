@@ -235,7 +235,11 @@ import Darwin
         }
         #endif
         live.start(current, deviceUID: InputSelection.current, permission: {
+            #if LIGHTTTS_LIVE
+            AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+            #else
             await AVCaptureDevice.requestAccess(for: .audio)
+            #endif
         }, options: Self.duckingOptions) { [weak self] in self?.handleInput($0) }
     }
 
@@ -361,10 +365,15 @@ import Darwin
     private func process(_ current: Int, context: RecordingLifecycle.Capture, request: ModelSession.Request?, focus stopFocus: FocusTicket,
         inputName: String, processingStart: TimeInterval, rawSamples: PCM16k, timingGap: InputClock.Interval) {
         let owner = stopFocus.receipt.attempt
+        #if LIGHTTTS_EXERCISE
+        let audioForHistory = rawSamples
+        #else
+        let audioForHistory = self.isTestAudio ? nil : rawSamples
+        #endif
         let take = StoppedTake(
             request: request, focus: stopFocus, autoPaste: context.autoPaste, inputName: inputName,
             started: context.started, processingStart: processingStart, samples: rawSamples,
-            archiveAudio: self.isTestAudio ? nil : rawSamples, timingGap: timingGap
+            archiveAudio: audioForHistory, timingGap: timingGap
         ) { [weak self] in self?.recordings.commit($0, audio: $1, owner: owner) }
         let fixture = isTestAudio && ProcessInfo.processInfo.environment["LIGHTTTS_TEST_PASTE"] != "1"
         processor.submit(take, for: current, fixtureOnly: fixture) { [weak self] result in
@@ -503,3 +512,11 @@ import Darwin
     }
 
 }
+
+#if LIGHTTTS_EXERCISE
+extension AppController {
+    func exerciseRefresh() { modelSession.warmOnAC() }
+    var exerciseWarming: String? { modelSession.engine.snapshot.warming?.modelID }
+    var exerciseLoaded: String? { modelSession.engine.snapshot.loaded?.modelID }
+}
+#endif

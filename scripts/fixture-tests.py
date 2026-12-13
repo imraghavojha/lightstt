@@ -9,9 +9,9 @@ import sys
 import tempfile
 from unittest.mock import patch
 
-from lab import calibration, live_instrument
+from lab import calibration
 from lab.measurements import require_completion
-from virtual import instrument, packet_trace
+from virtual import instrument
 
 BASE = "6090f82c45e584e778ac696627fb43e2e1238eeb"
 FLAGS = (
@@ -26,10 +26,10 @@ FLAGS = (
 )
 
 
-def parse(root):
+def parse(root, *flags):
     sources = list((root / "Sources/LightTTS").rglob("*.swift"))
     assert len(sources) > 25
-    subprocess.run(["swiftc", "-frontend", "-parse", *sources], check=True, timeout=30)
+    subprocess.run(["swiftc", "-frontend", "-parse", *flags, *sources], check=True, timeout=30)
 
 
 def prepare(root, kind, options):
@@ -115,7 +115,7 @@ def check():
         board = data / "board"
         board.mkdir()
         subprocess.run(
-            [sys.executable, "scripts/lab/prepare_clipboard.py", board], check=True, timeout=30
+            [sys.executable, "scripts/hosted/prepare_clipboard.py", board], check=True, timeout=30
         )
         prepared = (board / "ClipboardSession.swift").read_text()
         assert "board.pasteboardItems" not in prepared and prepared.count("ClipboardRace.items") == 2
@@ -189,15 +189,56 @@ def check():
         latest = Path("Sources")
         for options in [[], ["PROFILE"], ["PROFILE", "RATE"], ["LEVELS"], ["DUAL"], ["RAW_AUDIT"]]:
             prepare(copy(latest), instrument, options)
-        for sources in [latest, prior]:
-            for options in [[], ["LAB_SUSTAINED"]]:
-                prepare(copy(sources), live_instrument, options)
-        prepare(copy(latest), live_instrument, ["LAB_SUSTAINED", "SOURCE_AUDIT"])
-        root = copy(latest)
-        packet_trace.install(root)
+        # Original main is immutable. The one historical patch must apply to those
+        # exact sources. Current observers are typed and compiled in the Mac jobs.
+        root = copy(prior)
+        subprocess.run(
+            [
+                "git",
+                "apply",
+                "--no-index",
+                "--unidiff-zero",
+                Path("Tests/Controls/input-main.patch").resolve(),
+            ],
+            check=True,
+            cwd=root,
+            timeout=30,
+        )
+        shutil.copy("Tests/Hosted/InputCost.swift", root / "Sources/LightTTS")
+        assert (
+            "await AVCaptureDevice.requestAccess"
+            not in (root / "Sources/LightTTS/AppController.swift").read_text()
+        )
         parse(root)
+        for live, audit in [(True, False), (True, True), (False, True)]:
+            root = copy(latest)
+            flags = []
+            if live:
+                shutil.copy("Tests/Hosted/InputCost.swift", root / "Sources/LightTTS")
+                flags.append("-DLIGHTTTS_LIVE")
+            if audit:
+                shutil.copy("Tests/Hosted/SourceCheck.swift", root / "Sources/LightTTS")
+                flags.append("-DLIGHTTTS_SOURCE_AUDIT")
+            parse(root, *flags)
+        root = copy(latest)
+        for source in ["InteractionExercise.swift", "DeliveryStall.swift"]:
+            shutil.copy(Path("Tests/Hosted") / source, root / "Sources/LightTTS")
+        parse(root, "-DLIGHTTTS_EXERCISE")
+        subprocess.run(
+            [
+                "swiftc",
+                "-frontend",
+                "-parse",
+                "-DLIGHTTTS_EXERCISE",
+                root / "Sources/LightTTSEngine/Helper.swift",
+                "Tests/Hosted/HelperFault.swift",
+            ],
+            check=True,
+            timeout=30,
+        )
+
         routes = copy(latest)
-        subprocess.run([sys.executable, "scripts/lab/routes.py", routes], check=True, timeout=30)
+        subprocess.run([sys.executable, "scripts/hosted/routes.py", routes], check=True, timeout=30)
         parse(routes)
         observer = data / "census"
         root = observer / "source"
@@ -233,21 +274,24 @@ def check():
 
         # The rendering, simultaneous key and stalled-drain probes have
         # their own source anchors in addition to the normal capture probes.
-        for script in ["spaces.py", "capture-stress.py", "profile-blocks.py"]:
+        for script in [
+            "hosted/spaces.py",
+            "hosted/capture-stress.py",
+            "lab/profile-blocks.py",
+            "lab/observe.py",
+        ]:
             root = copy(latest)
-            if script == "profile-blocks.py":
-                prepare(root, live_instrument, [])
-            subprocess.run([sys.executable, Path("scripts/lab") / script, root], check=True, timeout=30)
-            parse(root)
-        for script in ["install_exercise.py", "observe.py"]:
-            root = copy(latest)
+            flags = []
+            if script == "lab/profile-blocks.py":
+                shutil.copy("Tests/Hosted/InputCost.swift", root / "Sources/LightTTS")
+                flags.append("-DLIGHTTTS_LIVE")
             subprocess.run(
-                [sys.executable, Path("scripts/lab") / script, root],
+                [sys.executable, Path("scripts") / script, root],
                 env=dict(os.environ, LAB_VISIBLE="0"),
                 check=True,
                 timeout=30,
             )
-            parse(root)
+            parse(root, *flags)
         root = copy(latest)
         subprocess.run([sys.executable, "scripts/settings/control.py", root], check=True, timeout=30)
         parse(root)

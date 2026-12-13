@@ -1,0 +1,23 @@
+diff --git a/Sources/LightTTS/AppController.swift b/Sources/LightTTS/AppController.swift
+index 7aac77a..697d889 100644
+--- a/Sources/LightTTS/AppController.swift
++++ b/Sources/LightTTS/AppController.swift
+@@ -339 +339 @@ import IOKit.ps
+-            if isTestAudio { allowed = true } else { allowed = await AVCaptureDevice.requestAccess(for: .audio) }
++            if isTestAudio { allowed = true } else { allowed = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized }
+diff --git a/Sources/LightTTS/AudioCapture.swift b/Sources/LightTTS/AudioCapture.swift
+index 950231a..9e4a7a3 100644
+--- a/Sources/LightTTS/AudioCapture.swift
++++ b/Sources/LightTTS/AudioCapture.swift
+@@ -46 +46 @@ final class AudioCapture {
+-            try engine.start()
++            try engine.start(); InputCost.verify(engine.inputNode.audioUnit)
+@@ -67 +67 @@ final class AudioCapture {
+-        lock.lock(); active = false; let result = samples; lock.unlock()
++        lock.lock(); active = false; InputCost.event(5, samples.count); let result = samples; lock.unlock(); result.withUnsafeBufferPointer(InputCost.proof)
+diff --git a/Sources/LightTTS/LightTTSApp.swift b/Sources/LightTTS/LightTTSApp.swift
+index 80a7239..a4d71c4 100644
+--- a/Sources/LightTTS/LightTTSApp.swift
++++ b/Sources/LightTTS/LightTTSApp.swift
+@@ -57,0 +58 @@ import Foundation
++            if let controller { Task { @MainActor in await InputCost.run(controller) } }

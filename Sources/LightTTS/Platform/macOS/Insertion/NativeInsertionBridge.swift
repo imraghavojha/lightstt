@@ -12,6 +12,9 @@ struct NativeFocusCapture: FocusCapturing {
         }
     }
     func captureAtStop() -> FocusTicket {
+        #if LIGHTTTS_EXERCISE
+            if DeliveryStall.armed { return DeliveryStall.ticket() }
+        #endif
         let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
         let receipt = ClipboardSession.shared.receipt()
         Diagnostics.shared.trace(.focusLookup, attempt: receipt.attempt)

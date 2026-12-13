@@ -4,33 +4,19 @@ set -euo pipefail
 root=$PWD
 tmp=$(mktemp -d)
 base=6090f82c45e584e778ac696627fb43e2e1238eeb
-verification=886c66ec04aaa6634c20a275f1dae2ed187683f4
 previous=b2012aa8b7b4486831ee4e6dcfe49cc6db526b74
-export LAB_CLOSE=true LAB_DIAGNOSTICS=0
+export LAB_VISIBLE=1 LAB_CLOSE=false LAB_DIAGNOSTICS=0
 journal="$HOME/Library/Application Support/LightTTS-Local-Traces"
 [[ ! -e "$journal" && ! -L "$journal" ]]
 case "$1" in
-    confirmation) names=(main candidate); revisions=("$base" HEAD); export LAB_VISIBLE=1 LAB_CLOSE=false ;;
-    default-series) names=(main candidate); revisions=("$base" HEAD); export LAB_VISIBLE=1 LAB_SERIES=2 LAB_CLOSE=false ;;
-    diagnostic-series) names=(main candidate); revisions=("$base" HEAD); export LAB_VISIBLE=1 LAB_SERIES=2 LAB_CLOSE=false LAB_DIAGNOSTICS=1 ;;
-    overhead-series) names=(twin candidate); revisions=(HEAD HEAD); export LAB_VISIBLE=1 LAB_SERIES=2 LAB_CLOSE=false LAB_DIAGNOSTICS=1 ;;
-    trace-witness) names=(twin candidate); revisions=(HEAD HEAD); export LAB_VISIBLE=1 LAB_CLOSE=false LAB_DIAGNOSTICS=1 LAB_WITNESS=1 ;;
-    series) names=(main candidate); revisions=("$base" HEAD); export LAB_VISIBLE=1 LAB_SERIES=2 ;;
-    flip) names=(candidate main); revisions=(HEAD "$base"); export LAB_VISIBLE=1 ;;
-    watchdog) names=(candidate); revisions=(HEAD); export LAB_ORIGINAL_PACING=1 ;;
-    verification) names=(verification candidate); revisions=("$verification" HEAD); export LAB_VISIBLE=1 ;;
-    equal) names=(twin candidate); revisions=(HEAD HEAD); export LAB_VISIBLE=1 ;;
-    visible) names=(main candidate); revisions=("$base" HEAD); export LAB_VISIBLE=1 ;;
-    compare) names=(candidate previous); revisions=(HEAD "$previous"); export LAB_VISIBLE=1 ;;
-    legacy) names=(main verification previous); revisions=("$base" "$verification" "$previous") ;;
-    pair) names=(main candidate); revisions=("$base" HEAD) ;;
-    reverse) names=(candidate main); revisions=(HEAD "$base") ;;
-    previous) names=(previous candidate); revisions=("$previous" HEAD) ;;
+    default-series) names=(main candidate); revisions=("$base" HEAD); export LAB_SERIES=2 ;;
+    diagnostic-series) names=(main candidate); revisions=("$base" HEAD); export LAB_SERIES=2 LAB_DIAGNOSTICS=1 ;;
+    overhead-series) names=(twin candidate); revisions=(HEAD HEAD); export LAB_SERIES=2 LAB_DIAGNOSTICS=1 ;;
+    trace-witness) names=(twin candidate); revisions=(HEAD HEAD); export LAB_WITNESS=1 LAB_DIAGNOSTICS=1 ;;
+    compare) names=(candidate previous); revisions=(HEAD "$previous"); export LAB_CLOSE=true ;;
     *) exit 2 ;;
 esac
-if [[ ${LAB_VISIBLE:-} == 1 ]]; then
-    scripts/lab/receiver.sh "$tmp"
-fi
+scripts/lab/receiver.sh "$tmp"
 src="$tmp/source"
 git worktree add --detach "$src" "$base"
 clang -O2 -fobjc-arc -dynamiclib -framework AppKit -framework QuartzCore \
@@ -82,13 +68,9 @@ for i in "${!names[@]}"; do
     /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $domain" "$app/Contents/Info.plist"
     codesign --force --deep --sign - "$app"
     codesign --verify --deep --strict "$app"
-    if [[ ${LAB_VISIBLE:-} == 1 ]]; then
-        defaults write "$domain" autoPaste -bool true
-        defaults write "$domain" restoreClipboard -bool true
-        defaults write "$domain" sendOnShift -bool false
-    else
-        defaults write "$domain" autoPaste -bool false
-    fi
+    defaults write "$domain" autoPaste -bool true
+    defaults write "$domain" restoreClipboard -bool true
+    defaults write "$domain" sendOnShift -bool false
     defaults write "$domain" closeAfterTranscription -bool "$LAB_CLOSE"
     defaults write "$domain" recordingWindow -string Mini
     defaults write "$domain" soundEffects -string Off
@@ -124,13 +106,9 @@ if [[ $LAB_DIAGNOSTICS == 1 ]]; then
 else
     [[ ! -e "$journal" && ! -L "$journal" ]]
 fi
-if [[ ${LAB_VISIBLE:-} == 1 ]]; then
-    for file in "${files[@]}"; do
-        python3 "$root/scripts/lab/report_test.py" "$file"
-    done
-    python3 "$root/scripts/lab/report.py" --require-manifest "${files[@]}" >> "$GITHUB_STEP_SUMMARY"
-fi
-if [[ "$1" == legacy ]]; then
-    # Independent original pacing regression, intentionally fails on an aborted recording.
-    LAB_ORIGINAL_PACING=1 python3 -u "$root/scripts/lab/releases.py" main
-fi
+for file in "${files[@]}"; do
+    python3 "$root/scripts/lab/report_test.py" "$file"
+done
+policy=--require-manifest
+if [[ ${names[0]} == main ]]; then policy=--require-targets; fi
+python3 "$root/scripts/lab/report.py" "$policy" "${files[@]}" >> "$GITHUB_STEP_SUMMARY"

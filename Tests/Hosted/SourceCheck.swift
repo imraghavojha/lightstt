@@ -10,6 +10,7 @@ final class SourceCheck {
     static let compareBackends = ProcessInfo.processInfo.environment["PACKET_PAIR"] == "1"
     private static var requests = 0
     static func chooseDirect() -> Bool {
+        guard getenv("TEST_UNIT") == nil else { return false }
         guard compareBackends else { return true }
         defer { requests += 1 }
         return requests % 4 == 0 || requests % 4 == 3
@@ -125,6 +126,10 @@ final class SourceCheck {
                 direct ? 1 : 0, packets, count, minPacket, maxPacket, blank, gaps, largest,
                 firstGap, gap, exact ? 1 : 0,
             ] + report
+        if ProcessInfo.processInfo.environment["SOAK_SOURCE"] == "1" {
+            FileHandle.standardError.write(Data("\nPACKET \(values + timings)\n".utf8))
+            return
+        }
         print("LAB source", values)
         fflush(stdout)
     }

@@ -38,6 +38,15 @@ private final class RenderBody: SyntaxVisitor {
     var found = Set<String>()
     var violations = Set<String>()
 
+    // The raw packet observer is compiled only into a disposable audit binary.
+    // Any alternate clause or compound condition must still be inspected.
+    override func visit(_ node: IfConfigDeclSyntax) -> SyntaxVisitorContinueKind {
+        guard node.clauses.count == 1, let condition = node.clauses.first?.condition,
+            tokens(condition) == "LIGHTTTS_SOURCE_AUDIT"
+        else { return .visitChildren }
+        return .skipChildren
+    }
+
     override func visit(_ call: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
         let name = tokens(call.calledExpression)
         found.insert(name)
@@ -126,7 +135,7 @@ private final class Boundaries: SyntaxVisitor {
 private let base = "Sources/LightTTS"
 private let native = base + "/Platform/macOS/Capture/"
 private let sources = try [
-    native + "HALInput.swift", native + "DeviceInput.swift",
+    native + "HALInput.swift", native + "InputBlock.swift", native + "DeviceInput.swift",
     base + "Runtime/Capture/InputClock.swift",
     base + "Runtime/Capture/CapturePackets.swift", base + "Runtime/Support/Diagnostics.swift",
 ].map { try String(contentsOfFile: $0, encoding: .utf8) }
@@ -143,6 +152,16 @@ print(
 )
 
 for (before, after, reason) in [
+    (
+        "var publish = false",
+        "#if LIGHTTTS_SOURCE_AUDIT\n#else\nTask { }\n#endif\nvar publish = false",
+        "InputRender.append Task"
+    ),
+    (
+        "var publish = false",
+        "#if LIGHTTTS_SOURCE_AUDIT || !LIGHTTTS_SOURCE_AUDIT\nTask { }\n#endif\nvar publish = false",
+        "InputRender.append Task"
+    ),
     ("var publish = false", "Task { }; var publish = false", "InputRender.append Task"),
     (
         "var publish = false", "logger /* test */ .record(); var publish = false",

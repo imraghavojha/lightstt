@@ -3,7 +3,7 @@ set -euo pipefail
 [[ $RUNNER_ENVIRONMENT == github-hosted && $GITHUB_ACTIONS == true && $(uname -m) == arm64 ]]
 [[ $(sysctl -n hw.model) == VirtualMac* ]]
 tmp=$(mktemp -d)
-python3 scripts/lab/prepare_clipboard.py "$tmp"
+python3 scripts/hosted/prepare_clipboard.py "$tmp"
 swiftc -O -parse-as-library -module-name LightTTSRuntime -emit-module -emit-library \
   $(find "$tmp"/LightTTSRuntime -name '*.swift') \
   -emit-module-path "$tmp/LightTTSRuntime.swiftmodule" -o "$tmp/libLightTTSRuntime.dylib"

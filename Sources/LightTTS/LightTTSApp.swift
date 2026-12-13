@@ -120,6 +120,13 @@ import Foundation
         app.delegate = delegate
         controller.onCatalogReady = { [weak delegate, weak controller] in
             delegate?.catalogDidLoad()
+            #if LIGHTTTS_EXERCISE
+                if let controller {
+                    Task { @MainActor in await HostedInteraction.exercise(controller, menu: menu) }
+                }
+            #elseif LIGHTTTS_LIVE
+                if let controller { Task { @MainActor in await InputCost.run(controller) } }
+            #endif
             if ProcessInfo.processInfo.environment["LIGHTTTS_TEST_AUDIO"] != nil
                 && ProcessInfo.processInfo.environment["LIGHTTTS_TEST_AUTOSTART"] == "1"
             {

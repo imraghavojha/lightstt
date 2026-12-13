@@ -13,7 +13,16 @@ scripts/lab/receiver.sh "$tmp" --live
 VIRTUAL_RUNNER=yes "$tmp/Receipt.app/Contents/MacOS/Receipt" --preflight
 clang -O2 -fobjc-arc -dynamiclib -framework Foundation scripts/lab/resources.m scripts/virtual/lifetime.c -o "$tmp/resources.dylib"
 app="$tmp/LightTTS.app"
-LIGHTTTS_APP_OUTPUT="$app" LIGHTTTS_TEST_ADHOC=1 scripts/build-app.sh
+if [[ ${SOAK_SOURCE:-} == 1 ]]; then
+    # Explicit instrumentation for the optional packet audit only.
+    export SUSTAINED_PCM="$tmp/signal.pcm"
+    src=$(mktemp -d)
+    git archive HEAD | tar -x -C "$src"
+    cp Tests/Hosted/SourceCheck.swift "$src/Sources/LightTTS/"
+    LIGHTTTS_APP_OUTPUT="$app" LIGHTTTS_TEST_ADHOC=1 "$src/scripts/build-app.sh" -Xswiftc -DLIGHTTTS_SOURCE_AUDIT
+else
+    LIGHTTTS_APP_OUTPUT="$app" LIGHTTTS_TEST_ADHOC=1 scripts/build-app.sh
+fi
 codesign --verify --deep --strict "$app"
 domain=com.lighttts.app
 mkdir "$tmp/history"

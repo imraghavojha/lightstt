@@ -168,3 +168,13 @@ import LightTTSCore
         settings.present()
     }
 }
+
+#if LIGHTTTS_EXERCISE
+extension MenuBarController {
+    var exerciseWindow: NSWindow? { settings.exerciseWindow }
+    func exerciseMenu() -> NSMenu {
+        menuNeedsUpdate(menu)
+        return menu
+    }
+}
+#endif

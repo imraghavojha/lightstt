@@ -1,34 +1,68 @@
-name: Review packages
+name: Mac review
 on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: "full, group names or exact checks separated by commas"
+        required: true
+        type: string
+        default: benchmarks
+  # GitHub cannot dispatch a workflow until it exists on the default branch.
+  # A deliberate edit to this file also lets a fork request its first review.
   push:
-    branches: [cloud/lightstt-unified-dec12]
-    paths-ignore: [VERIFICATION.md, 'docs/evidence/**']
+    branches-ignore: [main]
+    paths: [scripts/candidate/review.txt]
 permissions:
   contents: read
 jobs:
-  viewer:
+  plan:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+      full: ${{ steps.select.outputs.full }}
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - run: python3 scripts/candidate/audit_test.py
-      - run: node scripts/trace/test.js
-      - run: node scripts/trace/browser.js
+      - id: select
+        env:
+          SUITE: ${{ inputs.suite }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then SUITE=$(cat scripts/candidate/review.txt); fi
+          test -n "$SUITE"
+          python3 scripts/candidate/apple.py --matrix "$SUITE" > "$RUNNER_TEMP/matrix"
+          echo "matrix=$(cat "$RUNNER_TEMP/matrix")" >> "$GITHUB_OUTPUT"
+          if [[ "$SUITE" == full ]]; then echo "full=true" >> "$GITHUB_OUTPUT"; fi
+  core:
+    needs: plan
+    if: github.event_name == 'push' || needs.plan.outputs.full == 'true'
+    uses: ./.github/workflows/verify.yml
+  mac:
+    name: ${{ matrix.name }}
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ matrix.minutes }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - env:
+          CHECK: ${{ matrix.name }}
+        run: python3 -u scripts/candidate/apple.py --run "$CHECK"
   packaging:
-    if: contains(github.event.head_commit.message, '[rc-smoke]') || contains(github.event.head_commit.message, '[review-builds]')
+    needs: plan
+    if: needs.plan.outputs.full == 'true'
     runs-on: macos-26
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - if: contains(github.event.head_commit.message, '[review-builds]')
-        name: Check the complete review plan is requested
-        run: |
-          git log -1 --format=format:%B | diff -u scripts/candidate/review.txt -
-          python3 scripts/candidate/audit.py --plan
       - name: Package optimized executables and check signatures after extraction
         run: |
           test "$(uname -m)" = arm64
@@ -43,29 +77,25 @@ jobs:
           swiftc -parse-as-library scripts/candidate/Quit.swift -o "$RUNNER_TEMP/quit"
           python3 scripts/candidate/smoke.py "$RUNNER_TEMP/out"
           node scripts/trace/test.js "$HOME/Library/Application Support/LightTTS-Local-Traces/local-0.jsonl"
-      - if: contains(github.event.head_commit.message, '[review-builds]')
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: LightTTS-Standard-arm64-${{ github.sha }}
           path: ${{ runner.temp }}/out/Standard/
           if-no-files-found: error
           compression-level: 0
           retention-days: 21
-      - if: contains(github.event.head_commit.message, '[review-builds]')
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: LightTTS-Diagnostics-arm64-${{ github.sha }}
           path: ${{ runner.temp }}/out/Diagnostics/
           if-no-files-found: error
           compression-level: 0
           retention-days: 21
-      - if: contains(github.event.head_commit.message, '[review-builds]')
-        uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v5
         with:
           pattern: LightTTS-*-arm64-${{ github.sha }}
           path: ${{ runner.temp }}/received
-      - if: contains(github.event.head_commit.message, '[review-builds]')
-        name: Compare the downloaded artifacts to the tested packages
+      - name: Compare the downloaded artifacts to the tested packages
         run: |
           for variant in Standard Diagnostics; do
             received="$RUNNER_TEMP/received/LightTTS-$variant-arm64-$GITHUB_SHA"
