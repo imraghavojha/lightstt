@@ -48,6 +48,11 @@ func report(_ label: String, _ values: [Int]) {
 #if LOCAL_PORT
     // Local descriptor round trips never invoke event.sendEvent or the system
     // Automation service. System authorization has its own, separate live job.
+    // The test hook runs on the serialized player queue, just after
+    // validating the identity of the process the command would address.
+    enum AddressLookup {
+        static var interrupt: ((String, PlayerIntentTracker, String) -> Void)?
+    }
     struct LocalPort: PlayerEventTransport {
         func authorized(_ identifier: String) -> Bool { identifier == Bundle.main.bundleIdentifier }
         func exchange(_ event: NSAppleEventDescriptor) -> NSAppleEventDescriptor? {
@@ -120,7 +125,7 @@ enum Observe {
         var errors = 0
         for code: Character in [
             "a", "d", "p", "u", "t", "s", "r", "e", "i", "j", "n", "v", "z", "m", "k", "b", "c",
-            "w", "o", "h", "g", "y", "a",
+            "w", "o", "h", "g", "y", "x", "a",
         ] {
             var paused = 0
             var resumed = 0
@@ -150,7 +155,7 @@ enum Observe {
             let changed = !expectedFailure && !["p", "o", "h"].contains(code)
             let shouldResume =
                 changed
-                && !["u", "t", "s", "v", "z", "m", "k", "b", "c", "w", "g", "y"].contains(code)
+                && !["u", "t", "s", "v", "z", "m", "k", "b", "c", "w", "g", "y", "x"].contains(code)
             let paired = code == "a" ? processes - 1 : 0
             let requested = shouldResume ? 1 : 0
             let restored = shouldResume && code != "j" ? 1 : 0
@@ -170,6 +175,85 @@ enum Observe {
             report(name, counts + active + end + other + otherEnd)
             if !ok { errors += 1 }
         }
+        // The first Stop is still queued when the next Start arrives.
+        // Simulate a Play between takes, then a manual pause during
+        // track lookup. The player sends no notifications on either edge.
+        for replacement in [false, true] {
+            first.command("n")
+            second.command("p")
+            gate.setOperation(gate.start())
+            try session.begin()
+            let held = first.command("?")
+            let stopped = gate.stop()
+            let next = gate.start()
+            gate.setOperation(stopped)
+            session.end()
+            let deferred = first.command("?")
+            first.command("o")
+            if replacement { first.command("v") }
+            gate.setOperation(next)
+            try session.begin()
+            let user = first.command("?")
+            gate.setOperation(gate.stop())
+            session.end()
+            session.end()
+            let end = first.command("?")
+            let ok =
+                held[0] == 0 && held[1] == 1 && deferred[2] == 0
+                && user[0] == 0 && user[1] == 0 && end[0] == 0
+                && end[1] == 0 && end[2] == 0 && end[4] == 0
+            report("handoff", [ok ? 1 : 0, replacement ? 1 : 0] + held + deferred + user + end)
+            if !ok { errors += 1 }
+        }
+        #if LOCAL_PORT
+            for trial in 0..<3 {
+                first.command("n")
+                let control = MediaGate()
+                let driver = IndependentPlayers(running: AutomationPlayers.runningBundles) {
+                    bundle in
+                    let app = SystemPlayerController(transport: LocalPort(), only: bundle)
+                    return PlayerMediaController(players: app, gate: control)
+                }
+                let direct = MediaPauseSession(controller: driver)
+                var next: Int?
+                var interrupted = 0
+                AddressLookup.interrupt = { command, intent, bundle in
+                    guard command == (trial == 0 ? "Paus" : "Play") else { return }
+                    interrupted += 1
+                    AddressLookup.interrupt = nil
+                    switch trial {
+                    case 0: control.stop()
+                    case 1: next = control.start()
+                    default:
+                        // The user plays and then pauses again on the same track.
+                        first.command("u")
+                        intent.playbackChanged(bundle: bundle, state: "playing")
+                        intent.playbackChanged(bundle: bundle, state: "paused")
+                    }
+                }
+                control.setOperation(control.start())
+                try? direct.begin()
+                if trial != 0 { control.setOperation(control.stop()) }
+                direct.end()
+                let interim = first.command("?")
+                if let next {
+                    control.setOperation(next)
+                    try direct.begin()
+                    control.setOperation(control.stop())
+                    direct.end()
+                }
+                direct.end()
+                let final = first.command("?")
+                let expected = trial == 0 ? [1, 0, 0] : [0, 1, 0]
+                let restored = trial == 1 ? [1, 1, 1] : expected
+                let ok =
+                    interrupted == 1 && interim.prefix(3).elementsEqual(expected)
+                    && final.prefix(3).elementsEqual(restored) && final[4] == 0
+                report("address", [trial, interrupted, ok ? 1 : 0] + interim + final)
+                if !ok { errors += 1 }
+                AddressLookup.interrupt = nil
+            }
+        #endif
         return errors == 0 ? 0 : 43
     }
     static func main() {

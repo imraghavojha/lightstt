@@ -7,8 +7,21 @@ tmp=$(mktemp -d)
 swiftc -O -parse-as-library -module-name LightTTSRuntime -emit-module -emit-library \
   $(find Sources/LightTTSRuntime -name '*.swift') \
   -emit-module-path "$tmp/LightTTSRuntime.swiftmodule" -o "$tmp/libLightTTSRuntime.dylib"
+target=Sources/LightTTS/FocusTarget.swift
+if [[ ${LAB_NO_RANGE:-} == 1 ]]; then
+    [[ $(sysctl -n hw.model) == VirtualMac* ]]
+    python3 - "$target" "$tmp/FocusTarget.swift" <<'PY'
+import sys
+from pathlib import Path
+code = Path(sys.argv[1]).read_text()
+anchor = "stopDisposition == .editable ? element.flatMap(AccessibilityReadback.snapshot) : nil"
+assert code.count(anchor) == 1
+Path(sys.argv[2]).write_text(code.replace(anchor, "Optional<PasteReadback>.none"))
+PY
+    target="$tmp/FocusTarget.swift"
+fi
 swiftc -O -parse-as-library -L "$tmp" -I "$tmp" -lLightTTSRuntime -Xlinker -rpath -Xlinker "$tmp" \
-  Sources/LightTTS/Platform/macOS/Insertion/*.swift Sources/LightTTS/FocusTarget.swift \
+  Sources/LightTTS/Platform/macOS/Insertion/*.swift "$target" \
   Tests/Hosted/PasteExercise.swift -o "$tmp/Publisher"
 for kind in field plain rich; do
     app="$tmp/$kind.app/Contents"
@@ -23,9 +36,18 @@ for kind in field plain rich; do
 <key>CFBundlePackageType</key><string>APPL</string>
 </dict></plist>
 PLIST
+    if [[ ${LAB_NO_RANGE:-} == 1 ]]; then
+        if [[ $kind == plain ]]; then
+            python3 scripts/lab/no_range.py "$app/MacOS/Receiver" "$kind" "$tmp/Publisher"
+        fi
+        continue
+    fi
+    if [[ "$kind" = plain && ${SEND_TRIALS:-0} == 1 ]]; then
+        python3 -u scripts/lab/return_trials.py "$app/MacOS/Receiver" "$kind" "$tmp/Publisher"
+    fi
     modes=(action keys)
     if [[ "$kind" = plain ]]; then modes+=(drop corrupt late); fi
-    if [[ "$kind" = plain ]]; then modes+=(sendnormal sendlate senddrop sendcorrupt sendcancel sendslow); fi
+    if [[ "$kind" = plain ]]; then modes+=(sendnormal sendlate sendlater senddrop sendcorrupt sendcancel sendslow); fi
     for mode in "${modes[@]}"; do
     LAB_PASTE="$mode" python3 - "$app/MacOS/Receiver" "$kind" "$tmp/Publisher" <<'PY'
 import json, re, subprocess, sys, os
@@ -43,7 +65,7 @@ assert out.returncode == 0, f'paste experiment status {out.returncode}'
 n = 4 if sys.argv[2]=='field' else 5
 mode = os.environ['LAB_PASTE']
 if mode.startswith('send'):
-    valid = int(mode in ('sendnormal','sendlate'))
+    valid = int(mode in ('sendnormal','sendlate','sendlater'))
     observed = int(mode not in ('senddrop','sendcorrupt'))
     assert facts['paste.return'] == [1,valid,valid]
     assert evidence == [[0,1,observed,1-observed,1]]
@@ -60,6 +82,7 @@ else:
 PY
     done
 done
+if [[ ${LAB_NO_RANGE:-} == 1 ]]; then exit 0; fi
 LAB_PASTE=queued python3 - "$tmp/plain.app/Contents/MacOS/Receiver" plain "$tmp/Publisher" <<'PY'
 import json, os, re, subprocess, sys
 failures = []

@@ -1,6 +1,6 @@
 #!/bin/bash
 set -euo pipefail
-[[ ${GITHUB_ACTIONS:-} == true && $(uname -m) == arm64 ]]
+[[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && $(uname -m) == arm64 ]]
 root=$PWD
 tmp=$(mktemp -d)
 base=6090f82c45e584e778ac696627fb43e2e1238eeb
@@ -15,15 +15,23 @@ for name in main candidate; do
     src="$tmp/main"
     if [[ $name == candidate ]]; then
         # Reuse only matching SwiftPM dependencies. Replace every source in the disposable checkout.
+        git archive HEAD Package.swift | tar -x -C "$src"
+        python3 scripts/lab/check_manifest.py HEAD "$src"
         cmp Package.swift "$src/Package.swift"
         cmp Package.resolved "$src/Package.resolved"
         mv "$src/Sources" "$tmp/baseline-sources"
-        cp -R Sources "$src/Sources"
+        git archive HEAD Sources scripts/build-app.sh | tar -x -C "$src"
+        cmp scripts/build-app.sh "$src/scripts/build-app.sh"
+        find "$src/Sources" -type f -exec touch {} +
         diff -qr Sources "$src/Sources"
     fi
     python3 scripts/measure/observe.py "$src"
     app="$tmp/$name.app"
     LIGHTTTS_APP_OUTPUT="$app" LIGHTTTS_TEST_ADHOC=1 "$src/scripts/build-app.sh"
+    if [[ $name == candidate ]]; then
+        sha=$(git rev-parse HEAD)
+        /usr/libexec/PlistBuddy -c "Set :LightTTSRevision ${sha:0:12}" "$app/Contents/Info.plist"
+    fi
     /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.lighttts.measure.$name" "$app/Contents/Info.plist"
     codesign --force --deep --sign - "$app"
     defaults write "com.lighttts.measure.$name" autoPaste -bool false

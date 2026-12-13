@@ -37,9 +37,39 @@ enum InputCost {
         }
     }
 
+    private static let voice = ProcessInfo.processInfo.environment["SUSTAINED_PCM"]
+    private static let fixture = "org.lighttts.ci.signal.5"
+    private static var requested: AudioDeviceID? {
+        AudioSettings.device(
+            for: voice == nil ? "" : fixture, scope: kAudioDevicePropertyScopeInput)
+    }
+
+    /// Invoked after the active window. Check every non-padding sample in
+    /// order with a byte match, including digital silence inside the sentence.
+    /// The host never receives the capture, only length and comparison flags.
+    static func proof(_ input: UnsafeBufferPointer<Float>) {
+        guard let voice else { return }
+        let reference = try! Data(contentsOf: URL(fileURLWithPath: voice), options: .mappedIfSafe)
+        let result = reference.withUnsafeBytes { bytes -> [Int] in
+            let words = bytes.bindMemory(to: Float.self)
+            guard words.count > 800000, let x = input.firstIndex(where: { $0 != 0 }),
+                let y = words.firstIndex(where: { $0 != 0 }), x >= y
+            else { return [input.count, words.count, 0, 0, 0] }
+            let lead = x - y
+            let end = lead + words.count
+            guard end <= input.count else { return [input.count, words.count, lead, 0, 0] }
+            let exact =
+                memcmp(input.baseAddress! + lead, bytes.baseAddress!, bytes.count) == 0
+                && input[end...].allSatisfy { $0 == 0 }
+            return [input.count, words.count, lead, input.count - end, exact ? 1 : 0]
+        }
+        print("LAB sustained", result)
+        fflush(stdout)
+    }
+
     static func checkDevice(_ device: AudioDeviceID?) {
         guard let device, device != kAudioObjectUnknown,
-            AudioSettings.device(for: "", scope: kAudioDevicePropertyScopeInput) == device
+            requested == device
         else { exit(4) }
         event(2)
     }
@@ -75,9 +105,9 @@ enum InputCost {
         precondition((defaults.string(forKey: "inputDeviceUID") ?? "").isEmpty)
         precondition(AVCaptureDevice.authorizationStatus(for: .audio) == .authorized)
         if env["PIN_INPUT"] == "yes" {
-            guard let pin = InputDevice.systemDefault?.id, !pin.isEmpty,
-                AudioSettings.device(for: pin, scope: kAudioDevicePropertyScopeInput)
-                    == AudioSettings.device(for: "", scope: kAudioDevicePropertyScopeInput)
+            let selected: String? = voice == nil ? InputDevice.systemDefault?.id : fixture
+            guard let pin = selected, !pin.isEmpty, let requested,
+                AudioSettings.device(for: pin, scope: kAudioDevicePropertyScopeInput) == requested
             else { exit(5) }
             var arguments = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
             arguments["inputDeviceUID"] = pin

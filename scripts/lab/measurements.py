@@ -12,6 +12,23 @@ VERIFICATION = "886c66ec04aaa6634c20a275f1dae2ed187683f4"
 PREVIOUS = "b2012aa8b7b4486831ee4e6dcfe49cc6db526b74"
 
 
+COMPLETIONS = {"legacy-finished", "clipboard-verified", "delivery-finished"}
+
+
+def delivery_stage(name, visible):
+    # A stage only distinguishes code paths. Even a matching stage must
+    # have an independent exact clipboard or rendered-text observation.
+    if name in ("main", "verification"):
+        return "legacy-finished"
+    return "delivery-finished" if visible else "clipboard-verified"
+
+
+def require_completion(tags, name, visible):
+    assert [tag for tag in tags if tag in COMPLETIONS] == [delivery_stage(name, visible)], (
+        "missing, duplicate or wrong delivery path"
+    )
+
+
 def schedule(visible):
     plan = ["brief", "short", "short", "medium", "brief", "short", "short"] * 5
     if visible:
@@ -44,7 +61,7 @@ def manifest(names):
         digest.update(data)
     manifest = Path(__file__).with_name("parakeet-v3.sha256")
     return dict(
-        version=3,
+        version=5,
         helper_policy={name: Path(name + ".policy").read_text().strip() for name in names},
         close=os.environ["LAB_CLOSE"] == "true",
         order=names,
@@ -65,7 +82,7 @@ def validate_manifest(record, names):
     def digest(value, size):
         require(isinstance(value, str) and re.fullmatch(r"[a-f0-9]{%d}" % size, value))
 
-    require(record["version"] == 3)
+    require(type(record["version"]) is int and record["version"] in (3, 4, 5))
     require(
         record.get("helper_policy")
         == {name: ("uncached" if name in {"candidate", "twin"} else "inherited") for name in names}

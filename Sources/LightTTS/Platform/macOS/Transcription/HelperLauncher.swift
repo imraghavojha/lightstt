@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import LightTTSCore
 
 /// Create a child with exactly three private channels. Build dup2 actions
 /// from descriptors above all destinations so the mapping also works when
@@ -43,7 +44,7 @@ enum HelperLauncher {
         var attributes: posix_spawnattr_t?
         try check(posix_spawnattr_init(&attributes))
         defer { posix_spawnattr_destroy(&attributes) }
-        try check(posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT)))
+        try HelperProcess.configure(&attributes)
         var pid: pid_t = 0
         LaunchTrace.mark("helper-spawn-start")
         try check(posix_spawn(&pid, executable.path, &actions, &attributes, &argv, &envp))

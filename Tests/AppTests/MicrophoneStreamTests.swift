@@ -4,6 +4,25 @@ import XCTest
 @testable import LightTTS
 
 final class MicrophoneStreamTests: XCTestCase {
+    func testStopBeforeFirstPacketRejectsLateInput() throws {
+        for hz in [8_000, 16_000, 24_000, 44_100, 48_000] {
+            let format = try XCTUnwrap(
+                AVAudioFormat(standardFormatWithSampleRate: Double(hz), channels: 1))
+            for count in [64, 512, 4096] {
+                let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4096))
+                buffer.frameLength = AVAudioFrameCount(count)
+                buffer.floatChannelData![0].update(repeating: 0.25, count: count)
+                let stream = try XCTUnwrap(MicrophoneStream(format))
+                var pcm: [Float] = []
+                stream.finish(into: &pcm)
+                XCTAssertNil(stream.receive(buffer, into: &pcm))
+                stream.finish(into: &pcm)
+                XCTAssertTrue(pcm.isEmpty)
+                XCTAssertFalse(stream.failed)
+            }
+        }
+    }
+
     // No output node or physical device. Feed mono/stereo buffers with endpoint
     // bursts through the same AVAudioConverter as a hardware tap.
     func testConversionPreservesBothEndsAndDrainsOnce() throws {

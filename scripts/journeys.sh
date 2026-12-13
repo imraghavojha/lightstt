@@ -13,8 +13,9 @@ while IFS= read -r file; do files+=("$file"); done < <(find Sources/LightTTSRunt
 # not a second implementation of the commit or failure rules.
 sed '/^import LightTTS/d' Sources/LightTTS/Recording/StoppedTake.swift > "$tmp/StoppedTake.swift"
 sed '/^import LightTTS/d' Sources/LightTTS/Recording/TakeProcessor.swift > "$tmp/TakeProcessor.swift"
+sed '/^import LightTTS/d' Sources/LightTTS/Recording/LiveCapture.swift > "$tmp/LiveCapture.swift"
 sed -n '/^struct HistoryEntry:/,/^}/p' Sources/LightTTS/HistoryArchive.swift >> "$tmp/StoppedTake.swift"
-files+=(Sources/LightTTS/MediaPauseSession.swift Sources/LightTTS/Playback/*.swift
+files+=("$tmp/LiveCapture.swift" Sources/LightTTS/MediaPauseSession.swift Tests/ScriptedPlayers/ImmediatePlayer.swift Sources/LightTTS/Playback/*.swift
         Sources/LightTTSCore/SpeechError.swift "$tmp/StoppedTake.swift" "$tmp/TakeProcessor.swift"
         Tests/Portable/TestClock.swift Tests/Journeys/*.swift)
 swiftc -O -whole-module-optimization -parse-as-library "${files[@]}" -o "$tmp/journeys"

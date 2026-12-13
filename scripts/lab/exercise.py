@@ -113,7 +113,7 @@ try:
         raw=Path(file).read_bytes()
         record=json.loads(raw)
         assert len(raw)<=32768 and 1<=len(record['events'])<=128
-        assert record['schema']==4 and (file!='failure.json' or record['wrapped'])
+        assert record['schema']==5 and (file!='failure.json' or record['wrapped'])
         events=[row['event'] for row in record['events']]
         assert all(tag in events for tag in required), (file, 'missing event')
         if file=='switch.json':

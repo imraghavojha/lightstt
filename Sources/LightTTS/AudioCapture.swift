@@ -9,6 +9,8 @@ final class AudioCapture: @unchecked Sendable {
     private let io = DispatchQueue(label: "com.lighttts.microphone", qos: .userInitiated)
     private var monitor: RouteMonitor?
     private var broken = false
+    private var gap = InputClock.Interval.none
+    var timingGap: InputClock.Interval { lock.withLock { gap } }
     var interrupted: Bool { lock.withLock { broken } }
     private var closed = false
     private var source: HALInput?
@@ -85,7 +87,7 @@ final class AudioCapture: @unchecked Sendable {
             throw SpeechError.audio("The active microphone does not match the selection.")
         }
         let label = expected.description(in: inventory, fallback: InputDevice.name(of: expected.device))
-        return InputRoute(device: expected.device, name: label)
+        return InputRoute(identity: expected, name: label)
     }
 
     /// Live samples and the converter belong exclusively to the capture queue.
@@ -142,7 +144,13 @@ final class AudioCapture: @unchecked Sendable {
         closed = true
         let unit = source
         lock.unlock()
-        if let unit, !unit.seal() { lock.withLock { broken = true } }
+        if let unit {
+            let sealed = unit.seal()
+            lock.withLock {
+                gap = unit.timingGap
+                if !sealed { broken = true }
+            }
+        }
     }
 
     private func claimSamples() -> Bool {
