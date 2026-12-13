@@ -11,7 +11,7 @@ private func counters(_ pid: Int32, _ values: UnsafeMutablePointer<UInt64>) -> I
         if !ok {
             print("EXPECTED", [mode, iteration, code])
             fflush(stdout)
-            exit(20 + code)
+            exit(Int32(20 + code))
         }
     }
     static func pause(_ ms: Int) async {
