@@ -58,7 +58,11 @@ final class FakeVolume: OutputVolumeControlling {
     var ignoreCommands = false
     var quantize = false
     func volumes() -> [(UInt32, Float)] { values.sorted { $0.key < $1.key }.map { ($0.key, $0.value) } }
-    func setVolume(_ value: Float, channel: UInt32) { guard !ignoreCommands else { return }; values[channel] = quantize ? (value * 10).rounded() / 10 : value }
+    func setVolume(_ value: Float, channel: UInt32) -> Bool {
+        guard !ignoreCommands else { return true }
+        values[channel] = quantize ? (value * 10).rounded() / 10 : value
+        return true
+    }
 }
 for factor: Float in [0, 0.3] {
     let output = FakeVolume(), session = OutputVolumeSession(controller: output)
@@ -120,7 +124,7 @@ intent.begin()
 precondition(!intent.finish { true })
 print("Media intent changes prevent automatic resume")
 
-final class FakePlayers: PlayerControlling {
+final class FakePlayers: ImmediatePlayer {
     var states: [String: String] = [:]
     var permitted = true
     var failing: Set<String> = []
@@ -262,6 +266,24 @@ for changesPlayer in [false, true] {
     precondition(player.pauses == ["first"] && waits == 1)
     player.onPause = nil
 }
+// An item can change during either transport read, with state still
+// paused and without a distributed notification.
+for edge in 1...2 {
+    let player = FakePlayers(), gate = MediaGate()
+    player.states["first"] = "playing"
+    let controller = PlayerMediaController(players: player, gate: gate)
+    gate.setOperation(gate.start())
+    let held = try controller.pausePlaying()
+    gate.stop()
+    var reads = 0
+    player.onState = {
+        reads += 1
+        if reads == edge { player.invalidated.insert("first") }
+    }
+    precondition(controller.resume(held).isEmpty)
+    precondition(reads >= edge && player.resumes.isEmpty, "resumed a replacement item on transport read")
+    player.onState = nil
+}
 print("Delayed pause readback and player replacement checks passed")
 
 for permission in [false, true] {
@@ -281,3 +303,135 @@ for permission in [false, true] {
     silent.onPause = nil
 }
 print("A delayed or ambiguous direct pause cannot target a second application")
+
+// A slow device write can be interleaved with a real user edit on the
+// other channel before the listener has a chance to run.
+final class InterleavingVolume: OutputVolumeControlling {
+    var levels: [UInt32: Float] = [1: 0.8, 2: 0.4]
+    var intervened: UInt32?
+    var reject = false
+    var interleave = false
+    var writes = 0
+    func volumes() -> [(UInt32, Float)] { levels.map { ($0.key, $0.value) } }
+    func setVolume(_ value: Float, channel: UInt32) -> Bool {
+        writes += 1
+        levels[channel] = value
+        if interleave, intervened == nil {
+            let other: UInt32 = channel == 1 ? 2 : 1
+            levels[other] = 0.65
+            intervened = other
+        }
+        return !reject
+    }
+}
+
+var conflicts = 0
+for duringApply in [false, true] {
+    for boost in [false, true] {
+        let controller = InterleavingVolume()
+        let session = OutputVolumeSession(controller: controller)
+        controller.interleave = duringApply
+        let applied = boost ? session.boost() : session.begin(factor: 0)
+        if duringApply && applied { conflicts += 1 }
+        controller.interleave = true
+        let outcome = session.end()
+        if !duringApply && outcome != .userAdjusted { conflicts += 1 }
+        guard let user = controller.intervened else { preconditionFailure("missing interleaving") }
+        if controller.levels[user] != 0.65 { conflicts += 1 }
+        precondition(controller.levels[user == 1 ? 2 : 1] == (user == 1 ? 0.4 : 0.8))
+        precondition(session.end() == .unchanged)
+    }
+}
+precondition(conflicts == 0, "overwrote an adjustment during a multi-channel write")
+print("PASS concurrent user changes on the other volume channel")
+
+// A driver rejects the command while the user happens to choose exactly
+// the requested value. Readback alone must never create ownership.
+let rejectedWrite = InterleavingVolume()
+let unowned = OutputVolumeSession(controller: rejectedWrite)
+rejectedWrite.reject = true
+precondition(!unowned.begin(factor: 0))
+rejectedWrite.reject = false
+precondition(unowned.end() == .unchanged && rejectedWrite.writes == 2)
+precondition(rejectedWrite.levels.values.allSatisfy { $0 == 0 })
+let ended = InterleavingVolume()
+let failedRestore = OutputVolumeSession(controller: ended)
+precondition(failedRestore.begin(factor: 0))
+ended.reject = true
+precondition(failedRestore.end() == .unconfirmed)
+print("PASS rejected writes never create a volume claim or confirm a restoration")
+
+
+// An hour of verified positive zeros needs no allocation or scan at Stop.
+let hour = PCM16k(positiveZeroFrames: 3600 * 16_000)
+precondition(AudioProcessing.recordingError(samples:hour, duration:3600, pushToTalk:false)
+    == AudioProcessing.recordingError(samples:[0.0], duration:3600, pushToTalk:false))
+precondition(AudioProcessing.recordingError(samples:PCM16k(samples:[]),duration:3600,pushToTalk:false)?.contains("no audio") == true)
+precondition(AudioProcessing.recordingError(samples:PCM16k(samples:[0, .leastNonzeroMagnitude]),duration:3600,pushToTalk:false) == nil)
+
+// A writable left speaker is insufficient proof of mute. A channel can
+// also appear or disappear after the first write in a group.
+final class VariableLayout: OutputVolumeControlling {
+    var levels: [UInt32: Float]
+    var count: UInt32?
+    var reads = 0
+    var writes = 0
+    var afterWrite: ((VariableLayout, UInt32) -> Void)?
+    init(_ n: UInt32) {
+        count = n
+        levels = Dictionary(uniqueKeysWithValues: (1...n).map { ($0, Float(0.5)) })
+    }
+    func read(_ channel: UInt32) -> Float? {
+        reads += 1
+        return levels[channel]
+    }
+    func volumes() -> [(UInt32, Float)] {
+        VolumeLayout.snapshot(read: read, channelCount: { count })
+    }
+    func setVolume(_ value: Float, channel: UInt32) -> Bool {
+        guard levels[channel] != nil else { return false }
+        levels[channel] = value
+        writes += 1
+        afterWrite?(self, channel)
+        return true
+    }
+}
+
+var layoutFailures = [String]()
+for n: UInt32 in [1, 2, 6, 8, 32, VolumeLayout.maximumChannels] {
+    let mixer = VariableLayout(n), mute = OutputVolumeSession(controller: mixer)
+    if !mute.begin(factor: 0) || mixer.levels.values.contains(where: { $0 != 0 }) {
+        layoutFailures.append("partial mute \(n)")
+    }
+    if mute.end() != .restored || mixer.levels.values.contains(where: { $0 != 0.5 }) {
+        layoutFailures.append("failed to restore \(n)")
+    }
+    if mixer.reads > 12 * (Int(n) + 1) { layoutFailures.append("quadratic reads") }
+}
+for count: UInt32? in [nil, 0, 2, 257, .max] {
+    let mixer = VariableLayout(2), session = OutputVolumeSession(controller: mixer)
+    mixer.count = count
+    mixer.levels[2] = nil
+    if session.begin(factor: 0) || mixer.writes != 0 { layoutFailures.append("unknown channel muted") }
+}
+let master = VolumeLayout.snapshot(read: { $0 == 0 ? 0.5 : nil }, channelCount: { fatalError("master needs no scan") })
+precondition(master.count == 1 && master.first?.0 == 0)
+for add in [true, false] {
+    let mixer = VariableLayout(2), mute = OutputVolumeSession(controller: mixer)
+    mixer.afterWrite = { mixer, channel in
+        mixer.afterWrite = nil
+        if add {
+            mixer.count = 3
+            mixer.levels[3] = 0.8
+        } else {
+            mixer.levels[channel == 1 ? 2 : 1] = nil
+        }
+    }
+    if mute.begin(factor: 0) { layoutFailures.append("layout change went unobserved") }
+    _ = mute.end()
+    if mixer.levels.contains(where: { $0.value != ($0.key == 3 ? 0.8 : 0.5) }) {
+        layoutFailures.append("abandoned volume")
+    }
+}
+precondition(layoutFailures.isEmpty, "volume layout: \(layoutFailures)")
+print("PASS whole-device mute, unknown, changing and up to 256-channel layouts")

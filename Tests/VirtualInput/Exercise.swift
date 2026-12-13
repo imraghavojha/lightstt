@@ -9,10 +9,12 @@ final class SignalWitness: @unchecked Sendable {
     static let shared = SignalWitness()
     private let lock = NSLock()
     private var expected = -1
+    private var active: ObjectIdentifier?
     private var result = [Int]()
     private var reported: AudioObjectID?
     func arm(_ index: Int) {
         lock.withLock {
+            precondition(active == nil)
             expected = index
             reported = nil
             result = []
@@ -21,14 +23,29 @@ final class SignalWitness: @unchecked Sendable {
     func opened(_ source: HALInput) {
         let device = source.device
         lock.withLock {
+            precondition(active == nil && result.isEmpty)
+            active = ObjectIdentifier(source)
             guard Int(source.format.sampleRate) == Signature.rates[expected],
                 Int(source.format.channelCount) == Signature.channels[expected]
             else { return }
             reported = device
         }
     }
-    func drained(_ audio: PCM16k, frames: Int, gap: Bool) {
-        let index = lock.withLock { expected }
+    func drained(_ audio: PCM16k, source: HALInput, frames: Int, gap: Bool) {
+        // A rejected open also drains its backend. A zero-length drain
+        // from it must never count as the retry's captured signal.
+        let index: Int? = lock.withLock {
+            guard active == ObjectIdentifier(source) else { return nil }
+            active = nil
+            return expected
+        }
+        guard let index else {
+            precondition(ProcessInfo.processInfo.environment["INJECT"] == "failure")
+            precondition(audio.isEmpty && frames == 0 && !gap)
+            print("LAB signals.empty [1]")
+            fflush(stdout)
+            return
+        }
         let row = audio.withSamples { Signature.measure($0, expected: index, frames: frames) }
         lock.withLock {
             precondition(result.isEmpty && expected == index)

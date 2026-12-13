@@ -13,7 +13,9 @@ import tempfile
 import threading
 import time
 
-from resources import columns, delta, probe, report, rounded, sample, summary, timebase
+from measurements import COMPLETIONS, manifest, require_completion, schedule
+from calibration import check, measure
+from resources import cpu_unit, columns, delta, probe, report, rounded, sample, summary, timebase
 
 probe.displayText.restype = c.c_uint64
 clock = time.monotonic
@@ -25,12 +27,25 @@ assert (len(names) >= 2 or original) and set(names) <= {'main', 'previous', 'ver
 clips = ['brief', 'short', 'medium', 'long']
 duration = {key: Path(key + '.pcm').stat().st_size / 64000 for key in clips}
 model = dict(id='parakeet-v3', name='Parakeet TDT 0.6B v3', engine='parakeet', version='v3')
+if external and Path('source-revisions.json').is_file():
+    report('manifest', manifest(names))
+    controls = measure(probe)
+    check(controls, cpu_unit)
+    report('calibration', controls)
 report('audio_seconds', duration)
+
+
+assert "MallocLargeCache" not in os.environ and "MallocSpaceEfficient" not in os.environ
+policies = {name: Path(name + '.policy').read_text().strip() for name in names}
+assert set(policies.values()) <= {'uncached', 'inherited'}
+report('helper_policy', policies)
 
 
 def independent(name):
     reader, writer = os.pipe()
     env = dict(os.environ, LIGHTTTS_REPLY_FD=str(writer))
+    if policies[name] == 'uncached':
+        env['MallocLargeCache'] = '0'
     output = {}
     with os.fdopen(reader, 'rb') as replies:
         engine = subprocess.Popen([f'./{name}.app/Contents/Helpers/LightTTSEngine'],
@@ -207,7 +222,7 @@ class App:
             except Exception:
                 report(self.name+'.receiver_failure',[t for t,_ in self.trace(offset)])
                 raise
-            self.until(lambda: 'text-inserted' in dict(self.trace(offset)), 'post-delivery', 20)
+            self.until(lambda: any(t in COMPLETIONS for t, _ in self.trace(offset)), 'post-delivery', 20)
         else:
             self.until(display, 'delivery', 150, .001)
             first_display = clock()
@@ -222,10 +237,12 @@ class App:
         trace = self.trace(offset)
         tags = [k for k, _ in trace]
         assert tags.count('fixture-command') == (0 if distributed else 2)
-        for stage in ('recording-start-request', 'fixture-eof', 'stop-enter', 'text-inserted',
+        require_completion(tags, self.name, receiver is not None)
+        for stage in ('recording-start-request', 'fixture-eof', 'stop-enter',
                       'helper-inference-start', 'helper-inference-end', 'pcm-verified'):
             assert tags.count(stage) == 1, 'missing or duplicate ' + stage
         assert 'pcm-mismatch' not in tags
+        assert [k for k in tags if k.startswith('heap-')] == ['heap-' + policies[self.name]]
         t = dict(trace)
         pacing = (t['fixture-eof'] - t['fixture-source-start']) * timebase / 1e6
         if original or self.counter == 1 or key == 'long':
@@ -233,7 +250,9 @@ class App:
         inference = (t['helper-inference-end'] - t['helper-inference-start']) * timebase / 1e6
         visible = (rendered - t['stop-enter']) * timebase / 1e6
         service = (t['inference-finished'] - t['inference-start']) * timebase / 1e6
-        popup = (t['panel-ordered-front'] - t['recording-start-request']) * timebase / 1e6
+        assert 'panel-ordered-front' in t and tags.count('fixture-start-panel') == 1
+        assert t['recording-start-request'] <= t['fixture-start-panel'] <= t['fixture-source-start']
+        popup = (t['fixture-start-panel'] - t['recording-start-request']) * timebase / 1e6
         row = [inference, service - inference, visible - service, visible - inference,
                visible, (first_display - stop_requested) * 1000, popup]
         if receiver:
@@ -316,7 +335,7 @@ def interval(apps, label, seconds, loaded):
 def experiment():
     cold_count = 24 if receiver else 12 if 'candidate' in names else 6
     stages = ['helper', 'service_overhead', 'app_and_observer', 'outside_inference',
-              'stop_to_visible', 'pipe_to_visible', 'start_to_popup']
+              'stop_to_visible', 'pipe_to_visible', 'start_to_initial_panel']
     if receiver:
         stages += ['reply_to_post','post_to_display']
     report('times_ms', stages + ['ready_cold', 'launch_to_visible_cold'])
@@ -344,11 +363,7 @@ def experiment():
     for thread in threads:
         thread.start()
     # Interleave launch order, payloads, and windows above and below the 15 s boundary.
-    plan = ['brief', 'short', 'short', 'medium', 'brief', 'short', 'short'] * 5
-    if receiver:
-        plan += ['short','brief','medium','short','short','brief','short','short','brief','long','medium','short']
-    for pos in [31, 20, 6]:
-        plan.insert(pos, 'long')
+    plan = schedule(receiver is not None)
     warm = {name: defaultdict(list) for name in names}
     charges = {name: defaultdict(list) for name in names}
     memory = defaultdict(list)

@@ -24,7 +24,7 @@ final class FocusTarget: @unchecked Sendable {
     }
     // Each pair describes the same point in time. Some applications only
     // support singular lookups, so preserve their original fallback path.
-    private static func pair(_ element: AXUIElement, _ a: String, _ b: String) -> (
+    private static func pair(_ element: AXUIElement, _ a: String, _ b: String, atStop: Bool) -> (
         CFTypeRef?, CFTypeRef?
     ) {
         var result: CFArray?
@@ -42,6 +42,16 @@ final class FocusTarget: @unchecked Sendable {
                 if AXValueGetType(failure) == .axError, AXValueGetValue(failure, .axError, &error),
                     error == .noValue || error == .attributeUnsupported
                 {
+                    // At Stop, an empty primary slot in a multi-attribute
+                    // response can mask the focused field or its role. One
+                    // direct read here binds the ticket before inference.
+                    // Never retarget at publication or retry the command.
+                    if atStop, index == 0, error == .noValue {
+                        let original: Float = key == kAXRoleAttribute ? 0.25 : 0.5
+                        AXUIElementSetMessagingTimeout(element, 0.04)
+                        defer { AXUIElementSetMessagingTimeout(element, original) }
+                        return attribute(element, key)
+                    }
                     return nil
                 }
                 return attribute(element, key)
@@ -52,18 +62,21 @@ final class FocusTarget: @unchecked Sendable {
         return (field(0, a), field(1, b))
     }
 
-    private static func focus(_ app: AXUIElement) -> (AXUIElement?, AXUIElement?) {
+    private static func focus(_ app: AXUIElement, atStop: Bool = false) -> (
+        AXUIElement?, AXUIElement?
+    ) {
         func target(_ value: CFTypeRef?) -> AXUIElement? {
             guard let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
             return (value as! AXUIElement)
         }
-        let (element, window) = pair(app, kAXFocusedUIElementAttribute, kAXFocusedWindowAttribute)
+        let (element, window) = pair(
+            app, kAXFocusedUIElementAttribute, kAXFocusedWindowAttribute, atStop: atStop)
         return (target(element), target(window))
     }
 
-    private static func roles(_ element: AXUIElement?) -> (String?, String?) {
+    private static func roles(_ element: AXUIElement?, atStop: Bool = false) -> (String?, String?) {
         guard let element else { return (nil, nil) }
-        let (role, subrole) = pair(element, kAXRoleAttribute, kAXSubroleAttribute)
+        let (role, subrole) = pair(element, kAXRoleAttribute, kAXSubroleAttribute, atStop: atStop)
         return (role as? String, subrole as? String)
     }
 
@@ -113,9 +126,9 @@ final class FocusTarget: @unchecked Sendable {
                 cacheLock.unlock()
             }
         }
-        let (element, window) = focus(app)
+        let (element, window) = focus(app, atStop: true)
         if let element { AXUIElementSetMessagingTimeout(element, 0.25) }
-        let (role, subrole) = roles(element)
+        let (role, subrole) = roles(element, atStop: true)
         let disposition = focusDisposition(
             role: role, subrole: subrole,
             secureInput: secure,
@@ -147,16 +160,31 @@ final class FocusTarget: @unchecked Sendable {
             }
         }
     }
+    // NSWorkspace can lag the Window Server while this app's run loop
+    // is occupied. Query the foreground process across the IPC boundary.
+    private func hasLiveFocus() -> Bool {
+        guard !Thread.isMainThread else { return false }
+        guard
+            let value = Self.attribute(
+                AXUIElementCreateSystemWide(), kAXFocusedApplicationAttribute),
+            CFGetTypeID(value) == AXUIElementGetTypeID()
+        else { return false }
+        var process: pid_t = 0
+        return AXUIElementGetPid(value as! AXUIElement, &process) == .success && process == pid
+    }
     private func frontmostPID() -> pid_t? {
         NSWorkspace.shared.frontmostApplication?.processIdentifier
     }
     func sendReturn(isCurrent: () -> Bool = { true }) async throws {
         guard isCurrent() else { throw FocusError.cancelled }
-        guard await receipt?.observedPaste() == true else { throw FocusError.unconfirmed }
+        guard let deadline = await receipt?.confirmedReturnDeadline() else {
+            throw FocusError.unconfirmed
+        }
         guard isCurrent() else { throw FocusError.cancelled }
         try requireSafeFocus()
         guard isCurrent() else { throw FocusError.cancelled }
         let source = CGEventSource(stateID: .hidSystemState)
+        guard hasLiveFocus() else { throw FocusError.changed }
         try DispatchQueue.main.sync {
             guard isCurrent() else { throw FocusError.cancelled }
             guard frontmostPID() == pid, !IsSecureEventInputEnabled() else {
@@ -165,9 +193,10 @@ final class FocusTarget: @unchecked Sendable {
             guard let down = CGEvent(keyboardEventSource: source, virtualKey: 36, keyDown: true),
                 let up = CGEvent(keyboardEventSource: source, virtualKey: 36, keyDown: false)
             else { throw FocusError.eventCreationFailed }
+            guard DispatchTime.now() < deadline else { throw FocusError.unconfirmed }
             for event in [down, up] {
                 event.flags = []
-                event.post(tap: .cghidEventTap)
+                event.postToPid(pid)
             }
             Diagnostics.shared.record(.returnPosted, attempt: receipt?.attempt)
         }
@@ -205,43 +234,75 @@ final class FocusTarget: @unchecked Sendable {
         let before =
             stopDisposition == .editable ? element.flatMap(AccessibilityReadback.snapshot) : nil
         let attempt = receipt?.attempt
-        let observation = try DispatchQueue.main.sync { () throws -> PasteObservation? in
+        let published = try DispatchQueue.main.sync { () throws -> Int in
             guard isCurrent() else { throw FocusError.cancelled }
             guard frontmostPID() == pid, !IsSecureEventInputEnabled() else {
                 throw FocusError.changed
             }
             guard !held() else { throw FocusError.modifiersHeld }
-            try ClipboardSession.shared.publish(
+            let published = try ClipboardSession.shared.publish(
                 text, allowClipboardHistory: allowClipboardHistory,
                 capture: snapshot, receipt: receipt)
             // Clipboard publication can call out to another process.
-            guard frontmostPID() == pid, !IsSecureEventInputEnabled(), !held() else {
-                throw FocusError.superseded
+            guard isCurrent() else { throw FocusError.cancelled }
+            return published
+        }
+        // A different control or window can gain focus without changing
+        // the frontmost PID. Do the fresh Accessibility IPC off the UI
+        // thread, then fence both cancellation and clipboard ownership.
+        let unchanged = (try? requireSafeFocus()) != nil
+        @MainActor func validatePublication(_ unchanged: Bool) throws {
+            guard isCurrent() else { throw FocusError.cancelled }
+            guard board.changeCount == published else { throw FocusError.superseded }
+            guard unchanged, frontmostPID() == pid, !IsSecureEventInputEnabled(),
+                !held()
+            else {
+                if !restoreClipboard { receipt?.submit() }
+                throw FocusError.destinationMoved
             }
-            keyDown.post(tap: .cgAnnotatedSessionEventTap)
-            keyUp.post(tap: .cgAnnotatedSessionEventTap)
+        }
+        try DispatchQueue.main.sync { try validatePublication(unchanged) }
+        let active = hasLiveFocus()
+        let observation = try DispatchQueue.main.sync { () throws -> PasteObservation? in
+            try validatePublication(active)
+            keyDown.postToPid(pid)
+            keyUp.postToPid(pid)
             Diagnostics.shared.record(.pastePosted, attempt: attempt)
             let observation = before.map { _ in
-                PasteObservation { matched in
+                PasteObservation(duration: .milliseconds(2400)) { matched in
                     Diagnostics.shared.record(
                         matched ? .pasteObserved : .pasteUnconfirmed, attempt: attempt)
                 }
             }
+            if observation == nil {
+                ClipboardSession.shared.postedWithoutRange(revision: published)
+            }
             receipt?.submit(observing: observation)
             return observation
         }
+        // Losing focus at the last instruction cannot be made atomic.
+        // Never resend or infer a receipt from a successfully posted key.
+        let moved = !hasLiveFocus()
         guard let before, let observation, element != nil else {
             Diagnostics.shared.record(.pasteUnconfirmed, attempt: attempt)
+            if moved { throw FocusError.focusLostAfterPost }
             return
         }
-        observation.observe { [self] ticket in
+        observation.observe(changed: { [self] in
+            guard let element, frontmostPID() == pid, !IsSecureEventInputEnabled() else {
+                return true
+            }
+            guard let current = AccessibilityReadback.snapshot(element) else { return false }
+            return current != before
+        }) { [self] ticket in
             guard let element, ticket.current, frontmostPID() == pid else { return .rejected }
-            do { try requireSafeFocus(timeout: 0.08) } catch FocusError.secure {
+            do { try requireSafeFocus(timeout: 0.55) } catch FocusError.secure {
                 return .rejected
             } catch { return .pending }
             guard ticket.current, frontmostPID() == pid else { return .rejected }
             return AccessibilityReadback.check(
                 before: before, text: text, element: element, ticket: ticket)
         }
+        if moved { throw FocusError.focusLostAfterPost }
     }
 }

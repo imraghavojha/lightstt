@@ -1,8 +1,35 @@
 import Foundation
 
 protocol OutputVolumeControlling {
+    func read(_ channel: UInt32) -> Float?
     func volumes() -> [(UInt32, Float)]
-    func setVolume(_ value: Float, channel: UInt32)
+    func setVolume(_ value: Float, channel: UInt32) -> Bool
+}
+
+extension OutputVolumeControlling {
+    func read(_ channel: UInt32) -> Float? {
+        volumes().first { $0.0 == channel }?.1
+    }
+}
+
+/// A writable master covers the entire device. Otherwise verify every
+/// hardware channel in the requested scope, not just the first stereo pair.
+enum VolumeLayout {
+    static let maximumChannels: UInt32 = 256
+
+    static func snapshot(
+        read: (UInt32) -> Float?, channelCount: () -> UInt32?
+    ) -> [(UInt32, Float)] {
+        if let master = read(0) { return [(0, master)] }
+        guard let count = channelCount(), (1...maximumChannels).contains(count) else { return [] }
+        var levels: [(UInt32, Float)] = []
+        levels.reserveCapacity(Int(count))
+        for channel in 1...count {
+            guard let value = read(channel) else { return [] }
+            levels.append((channel, value))
+        }
+        return levels
+    }
 }
 
 /// Owned by the audio session queue. Keep the exact, possibly quantized value read
@@ -49,18 +76,32 @@ final class OutputVolumeSession {
     private func apply(target: (Float) -> Float) -> Bool {
         guard previous.isEmpty else { return complete }
         guard let originals = read() else { return false }
+        changed.removeAll()
+        // Writes are synchronous with respect to this queue only. A linked
+        // device or the user can change the next channel during the first
+        // IPC. Notifications may still be queued when we get here.
         for (channel, original) in originals where target(original) != original {
-            controller.setVolume(target(original), channel: channel)
+            guard controller.read(channel) == original,
+                controller.setVolume(target(original), channel: channel)
+            else {
+                changed.insert(channel)
+                continue
+            }
         }
+        var verifiedLayout = false
         for attempt in 0..<3 {
             if attempt > 0 {
                 guard let waitForUpdate else { break }
                 waitForUpdate()
             }
-            guard let readback = read() else { continue }
-            var stillPending = false
+            // A partial snapshot is never proof of mute. Still track individual
+            // writes that can be verified, so a lost channel cannot strand the rest.
+            let readback = read()
+            verifiedLayout = readback?.keys == originals.keys
+            var stillPending = !verifiedLayout
             for (channel, original) in originals {
-                guard let value = readback[channel] else {
+                if changed.contains(channel) { continue }
+                guard let value = readback?[channel] ?? controller.read(channel) else {
                     stillPending = true
                     continue
                 }
@@ -80,7 +121,7 @@ final class OutputVolumeSession {
             }
             if !stillPending { break }
         }
-        complete = previous.count == originals.count && changed.isEmpty
+        complete = verifiedLayout && previous.count == originals.count && changed.isEmpty
         return complete
     }
 
@@ -98,21 +139,29 @@ final class OutputVolumeSession {
             complete = false
         }
         guard !previous.isEmpty else { return .unchanged }
-        guard let current = read() else { return .unconfirmed }
-        let owned = previous.filter { channel, entry in
-            !changed.contains(channel) && current[channel] == entry.applied
+        var owned = [UInt32: Adjustment]()
+        var failed = false
+        for (channel, entry) in previous {
+            guard let current = controller.read(channel) else {
+                failed = true
+                continue
+            }
+            guard !changed.contains(channel) && current == entry.applied else { continue }
+            if entry.original != entry.applied
+                && !controller.setVolume(entry.original, channel: channel)
+            {
+                failed = true
+            }
+            owned[channel] = entry
         }
-        for (channel, entry) in owned where entry.original != entry.applied {
-            controller.setVolume(entry.original, channel: channel)
-        }
-        guard previous.keys.allSatisfy({ current[$0] != nil }) else { return .unconfirmed }
+        guard !failed else { return .unconfirmed }
         for attempt in 0..<3 {
             if attempt != 0 {
                 guard let waitForUpdate else { break }
                 waitForUpdate()
             }
-            if let observed = read(), owned.allSatisfy({ observed[$0.key] == $0.value.original }) {
-                return owned.count == previous.count ? .restored : .userAdjusted
+            if owned.allSatisfy({ controller.read($0.key) == $0.value.original }) {
+                return owned.count == previous.count && changed.isEmpty ? .restored : .userAdjusted
             }
         }
         return .unconfirmed

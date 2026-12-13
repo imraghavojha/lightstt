@@ -7,6 +7,8 @@ final class PickerDriver {
     let app: AXUIElement
     let pid: pid_t
     var choices = [String]()
+    let count = ProcessInfo.processInfo.environment["PICKER_SIGNALS"] == "1" ? 8 : 3
+    private var liveStatus = "Silent samples"
     var seen = 0
     var roles = Set<String>()
     init(pid: pid_t) {
@@ -111,13 +113,13 @@ final class PickerDriver {
         emit(
             "structure",
             entries.map { (enabled($0).map { $0 ? 1 : 0 } ?? 2) + (text($0).isEmpty ? 4 : 0) })
-        require(entries.count == 5)
-        for item in [entries[0], entries[4]] {
+        require(entries.count == count + 2)
+        for item in [entries[0], entries[count + 1]] {
             require(
                 text(item).isEmpty && enabled(item) == false
                     && string(item, kAXMenuItemMarkCharAttribute).isEmpty)
         }
-        let items = Array(entries[1...3])
+        let items = Array(entries[1...count])
         require(items.allSatisfy { enabled($0) == true })
         let labels = items.map { text($0) }
         emit(
@@ -128,7 +130,7 @@ final class PickerDriver {
                 items.filter { !string($0, kAXMenuItemMarkCharAttribute).isEmpty }.count,
             ])
         emit("order", labels.map { choices.firstIndex(of: $0) ?? -1 })
-        require(labels.count == 3 && Set(labels).count == items.count)
+        require(labels.count == count && Set(labels).count == items.count)
         require(labels[0].hasPrefix("System Default") && labels[1].hasPrefix("Pin "))
         require(prior == labels[previous])
         let checked = items.indices.filter {
@@ -158,7 +160,7 @@ final class PickerDriver {
         let label = wait {
             find(app) {
                 string($0, kAXIdentifierAttribute) == "lighttts.inputStatus"
-                    && text($0).contains("Silent samples")
+                    && text($0).contains(liveStatus)
             }
         }
         let name = choices[index].replacingOccurrences(of: "System Default · ", with: "")
@@ -172,11 +174,15 @@ final class PickerDriver {
             require((49...51).contains(phase))
             let i = Int(getchar()) - 48
             let previous = Int(getchar()) - 48
-            require((0..<3).contains(i) && (0..<3).contains(previous))
+            require((0..<count).contains(i) && (0..<count).contains(previous))
             autoreleasepool {
                 if phase == 49 {
                     choose(i, previous)
                 } else {
+                    if phase == 50 {
+                        require(previous == 0 || (previous == 1 && count == 8))
+                        liveStatus = previous == 0 ? "Silent samples" : "Receiving audio"
+                    }
                     verify(i)
                     signal(phase == 50 ? i : previous)
                 }
