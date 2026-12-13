@@ -110,7 +110,13 @@ def observe(binary, control):
             "-increaseMicVolume",
             "NO",
         ]
-        code, rows = run(cmd + sys.argv[4:])
+        args = sys.argv[4:]
+        if os.getenv("FOLLOW") == "1":
+            args += ["--after"]
+            if appearance == "--dark-appearance":
+                args += ["--panel"]
+            args += ["--event", "--hide"]
+        code, rows = run(cmd + args)
         receipts = [x for x in rows if b".state " not in x and b".owners " not in x]
         if code or receipts != [b"LAB settings.result [20, 80, 10, 2, 6, 20, 20]"]:
             failures.append(code)

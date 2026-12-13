@@ -40,6 +40,7 @@ import AppKit
                 item.host != nil, true, w.isVisible, w.isKeyWindow, w.isMainWindow,
                 w.delegate != nil, w.contentView != nil, w.parent != nil, w.isMiniaturized,
                 w === NSApp.keyWindow, w === NSApp.mainWindow, NSApp.windows.contains(w),
+                NSApp.currentEvent?.window === w, w.firstResponder === w, w.attachedSheet != nil,
             ]
             return bits.enumerated().reduce(0) { $0 | ($1.element ? 1 << $1.offset : 0) }
         }
@@ -176,6 +177,38 @@ import AppKit
         return (retired, frame)
     }
 
+    // Diagnostic experiment on macOS 26. Never synthesize events in the app.
+    // Does AppKit hold the most recent window only until the next event?
+    private static func followup(_ closed: [Retired]) async {
+        if CommandLine.arguments.contains("--panel") {
+            let panel = NSPanel(
+                contentRect: NSRect(x: 240, y: 230, width: 400, height: 160),
+                styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: true)
+            panel.isFloatingPanel = true
+            panel.animationBehavior = .none
+            panel.orderFrontRegardless()
+            await pause(300)
+            panel.orderOut(nil)
+            await pause(300)
+            owners(closed)
+        }
+        if CommandLine.arguments.contains("--event") {
+            let event = NSEvent.otherEvent(
+                with: .applicationDefined, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil,
+                subtype: 0, data1: 0, data2: 0)!
+            NSApp.postEvent(event, atStart: false)
+            await pause(300)
+            owners(closed)
+        }
+        if CommandLine.arguments.contains("--hide") {
+            NSApp.hide(nil)
+            await wait(87) { NSApp.isHidden }
+            await pause(300)
+            owners(closed)
+        }
+    }
+
     static func run(_ app: AppController, _ menu: MenuBarController) async {
         await pause(500)
         app.selectSettings("Sound")
@@ -195,7 +228,11 @@ import AppKit
             await pause()
         }
         owners(closed)
-        require(closed.allSatisfy { $0.window == nil }, 34)
+        let complete = closed.allSatisfy { $0.window == nil }
+        if CommandLine.arguments.contains("--after") {
+            await followup(closed)
+        }
+        require(complete, 34)
         require(unhideFaults == 0, 81)
         print(
             "LAB settings.result",
