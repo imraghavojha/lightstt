@@ -47,6 +47,10 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict><key>CFBundleExecutable</key><string>LightTTS</string><key>CFBundleIdentifier</key><string>com.lighttts.app</string><key>CFBundleName</key><string>LightTTS</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleVersion</key><string>1</string><key>CFBundleShortVersionString</key><string>0.1</string><key>LSMinimumSystemVersion</key><string>14.2</string><key>LSUIElement</key><true/><key>NSAppleEventsUsageDescription</key><string>LightTTS pauses and resumes supported audio players while you record.</string><key>NSMicrophoneUsageDescription</key><string>LightTTS records speech for local transcription.</string><key>NSSpeechRecognitionUsageDescription</key><string>LightTTS uses on-device Apple Speech for transcription.</string></dict></plist>
 PLIST
+revision="$(git rev-parse --verify HEAD 2>/dev/null || true)"
+if [[ $revision =~ ^[a-f0-9]{40}$ ]]; then
+    /usr/libexec/PlistBuddy -c "Add :LightTTSRevision string ${revision:0:12}" "$APP/Contents/Info.plist"
+fi
 if [[ "$CONFIG" == "debug" ]]; then
     /usr/libexec/PlistBuddy -c 'Add :CFBundleURLTypes array' "$APP/Contents/Info.plist"
     /usr/libexec/PlistBuddy -c 'Add :CFBundleURLTypes:0 dict' "$APP/Contents/Info.plist"

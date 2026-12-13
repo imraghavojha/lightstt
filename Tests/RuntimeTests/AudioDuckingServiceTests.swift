@@ -40,7 +40,7 @@ final class AudioDuckingServiceTests: XCTestCase {
     private let options = DuckingOptions(mode: .pause, increaseMicrophoneVolume: true)
     private func session(_ generation: UInt64) -> SessionID { SessionID(generation: generation) }
 
-    func testEndBeforeBeginAndRepeatedEnd() {
+    func testEndBeforeBeginAndRepeatedEnd() async {
         let driver = DuckingFake()
         let service = AudioDuckingService(driver: driver)
         service.end(session: session(1))
@@ -59,7 +59,7 @@ final class AudioDuckingServiceTests: XCTestCase {
         XCTAssertEqual(driver.resumeCount, 1)
     }
 
-    func testNewSessionInvalidatesPendingResumeAndOldEnd() {
+    func testNewSessionInvalidatesPendingResumeAndOldEnd() async {
         let driver = DuckingFake()
         let service = AudioDuckingService(driver: driver)
         service.begin(session: session(1), options: options) { _ in }
@@ -74,7 +74,7 @@ final class AudioDuckingServiceTests: XCTestCase {
         XCTAssertEqual(driver.resumeCount, 1)
     }
 
-    func testNewBeginEndsPreviousSession() {
+    func testNewBeginEndsPreviousSession() async {
         let driver = DuckingFake()
         let service = AudioDuckingService(driver: driver)
         service.begin(session: session(1), options: options) { _ in }
