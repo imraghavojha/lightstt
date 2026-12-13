@@ -287,7 +287,8 @@ struct Sequences {
             "PASS independent oracle traces", verified.count, "events",
             verified.count * (48 + Replay.recover.count))
         var input = InputHealth(now: 0)
-        precondition(input.signal == .waiting && input.stalled(now: 2))
+        precondition(input.signal == .waiting && !input.stalled(now: 3))
+        precondition(input.stalled(now: 4))
         input.receive(level: 0, now: 3)
         precondition(input.signal == .silent && !input.stalled(now: 4))
         input.receive(level: 0.001, now: 5)

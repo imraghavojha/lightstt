@@ -3,8 +3,16 @@ import LightTTSRuntime
 
 /// Optional native media-key service. A missing symbol or callback is an unknown result.
 final class SystemNowPlaying: NowPlayingClient {
+    private var mediaKeyState: Bool?
+
     func snapshot() -> PlayerSnapshot {
-        guard let bundle = target(), let identity = processIdentity(bundle),
+        mediaKeyState = nil
+        guard let bundle = target() else {
+            let result = MediaKeyPlayback.snapshot(identity: processIdentity)
+            if case .player(_, let playing) = result { mediaKeyState = playing }
+            return result
+        }
+        guard let identity = processIdentity(bundle),
             let playing = isPlaying()
         else { return .unavailable }
         let result = item(process: identity, playing: playing)
@@ -127,6 +135,10 @@ final class SystemNowPlaying: NowPlayingClient {
         return playing
     }
     func send(play: Bool) -> Bool {
+        if let playing = mediaKeyState {
+            mediaKeyState = nil
+            return playing != play && MediaKeyPlayback.toggle()
+        }
         guard let handle = Self.framework, let symbol = dlsym(handle, "MRMediaRemoteSendCommand")
         else { return false }
         return unsafeBitCast(symbol, to: SendCommand.self)(play ? 0 : 1, nil)

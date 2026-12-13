@@ -22,6 +22,10 @@ public struct InputHealth: Sendable {
         signal = lastSound.map { now - $0 < 0.5 } == true ? .receiving : .silent
     }
 
-    func timeUntilStall(now: TimeInterval) -> TimeInterval { lastArrival + 2 - now }
+    // Headsets may need extra time to switch into their input profile.
+    // Once frames arrive, retain the shorter mid-recording deadline.
+    func timeUntilStall(now: TimeInterval) -> TimeInterval {
+        lastArrival + (signal == .waiting ? 4 : 2) - now
+    }
     public func stalled(now: TimeInterval) -> Bool { timeUntilStall(now: now) <= 0 }
 }

@@ -235,7 +235,7 @@ private func queuedMeter() async {
     rig.devices = [mic]
     session.start(deviceUID: "active", permission: { true }, observe: rig.receive)
     await settle({ session.route?.device == 11 }, "meter did not open")
-    clock.advance(1.96)
+    clock.advance(3.96)
     // The converter delivers while a main-actor update is still queued.
     // Run the stall timer before that update, then release the main actor.
     mic.level?(0.8)

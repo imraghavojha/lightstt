@@ -128,6 +128,11 @@ public final class InputSession {
         guard route != nil, let current = service.health?.signal else { return }
         if signal != current {
             let take = epoch
+            if signal == .waiting, current != .waiting {
+                watch?.cancel()
+                armWatch(take)
+                guard epoch == take else { return }
+            }
             signal = current
             publishSignal()
             // An observer may cancel and reopen a different input synchronously.
