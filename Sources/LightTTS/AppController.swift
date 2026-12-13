@@ -290,6 +290,7 @@ import Darwin
     // Never deliver partial text. Keep only verified, nonempty audio from an
     // interrupted recording under the same retention policy as other Library entries.
     private func interrupted(_ take: CapturedAudio?, from name: String, started: Date, reason: String) {
+        Diagnostics.shared.trace(.captureInterrupted, value: .frames(take?.pcm.count ?? 0))
         Diagnostics.shared.record(.incomplete)
         guard let samples = take?.pcm, samples.containsSignal else {
             fail(reason + " Check the input and retry.")

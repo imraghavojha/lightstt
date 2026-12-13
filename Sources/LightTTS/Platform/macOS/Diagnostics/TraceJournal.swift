@@ -21,7 +21,7 @@ final class TraceJournal: Diagnostics.Receiver, @unchecked Sendable {
 
     typealias Probe = @Sendable () -> ([TraceUsage], Int)
     private let archive: TraceArchive
-    private let session = UInt64.random(in: 1..<(1 << 53))
+    private var session = UInt64.random(in: 1..<(1 << 53))
     private let info = TraceBuild()
     private let origin = DispatchTime.now().uptimeNanoseconds
     private let probe: Probe
@@ -62,16 +62,19 @@ final class TraceJournal: Diagnostics.Receiver, @unchecked Sendable {
     }
 
     func start() {
+        // Timestamp the recovery boundary before new observations are admitted.
+        let recovery = mark(.recoveredTail)
+        let previous = mark(.previousExitUnknown)
         lock.withLock { enabled = true }
         queue.async { [self] in
             if !prepared {
                 prepared = true
                 do {
                     let (last, truncated) = try archive.recover()
-                    if truncated { save(mark(.recoveredTail)) }
+                    if truncated { save(recovery) }
                     if let last, last.event != .step(.shutdown), last.event != .step(.traceStopped)
                     {
-                        save(mark(.previousExitUnknown))
+                        save(previous)
                     }
                 } catch { failed() }
             }
@@ -255,6 +258,8 @@ final class TraceJournal: Diagnostics.Receiver, @unchecked Sendable {
                 prepared = false
                 status = Status()
                 lost = 0
+                seq = 0
+                session = UInt64.random(in: 1..<(1 << 53))
                 completion(true)
             } catch { completion(false) }
         }

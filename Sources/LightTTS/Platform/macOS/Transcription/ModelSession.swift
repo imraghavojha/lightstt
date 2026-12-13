@@ -114,7 +114,7 @@ final class ModelSession {
         selectionChanged()
     }
 
-    private static func readPower() -> Bool {
+    static func readPower() -> Bool {
         guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
             let source = IOPSGetProvidingPowerSourceType(info)?.takeUnretainedValue()
         else { return false }

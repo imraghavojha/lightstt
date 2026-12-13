@@ -33,7 +33,7 @@ extension Diagnostics {
         case permissionGranted, requestedRoute, selectedRoute, actualRoute, routeMissing
         case routeNotice, routeMatches, routeMismatch, sealVerified, sealRejected, defaultChanged
         case captureOpened, captureSealed, drainedFrames, openingAbandoned, captureInterrupted
-        case preprocessingStarted, preprocessingFinished, processedFrames, silenceRemoved
+        case preprocessingStarted, preprocessingFinished
         case helperSpawned, helperLaunchFailed, helperStopping, helperExited, helperExitUnexpected
         case helperSignal, helperKillRequested, helperWaitFailed, helperRequest, helperResponse
         case helperRequestFailed, helperProtocolError, helperTimedOut, helperCancelled,
@@ -41,7 +41,7 @@ extension Diagnostics {
         case helperReadUS, helperInferenceUS, helperWarmUS, helperTimingMissing
         case focusLookup, focusAcquired, focusMissing, focusChanged, focusVerified
         case clipboardSnapshot, clipboardPrepared, clipboardRestoreRequested, clipboardRestoreFailed
-        case clipboardSkipped, postedCopy, postedPaste, deliveryFailed
+        case clipboardSkipped, postedCopy, deliveryFailed
         case popupRequested, popupVisible, popupNotVisible, popupRepositioned
         case historyLoading, historyLoaded, historyQueued, historyRetry, historyFallback
         case historyBacklog, historyDeleted, historyExpired, historyMove, historyMoved

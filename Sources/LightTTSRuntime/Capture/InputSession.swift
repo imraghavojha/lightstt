@@ -209,6 +209,7 @@ public final class InputSession {
     }
 
     public func cancel() {
+        if observe != nil && route == nil { diagnostics.trace(.openingAbandoned) }
         invalidate()
         service.cancel()
     }

@@ -122,6 +122,7 @@ final class StoppedTake {
         LaunchTrace.mark("paste-end")
         try check()
         guard outcome.delivery != .skipped else {
+            Diagnostics.shared.trace(.deliveryFailed, attempt: attempt)
             throw SpeechError.audio("Could not finish inserting text.")
         }
         if outcome.delivery == .historyOnly {

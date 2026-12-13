@@ -135,6 +135,8 @@ function analyzer(names) {
         recoveredTail: "Incomplete or unreadable final record after restart.",
         lostEvents: "The bounded queue dropped events. Coverage is incomplete.",
         writeFailed: "Trace storage failed. Coverage is incomplete.",
+        deliveryFailed: "The take ended without a successful delivery.",
+        captureInterrupted: "Capture ended unexpectedly. Check the drain and recovery events.",
         permissionDenied: "Input permission was denied.",
         hotkeyUnavailable: "A shortcut could not be installed.",
         playerAccessDenied: "Player control was denied.",
@@ -191,7 +193,7 @@ function analyzer(names) {
             if (!row) { invalid++; continue; }
             if (!sessions.has(row.session)) sessions.set(row.session, {
                 id: sessions.size+1, seq: 0, recent: [], settings: {}, previous: {}, inferences: 0,
-                partial: row.seq !== 1, version: rev(row.info.revision), os: row.info.os.join(".")
+                segment:0, version: rev(row.info.revision), os: row.info.os.join(".")
             });
             const s = sessions.get(row.session);
             if (row.seq <= s.seq) { duplicate++; continue; }
@@ -209,7 +211,24 @@ function analyzer(names) {
                 dropping += row.value || 1;
                 s.previous = {};
             }
-            if (incidents[row.event]) problem({...item, before:s.recent.join(" → ")},incidents[row.event]);
+            if (row.event === "previousExitUnknown" && timeline.length) {
+                // The marker belongs to this launch. Link the incident to the
+                // last known state in the previous process, never claim a crash.
+                const prior = timeline.slice(-8).filter(r=>r.session !== s.id);
+                const last = prior.at(-1);
+                if (last) problem({...last, event:row.event,
+                    before:prior.filter(r=>r.session===last.session).map(r=>r.event).join(" → ")},incidents[row.event]);
+                else problem(item,incidents[row.event]);
+            } else if (incidents[row.event]) problem({...item, before:s.recent.join(" → ")},incidents[row.event]);
+            if (row.event === "traceEnabled") {
+                s.segment++;
+                s.settings = {};
+                s.previous = {};
+                s.recent = [];
+                s.inferences = 0;
+            }
+            if (row.event === "wake") s.previous = {};
+            if (["warming","unloaded","engineFailure"].includes(row.event)) s.inferences = 0;
             s.recent.push(row.event);
             if (s.recent.length > 6) s.recent.shift();
             timeline.push(item);
@@ -217,12 +236,15 @@ function analyzer(names) {
             if (options.includes(row.event)) s.settings[row.event] = row.value;
             if (row.event === "onAC" || row.event === "onBattery") s.settings.power = row.event;
             if (!row.take) continue;
-            const key = s.id + "." + row.take;
+            const key = [s.id,s.segment,row.take].join(".");
             if (!takes.has(key)) takes.set(key, {items:[], settings:{...s.settings}, hadInference:s.inferences > 0});
             const t = takes.get(key);
             if (row.event === "start") t.settings = {...s.settings};
             if (row.event === "stop") t.atStop = {...s.settings};
-            if (row.event === "inference") s.inferences++;
+            if (row.event === "inference") {
+                t.hadInference = s.inferences > 0;
+                s.inferences++;
+            }
             t.items.push(item);
         }
         if (!timeline.length) throw new Error("No valid records");
@@ -260,11 +282,14 @@ function analyzer(names) {
             const service = diff(at("inference"), at("reply"));
             const helper = value("helperInferenceUS") === null ? null : ms(value("helperInferenceUS"));
             const toPost = diff(stop,post);
-            const toObserved = post && confirmed && diff(post,observed) !== null ? diff(stop,observed) : null;
+            const proof = post && observed && confirmed && diff(confirmed,post) !== null &&
+                diff(post,observed) !== null && many("pastePosted") === 1 && many("pasteObserved") === 1 &&
+                !at("pasteUnconfirmed") && (!cancelled || post.seq < cancelled.seq);
+            const toObserved = proof ? diff(stop,observed) : null;
             const actual = helper !== null && service !== null && helper <= service + .02 && many("helperInferenceUS") === 1 ? helper : null;
             const outside = toObserved !== null && actual !== null && actual <= toObserved ?
                 Math.round((toObserved-actual)*100)/100 : null;
-            const outcome = observed && post && confirmed && diff(post,observed) !== null && many("pastePosted") === 1 && many("pasteObserved") === 1 ? "observed" : at("pasteUnconfirmed") ? "unconfirmed" :
+            const outcome = proof ? "observed" : at("pasteUnconfirmed") ? "unconfirmed" :
                 post ? "posted" : at("postedCopy") && confirmed ? "copied" :
                 at("historyOnly") ? "history only" : at("failure") || at("timeout") || at("phaseError") ? "failed" :
                 at("noSpeech") ? "no speech" : cancelled ? "cancelled" : at("fileInput") && at("phaseDone") ?
@@ -348,7 +373,7 @@ function analyzer(names) {
     }
 
     function compareDays(report) {
-        const dates = unique(report.attempts.filter(t=>t.group).map(t=>t.utc.slice(0,10))).sort();
+        const dates = unique(report.attempts.filter(t=>t.group && t.outcome==="observed").map(t=>t.utc.slice(0,10))).sort();
         if (dates.length < 2) return {reason:"No two eligible UTC dates in this trace.", rows:[]};
         const day = date => ({ summary:report.summary, attempts:report.attempts.filter(t=>t.utc.startsWith(date)) });
         const result = compare(day(dates[0]),day(dates.at(-1)));

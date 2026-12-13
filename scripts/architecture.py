@@ -135,7 +135,33 @@ forbid(
         r"\b(print|NSLog|fputs)\(",
     ],
 )
-print("PASS native boundaries, single lifecycle owner and diagnostic input types")
+# Persisted observations have a closed vocabulary and numeric fields only.
+# A field addition requires reviewing both ends of the local protocol.
+journal = app / "Platform/macOS/Diagnostics"
+record = journal / "TraceRecord.swift"
+forbid(
+    record,
+    [
+        r"\b(?:let|var)\s+\w+\s*:\s*(?:\[)?(?:String|Any|Data|URL|Error|UUID|Date|NS\w+)\b",
+        r"\b(?:CodingKeys|userInfo|localizedDescription)\b",
+        r"\.encode\(\s*(?!event\.rawValue\)|step\.rawValue\)|self\))",
+    ],
+)
+storage = record.read_text().split("struct TraceBuild:", 1)[1]
+fields = re.findall(r"^ +(?:let|var)\s+(\w+):\s*([^\s]+)\s*$", storage, re.M)
+allowed = {
+    "UInt8", "UInt32", "UInt32?", "UInt64", "Int", "Int64", "[UInt16]",
+    "Counters?", "TraceName", "[TraceUsage]", "TraceBuild", "TraceReading?",
+}
+if len(fields) != 29 or any(kind not in allowed for _, kind in fields):
+    sys.exit(f"{record}: review the closed record schema and analyzer before adding fields")
+for path in journal.glob("*.swift"):
+    forbid(path, [r"\b(?:URLSession|NSPasteboard|NSLog|print|fputs|FileHandle\.standard\w+)\b"])
+forbid(
+    runtime / "Support/TraceEvent.swift",
+    [r"\bcase\s+\w+\([^)]*\b(String|Any|Data|URL|Error|UUID)\b", r"\b(?:print|NSLog|fputs)\("],
+)
+print("PASS native boundaries, single lifecycle owner, diagnostic input types and persisted fields")
 
 
 def verify_rules():
@@ -154,6 +180,11 @@ def verify_rules():
         (app / "AudioCapture.swift", "Timer.publish(every: 1, on: .main, in: .common)"),
         (app / "FocusTarget.swift", "NSPasteboard.general.clearContents()"),
         (runtime / "Support/Diagnostics.swift", "func record(_ text: String) {}"),
+        (runtime / "Support/TraceEvent.swift", "case unexpected(String)"),
+        (record, "    let windowCaption: String"),
+        (record, "    let mixed: [CustomField]"),
+        (record, 'try value.encode("canary")'),
+        (journal / "TraceArchive.swift", "URLSession.shared"),
     ]
     with tempfile.TemporaryDirectory() as tmp:
         shutil.copytree(sources, Path(tmp) / sources)

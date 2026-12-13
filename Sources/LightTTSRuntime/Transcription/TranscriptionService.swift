@@ -385,9 +385,12 @@ public final class TranscriptionService: TranscriptionServicing {
         warmTask?.cancel()
         warmTask = nil
         warmWaiters.removeAll()
-        if client != nil { Diagnostics.shared.record(.unloaded) }
-        client?.terminate()
-        client = nil
+        if let client {
+            Diagnostics.shared.trace(.modelUnloadRequested)
+            Diagnostics.shared.record(.unloaded)
+            client.terminate()
+            self.client = nil
+        }
         loaded = nil
         warming = nil
         publish()

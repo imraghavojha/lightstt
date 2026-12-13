@@ -350,6 +350,23 @@ jobs:
       - run: scripts/lab/releases.sh "${{ matrix.trial }}"
       - if: always()
         run: python3 scripts/lab/model.py
+  trace-live:
+    if: contains(github.event.head_commit.message, '[rc-suite]') || contains(github.event.head_commit.message, '[trace-live]')
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/virtual/fixture.sh speech
+      - run: python3 scripts/lab/model.py
+      - run: |
+          folder="$HOME/Library/Application Support/LightTTS-Local-Traces"
+          test ! -e "$folder"
+          LIGHTTTS_VARIANT=Diagnostics scripts/virtual/speech.sh
+          node scripts/trace/witness.js "$folder" 1 10 --virtual
+      - if: always()
+        run: python3 scripts/lab/model.py
   release-confirmation:
     if: contains(github.event.head_commit.message, '[v3-confirmation]')
     runs-on: macos-26
