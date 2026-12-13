@@ -183,7 +183,6 @@ final class FocusTarget: @unchecked Sendable {
     private func hasLiveFocus() -> Bool {
         guard !Thread.isMainThread else { return false }
         let system = AXUIElementCreateSystemWide()
-        AXUIElementSetMessagingTimeout(system, 0.1)
         var value: CFTypeRef?
         let status = AXUIElementCopyAttributeValue(
             system, kAXFocusedApplicationAttribute as CFString, &value)
@@ -195,13 +194,13 @@ final class FocusTarget: @unchecked Sendable {
             }
         }
         return Self.liveFocusMatches(expected: pid, status: status, systemPID: systemPID) {
-            guard window != nil, frontmostPID() == pid else { return false }
+            guard let window, frontmostPID() == pid else { return false }
             let app = AXUIElementCreateApplication(pid)
             AXUIElementSetMessagingTimeout(app, 0.1)
-            guard Self.attribute(app, kAXFrontmostAttribute) as? Bool == true else {
-                return false
-            }
-            return (try? requireSafeFocus(timeout: 0.1)) != nil
+            guard let active = Self.attribute(app, kAXFocusedWindowAttribute),
+                CFGetTypeID(active) == AXUIElementGetTypeID(), CFEqual(window, active)
+            else { return false }
+            return Self.attribute(app, kAXFrontmostAttribute) as? Bool == true
         }
     }
     private func frontmostPID() -> pid_t? {

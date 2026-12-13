@@ -30,6 +30,8 @@ enum ChromePaste {
             guard DispatchTime.now() < deadline else { exit(3) }
             try await Task.sleep(nanoseconds: 100_000_000)
         }
+        // Chrome can expose a window title before its first navigation settles.
+        try await Task.sleep(nanoseconds: 750_000_000)
         let board = NSPasteboard.general
         board.clearContents()
         precondition(board.setString("original", forType: .string))
@@ -41,6 +43,9 @@ enum ChromePaste {
         }
         await ClipboardSession.shared.finish()
         print("Chrome delivery", outcome.delivery, outcome.warning ?? "")
+        print(
+            "active", active(), "received", title().hasPrefix("PASS"),
+            "restored", board.string(forType: .string) == "original")
         guard outcome.delivery == .posted, outcome.warning == nil else { exit(4) }
         guard active(), title().hasPrefix("PASS") else { exit(5) }
         guard board.string(forType: .string) == "original" else { exit(6) }

@@ -37,7 +37,14 @@ def check(ref, checkout):
 
 
 def exercise():
-    original = read(BASE, "Package.swift")
+    # The model port intentionally changed the FluidAudio pin. Check today's
+    # tree against its exact dependency baseline. check() still rejects reuse
+    # of build products across different lock files in paired measurements.
+    old = b"6b516c3dbf6275cff692ea38bed2bd5764ea74cd"
+    current = b"a4a2679591e9c9c2fa73c417f60c5cdc1930bdfb"
+    original = read(BASE, "Package.swift").replace(old, current)
+    if Path("Package.resolved").read_bytes() != read(BASE, "Package.resolved").replace(old, current):
+        raise ValueError("unexpected dependency lock")
     tested = Path("Package.swift").read_bytes()
     for candidate in (original, tested):
         validate(original, candidate)
