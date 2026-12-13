@@ -90,7 +90,7 @@ extension PlayerControlling {
 
     func permissions(
         _ ids: [String], gate: MediaGate, phase: MediaGate.Phase,
-        receive: (String, Bool) -> Void
+        receive: (String, PlayerPermission) -> Void
     ) {
         guard !ids.isEmpty else { return }
         guard let permissionProbe else {
@@ -98,11 +98,11 @@ extension PlayerControlling {
                 guard gate.permits(phase) else { return }
                 let allowed = authorized(id)
                 guard gate.permits(phase) else { return }
-                receive(id, allowed)
+                receive(id, allowed ? .allowed : .unavailable)
             }
             return
         }
-        permissionProbe.visit(ids, gate: gate, phase: phase) { receive($0, $1 == .allowed) }
+        permissionProbe.visit(ids, gate: gate, phase: phase, receive: receive)
     }
 
     func preparePause(_ player: String) {}
@@ -119,6 +119,7 @@ struct PlayerPauseError: Error {
 }
 
 final class PlayerMediaController: MediaControlling {
+    var onPermissionIssue: ((PlayerPermission) -> Void)?
     var onObservedPause: (() -> Void)?
     var onObservedResume: (() -> Void)?
     var onUnconfirmedResume: (() -> Void)?
@@ -156,8 +157,9 @@ final class PlayerMediaController: MediaControlling {
         var paused: [String] = []
         var failed = false
         var commanded = false
-        players.permissions(running, gate: gate, phase: .pause) { player, allowed in
-            guard allowed, let state = readState(player) else {
+        players.permissions(running, gate: gate, phase: .pause) { player, decision in
+            if decision != .allowed { onPermissionIssue?(decision) }
+            guard decision == .allowed, let state = readState(player) else {
                 resumable.remove(player)
                 failed = true
                 return
@@ -205,11 +207,12 @@ final class PlayerMediaController: MediaControlling {
         // A pending identifier remains eligible through an interrupted wait.
         // A denial, new item or sent Play retires it, even without a reply.
         let owned = resumable.intersection(paused).sorted()
-        players.permissions(owned, gate: gate, phase: .resume) { player, allowed in
+        players.permissions(owned, gate: gate, phase: .resume) { player, decision in
             guard resumable.remove(player) != nil, players.runningPlayers().contains(player) else {
                 return
             }
-            guard allowed, let state = readState(player) else {
+            if decision != .allowed { onPermissionIssue?(decision) }
+            guard decision == .allowed, let state = readState(player) else {
                 onUnconfirmedResume?()
                 return
             }

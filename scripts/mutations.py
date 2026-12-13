@@ -15,6 +15,7 @@ changes = [
     ('InputActivity.swift', 'silentUpdates < 32 else', 'true else', 'unbounded queued meter'),
     ('InputSession.swift', 'guard epoch == take else', 'guard epoch != take || true else', 'previous meter reached a new observer'),
     ('InputSession.swift', 'retrying: attempt > 0', 'retrying: false', 'failed capture path repeated'),
+    ('PlaybackTrace.swift', 'log.record(event, attempt: attempt)', 'log.record(event, attempt: log.currentAttempt())', 'late playback trace lost operation identity'),
     ('Diagnostics.swift', 'if signals == 3 {', 'if false {', 'signal storm evicted recent history'),
     ('PasteReadback.swift', 'return content.utf16.elementsEqual(text.utf16)', 'return true', 'false paste confirmation'),
     ('VolumeOwnership.swift', 'let value = read(channel) else { return [] }', 'let value = read(channel) else { continue }', 'accepted a partially writable device'),

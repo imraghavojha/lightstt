@@ -92,22 +92,28 @@ final class SystemVolume {
     private let queue: DispatchQueue
     private let device: DeviceVolume
     private let session: OutputVolumeSession
+    private let trace: PlaybackTrace
     private var observers: [LTHALObservation] = []
 
-    convenience init?(input: RouteIdentity, queue: DispatchQueue) {
+    convenience init?(
+        input: RouteIdentity, queue: DispatchQueue, trace: PlaybackTrace = PlaybackTrace()
+    ) {
         guard let volume = DeviceVolume(input.device, scope: kAudioDevicePropertyScopeInput),
             InputDevice.matches(input.device, expected: input), volume.attached
         else { return nil }
-        self.init(volume, queue: queue)
+        self.init(volume, queue: queue, trace: trace)
     }
 
-    convenience init?(output: AudioDeviceID, queue: DispatchQueue) {
+    convenience init?(
+        output: AudioDeviceID, queue: DispatchQueue, trace: PlaybackTrace = PlaybackTrace()
+    ) {
         guard let volume = DeviceVolume(output, scope: kAudioDevicePropertyScopeOutput)
         else { return nil }
-        self.init(volume, queue: queue)
+        self.init(volume, queue: queue, trace: trace)
     }
 
-    private init(_ volume: DeviceVolume, queue: DispatchQueue) {
+    private init(_ volume: DeviceVolume, queue: DispatchQueue, trace: PlaybackTrace) {
+        self.trace = trace
         device = volume
         self.queue = queue
         session = OutputVolumeSession(controller: volume) { Thread.sleep(forTimeInterval: 0.02) }
@@ -126,19 +132,19 @@ final class SystemVolume {
             {
                 observers.append(observation)
             } else {
-                Diagnostics.shared.record(.volumeWatchUnavailable)
+                trace.record(.volumeWatchUnavailable)
             }
         }
-        Diagnostics.shared.record(confirmed ? .volumeChanged : .volumeUnconfirmed)
+        trace.record(confirmed ? .volumeChanged : .volumeUnconfirmed)
         return confirmed
     }
 
     func restore() {
         observers.removeAll()
         switch session.end() {
-        case .restored: Diagnostics.shared.record(.volumeRestored)
-        case .userAdjusted: Diagnostics.shared.record(.volumeAdjusted)
-        case .unconfirmed: Diagnostics.shared.record(.volumeUnconfirmed)
+        case .restored: trace.record(.volumeRestored)
+        case .userAdjusted: trace.record(.volumeAdjusted)
+        case .unconfirmed: trace.record(.volumeUnconfirmed)
         case .unchanged: break
         }
     }

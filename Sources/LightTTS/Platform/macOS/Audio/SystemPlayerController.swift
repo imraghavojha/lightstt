@@ -65,7 +65,11 @@ final class SystemPlayerController: PlayerControlling {
     private let intent = PlayerIntentTracker()
     private var observers: [NSObjectProtocol] = []
     private let transport: any PlayerEventTransport
-    init(transport: any PlayerEventTransport = AppleEvents()) {
+    private let trace: PlaybackTrace
+    init(
+        transport: any PlayerEventTransport = AppleEvents(), trace: PlaybackTrace = PlaybackTrace()
+    ) {
+        self.trace = trace
         self.transport = transport
         for (name, bundle) in [
             ("com.apple.Music.playerInfo", "com.apple.Music"),
@@ -108,11 +112,11 @@ final class SystemPlayerController: PlayerControlling {
     func ownershipValid(_ player: String) -> Bool {
         guard intent.valid(player) else { return false }
         guard let paused = tracks[player], let current = track(player) else {
-            Diagnostics.shared.record(.resumeUnconfirmed)
+            trace.record(.resumeUnconfirmed)
             return false
         }
         guard paused == current, intent.valid(player) else {
-            Diagnostics.shared.record(.playbackChanged)
+            trace.record(.playbackChanged)
             intent.cancel(player)
             return false
         }
@@ -202,7 +206,7 @@ final class SystemPlayerController: PlayerControlling {
         guard intent.valid(player) else { return false }
         tracks.removeValue(forKey: player)
         intent.cancel(player)
-        Diagnostics.shared.record(.resumeRequested)
+        trace.record(.resumeRequested)
         return send(eventClass(player), "Play", player: player) != nil
     }
     private func eventClass(_ player: String) -> String {

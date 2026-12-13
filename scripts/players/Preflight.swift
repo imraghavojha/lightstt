@@ -265,6 +265,8 @@ private final class RestoringPlayers: PlayerControlling {
             let gate = MediaGate()
             let direct = PlayerMediaController(players: players, gate: gate)
             let session = MediaPauseSession(controller: direct)
+            var issues: [PlayerPermission] = []
+            direct.onPermissionIssue = { issues.append($0) }
             for _ in 0..<10 {
                 gate.setOperation(gate.start())
                 do {
@@ -282,7 +284,12 @@ private final class RestoringPlayers: PlayerControlling {
             precondition(barrier.entered.wait(timeout: .now() + 1) == .success)
             precondition(barrier.closed.wait(timeout: .now() + 1) == .success)
             precondition(players.pauses == 10 && players.resumes == 10 && barrier.count == 10)
-            if barrier.failed { missed += 1 }
+            precondition(issues.count == 10)
+            if barrier.failed {
+                missed += 1
+            } else {
+                precondition(issues.allSatisfy { $0 == .denied })
+            }
         }
         print(
             "LAB preflight.overlap",

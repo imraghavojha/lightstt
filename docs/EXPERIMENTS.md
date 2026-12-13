@@ -125,4 +125,3 @@ The callback counts come from the largest positive class deltas reported by the 
 | Stop to display | 1,608 → 1,486 | 7,870 → 2,402 | 1,686 → 1,495 | 6,659 → 1,707 |
 
 Warm CPU per input minute was 77.08 → 35.98 s (−53.3%), of which the app used 1.81 → 1.29 s. Summed footprint after a common 600.13 s quiet interval went from 180.64 to 170.08 MiB, split 12.97 → 11.25 for the app and 167.67 → 158.83 for the helper. Sampled concurrent peak went from 181.52 to 172.27 MiB. Quiet CPU was 36.38 → 23.48 ms (−35.5%), interrupt wakes 27 → 9 and package wakes 16 → 7. Energy read zero even under load and is unavailable. Both cold and warm p95 are sensitive to individual multi-second outliers here. No claim of a similar speedup for other processors, models or delivery paths follows.
-
