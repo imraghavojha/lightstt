@@ -88,9 +88,19 @@ import LightTTSRuntime
                 name: NSApplication.didChangeScreenParametersNotification, object: nil)
         }
     }
+    // Both the delivery state and the copy flag can change. Render only
+    // the complete transition. Restart the same appearance animation,
+    // preserving the window's Space, drag position and ordering.
+    private var confirming = false
+    func presentConfirmation(_ present: () -> Void) {
+        confirming = true
+        defer { confirming = false }
+        present()
+    }
+
     func refresh(state: String, message: String, copiedToClipboard: Bool) {
         // hide() owns the Island collapse. A Mini about to be ordered out needs no new layout.
-        guard state != "idle", visible, let hud else { return }
+        guard !confirming, state != "idle", visible, let hud else { return }
         hud.apply(state: state, message: message, copied: copiedToClipboard, appearing: false)
     }
     func show(state: String, message: String, copiedToClipboard: Bool) {
@@ -109,7 +119,7 @@ import LightTTSRuntime
         let wasHiding = panelHide != nil
         panelHide?.cancel()
         panelHide = nil
-        let appearing = !p.isVisible || wasHiding
+        let appearing = !p.isVisible || wasHiding || confirming
         if style == "Island", let island = IslandMetrics.current() {
             p.allowsDragging = false
             if p.frame != island.panelFrame { p.setFrame(island.panelFrame, display: false) }

@@ -590,6 +590,138 @@ jobs:
       - run: SOAK_HEAP=1 LIGHTTTS_SOAK=extended scripts/virtual/speech.sh
       - if: always()
         run: python3 scripts/lab/model.py
+  picker-signals:
+    if: contains(github.event.head_commit.message, '[picker-signals]')
+    runs-on: macos-26
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/virtual/fixture.sh
+      - run: PICKER_SIGNALS=1 scripts/picker/run.sh
+  repeated-capture:
+    if: contains(github.event.head_commit.message, '[repeat-capture]')
+    runs-on: macos-26
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: HAL_EXTENDED=1 scripts/lab/hal-growth.sh
+  settings-lifetime:
+    if: contains(github.event.head_commit.message, '[settings-lifetime]')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/settings/run.sh
+  settings-menu:
+    if: contains(github.event.head_commit.message, '[settings-menu]')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: SETTINGS_MODE=passive scripts/settings/run.sh
+  order:
+    if: contains(github.event.head_commit.message, '[order-accessory]')
+    runs-on: macos-26
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/settings/order.sh
+  release-window:
+    if: contains(github.event.head_commit.message, '[release-window]')
+    runs-on: macos-26
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/settings/order.sh --release
+  retention-followup:
+    if: contains(github.event.head_commit.message, '[after-window]')
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: FOLLOW=1 SETTINGS_MODE=passive scripts/settings/run.sh
+  receipt-clock:
+    if: contains(github.event.head_commit.message, '[receipt-clock]')
+    runs-on: macos-26
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          test "$(uname -m)" = arm64
+          swiftc -O -parse-as-library Sources/LightTTSRuntime/Insertion/PasteObservation.swift scripts/lab/ReadCost.swift -o "$RUNNER_TEMP/clock"
+          "$RUNNER_TEMP/clock"
+  editor-clients:
+    if: contains(github.event.head_commit.message, '[editors]')
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/editors/run.sh textedit
+      - if: always()
+        run: scripts/editors/run.sh web
+  editor-parity:
+    if: contains(github.event.head_commit.message, '[editor-parity]')
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/editors/run.sh textedit
+      - if: always()
+        run: EDITOR_TEST=parity scripts/editors/run.sh web
+  editor-launch:
+    if: contains(github.event.head_commit.message, '[editor-launch]')
+    runs-on: macos-26
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: EDITOR_TRACE=1 EDITOR_REPEATS=22 scripts/editors/run.sh textedit
+  focus-readback:
+    if: contains(github.event.head_commit.message, '[focus-readback]')
+    strategy:
+      fail-fast: false
+      matrix:
+        loss: [role, element]
+    env:
+      EDITOR_MISS: ${{ matrix.loss }}
+    runs-on: macos-26
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/editors/run.sh textedit
+      - if: always()
+        run: scripts/lab/focus-changes.sh
   independent:
     if: contains(github.event.head_commit.message, '[independent]')
     runs-on: macos-26
@@ -601,3 +733,57 @@ jobs:
       - run: scripts/players/independent.sh --mutate
       - run: scripts/players/independent.sh --sanitize
       - run: scripts/players/run.sh --port
+  rollback:
+    if: contains(github.event.head_commit.message, '[rollback]')
+    runs-on: macos-26
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/clipboard/rollback.sh
+  board-cost:
+    if: contains(github.event.head_commit.message, '[board-cost]')
+    runs-on: macos-26
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: scripts/clipboard/cost.sh
+  backing:
+    if: contains(github.event.head_commit.message, '[backing]')
+    runs-on: macos-26
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/lab/backing.sh
+  settings-reentry:
+    if: contains(github.event.head_commit.message, '[settings-reentry]')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: REENTER=1 SETTINGS_MODE=passive scripts/settings/run.sh
+  popup-click:
+    if: contains(github.event.head_commit.message, '[popup-click]')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/lab/popup-click.sh

@@ -1,9 +1,12 @@
 import sys, os, subprocess, re, json, selectors, time, shutil
 from pathlib import Path
 
-assert os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+assert __debug__
+signals = os.getenv("PICKER_SIGNALS") == "1"
 if len(sys.argv) == 2:
     root = Path(sys.argv[1]) / "Sources/LightTTS"
+
+    assert root.resolve() != Path("Sources/LightTTS").resolve()
 
     def inject(path, old, new, append=""):
         f = root / path
@@ -47,11 +50,23 @@ extension MenuBarController {
 }
 """,
     )
+    if signals:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from virtual.instrument import observe_signal
+
+        observe_signal(inject)
+        shutil.copy("Tests/VirtualInput/Signature.swift", root)
+        witness = Path("Tests/VirtualInput/Exercise.swift").read_text()
+        boundary = "@MainActor enum SignalExercise"
+        assert witness.count(boundary) == 1
+        (root / "SignalWitness.swift").write_text(witness.split(boundary)[0])
     sys.exit()
+assert os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
 assert subprocess.check_output(["sysctl", "-n", "hw.model"]).startswith(b"VirtualMac")
 
 
 tracking = []
+signatures = []
 
 
 def read(p, stage):
@@ -63,6 +78,10 @@ def read(p, stage):
             assert line, ("closed", stage, p.poll())
             if re.fullmatch(rb"LAB picker\.[a-z]+ \[[0-9, -]+\]\n", line):
                 print(line.decode(), end="", flush=True)
+                if line.startswith(b"LAB picker.samples "):
+                    row = json.loads(line.split(b" ", 2)[-1])
+                    assert len(row) == 10 and row[8:] == [1, 0]
+                    signatures.append(row[0])
                 if line.startswith(b"LAB picker.mark "):
                     event = json.loads(line.split(b" ", 2)[-1])[0]
                     if event < 2:
@@ -122,6 +141,10 @@ with (
             app.stdin.write(b"A")
             ok += 1
         assert tracking == [0, 1] * 12, "missing or duplicate native menu tracking"
+        if signals:
+            assert signatures == [0, 4, 1, 3, 2, 1, 4, 0, 3, 0, 2, 4]
+        else:
+            assert not signatures
         driver.stdin.write(b"Q")
         assert driver.wait(timeout=6) == 0 and app.wait(timeout=8) == 0 and ok == 36
     finally:

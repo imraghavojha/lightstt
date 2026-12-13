@@ -113,7 +113,13 @@ final class RouteCensus: @unchecked Sendable {
         await pause(1000)
         let kept = app.history.map(\.id)
         let board = NSPasteboard.general.changeCount
-        for p in 0..<4 {
+        // Keep the original direct / AUHAL / full-app experiment separate.
+        // In the longer run, alternate a fixed pin with 1,000 changes
+        // between the same pin and the system default, all through the app.
+        let extended = env["HAL_EXTENDED"] == "1"
+        let phases = extended ? (4..<10) : (0..<4)
+        for p in phases {
+            if extended { InputSelection.current = pin }
             await report(p, 0)
             let before = RouteCensus.shared.finished
             for n in 1...1000 {
@@ -124,8 +130,10 @@ final class RouteCensus: @unchecked Sendable {
                     await Task.yield()
                 case 1, 2:
                     await capture(pin, direct: p == 1)
-                case 3:
-                    InputSelection.current = n.isMultiple(of: 2) ? pin : ""
+                case 3...9:
+                    if !p.isMultiple(of: 2) {
+                        InputSelection.current = n.isMultiple(of: 2) ? pin : ""
+                    }
                     app.start()
                     await wait { app.inputObserved == .silent }
                     require(app.state == "recording" && app.recordingPanelVisible)
@@ -138,6 +146,11 @@ final class RouteCensus: @unchecked Sendable {
                 if n.isMultiple(of: 100) { await report(p, n) }
             }
             require(app.history.map(\.id) == kept && NSPasteboard.general.changeCount == board)
+        }
+        if extended {
+            // Record a final settled checkpoint. No new requests or writes.
+            await pause(30_000)
+            await report(10, 0)
         }
         menu.endProbe()
     }

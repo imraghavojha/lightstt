@@ -24,7 +24,7 @@ final class FocusTarget: @unchecked Sendable {
     }
     // Each pair describes the same point in time. Some applications only
     // support singular lookups, so preserve their original fallback path.
-    private static func pair(_ element: AXUIElement, _ a: String, _ b: String) -> (
+    private static func pair(_ element: AXUIElement, _ a: String, _ b: String, atStop: Bool) -> (
         CFTypeRef?, CFTypeRef?
     ) {
         var result: CFArray?
@@ -42,6 +42,16 @@ final class FocusTarget: @unchecked Sendable {
                 if AXValueGetType(failure) == .axError, AXValueGetValue(failure, .axError, &error),
                     error == .noValue || error == .attributeUnsupported
                 {
+                    // At Stop, an empty primary slot in a multi-attribute
+                    // response can mask the focused field or its role. One
+                    // direct read here binds the ticket before inference.
+                    // Never retarget at publication or retry the command.
+                    if atStop, index == 0, error == .noValue {
+                        let original: Float = key == kAXRoleAttribute ? 0.25 : 0.5
+                        AXUIElementSetMessagingTimeout(element, 0.04)
+                        defer { AXUIElementSetMessagingTimeout(element, original) }
+                        return attribute(element, key)
+                    }
                     return nil
                 }
                 return attribute(element, key)
@@ -52,18 +62,21 @@ final class FocusTarget: @unchecked Sendable {
         return (field(0, a), field(1, b))
     }
 
-    private static func focus(_ app: AXUIElement) -> (AXUIElement?, AXUIElement?) {
+    private static func focus(_ app: AXUIElement, atStop: Bool = false) -> (
+        AXUIElement?, AXUIElement?
+    ) {
         func target(_ value: CFTypeRef?) -> AXUIElement? {
             guard let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
             return (value as! AXUIElement)
         }
-        let (element, window) = pair(app, kAXFocusedUIElementAttribute, kAXFocusedWindowAttribute)
+        let (element, window) = pair(
+            app, kAXFocusedUIElementAttribute, kAXFocusedWindowAttribute, atStop: atStop)
         return (target(element), target(window))
     }
 
-    private static func roles(_ element: AXUIElement?) -> (String?, String?) {
+    private static func roles(_ element: AXUIElement?, atStop: Bool = false) -> (String?, String?) {
         guard let element else { return (nil, nil) }
-        let (role, subrole) = pair(element, kAXRoleAttribute, kAXSubroleAttribute)
+        let (role, subrole) = pair(element, kAXRoleAttribute, kAXSubroleAttribute, atStop: atStop)
         return (role as? String, subrole as? String)
     }
 
@@ -113,9 +126,9 @@ final class FocusTarget: @unchecked Sendable {
                 cacheLock.unlock()
             }
         }
-        let (element, window) = focus(app)
+        let (element, window) = focus(app, atStop: true)
         if let element { AXUIElementSetMessagingTimeout(element, 0.25) }
-        let (role, subrole) = roles(element)
+        let (role, subrole) = roles(element, atStop: true)
         let disposition = focusDisposition(
             role: role, subrole: subrole,
             secureInput: secure,
