@@ -4,6 +4,9 @@ import LightTTSRuntime
 @_silgen_name("counters")
 private func counters(_ pid: Int32, _ output: UnsafeMutablePointer<UInt64>) -> Int32
 
+@_silgen_name("board_heap")
+private func heap(_ output: UnsafeMutablePointer<UInt64>)
+
 // Never inspect the general pasteboard. The seeder and independent reader
 // run outside the publishing process's measurement window.
 @main enum BoardCost {
@@ -68,7 +71,46 @@ private func counters(_ pid: Int32, _ output: UnsafeMutablePointer<UInt64>) -> I
             sample(),
         ]
     }
+    @MainActor private static func repeated(_ app: NSApplication) async throws {
+        let policy = Int(arguments[3])!
+        let board = NSPasteboard.withUniqueName()
+        try await Task.sleep(nanoseconds: 250_000_000)
+        func mark(_ index: Int, _ stage: Int) {
+            var stats = [UInt64](repeating: 0, count: 3)
+            heap(&stats)
+            let fields = [Int(arguments[1])!, group, policy, index, stage].map { UInt64($0) }
+            print("LAB board.repeated", fields + stats + sample())
+            fflush(stdout)
+        }
+        mark(0, 0)
+        for cycle in 1...12 {
+            try observer("seed", board)
+            let timing = try await exercise(board)
+            mark(cycle, 1)
+            try await Task.sleep(nanoseconds: 260_000_000)
+            mark(cycle, 2)
+            try observer("confirm", board)
+            board.clearContents()
+            try await Task.sleep(nanoseconds: 110_000_000)
+            mark(cycle, 3)
+            let header = [Int(arguments[1])!, group, policy, cycle].map { UInt64($0) }
+            print("LAB board.intervals", header + timing.flatMap { $0 })
+        }
+        board.releaseGlobally()
+        try await Task.sleep(nanoseconds: 2_000_000_000)
+        mark(12, 4)
+        app.terminate(nil)
+    }
     @MainActor static func main() async throws {
+        if arguments.count == 5 {
+            let app = NSApplication.shared
+            app.setActivationPolicy(.accessory)
+            Task { @MainActor in
+                do { try await repeated(app) } catch { exit(78) }
+            }
+            app.run()
+            return
+        }
         if arguments.count == 4 {
             try check(NSPasteboard(name: .init(arguments[3])))
             return

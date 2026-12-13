@@ -7,6 +7,7 @@ swiftc -O -parse-as-library -module-name LightTTSRuntime -emit-module -emit-libr
   $(find Sources/LightTTSRuntime -name '*.swift') \
   -emit-module-path "$tmp/LightTTSRuntime.swiftmodule" -o "$tmp/libLightTTSRuntime.dylib"
 clang -fobjc-arc -O2 -c scripts/lab/resources.m -o "$tmp/resources.o"
+clang -O2 -c scripts/clipboard/Heap.c -o "$tmp/heap.o"
 for arm in 0 1; do
     if [[ $arm == 0 ]]; then
         # Incumbent implementation, fixed independently of any experiment branch.
@@ -19,8 +20,17 @@ for arm in 0 1; do
 ' "$tmp/source" >"$tmp/ClipboardSession.swift"
     grep -q BoardCost.restore "$tmp/ClipboardSession.swift"
     swiftc -O -parse-as-library -L "$tmp" -I "$tmp" -lLightTTSRuntime -Xlinker -rpath -Xlinker "$tmp" \
-      "$tmp/resources.o" "$tmp/ClipboardSession.swift" scripts/clipboard/BoardCost.swift -o "$tmp/run$arm"
+      "$tmp/resources.o" "$tmp/heap.o" "$tmp/ClipboardSession.swift" scripts/clipboard/BoardCost.swift -o "$tmp/run$arm"
 done
+if [[ ${1:-} == --repeat ]]; then
+    for arm in 0 1; do
+        for size in 3 1; do
+            "$tmp/run$arm" "$arm" "$size" 0 repeated
+            MallocLargeCache=0 "$tmp/run$arm" "$arm" "$size" 1 repeated
+        done
+    done
+    exit
+fi
 for trial in {0..7}; do
     for size in {0..3}; do
         first=$(((trial + size) % 2))
