@@ -8,7 +8,6 @@ swiftc -O -parse-as-library -module-name LightTTSRuntime -emit-module -emit-libr
   -emit-module-path "$tmp/LightTTSRuntime.swiftmodule" -o "$tmp/libLightTTSRuntime.dylib"
 clang -fobjc-arc -O2 -c scripts/lab/resources.m -o "$tmp/resources.o"
 clang -O2 -c scripts/clipboard/Heap.c -o "$tmp/heap.o"
-clang -fobjc-arc -O2 -c scripts/clipboard/Independent.m -o "$tmp/independent.o"
 for arm in 0 1; do
     if [[ $arm == 0 ]]; then
         # Incumbent implementation, fixed independently of any experiment branch.
@@ -28,7 +27,7 @@ for arm in 0 1; do
     fi
     grep -q BoardCost.restore "$tmp/ClipboardSession.swift"
     swiftc -O -parse-as-library -L "$tmp" -I "$tmp" -lLightTTSRuntime -Xlinker -rpath -Xlinker "$tmp" \
-      "$tmp/resources.o" "$tmp/heap.o" "$tmp/independent.o" -framework ApplicationServices -import-objc-header scripts/clipboard/Independent.h "$tmp/ClipboardSession.swift" scripts/clipboard/BoardCost.swift -o "$tmp/run$arm"
+      "$tmp/resources.o" "$tmp/heap.o" "$tmp/ClipboardSession.swift" scripts/clipboard/BoardCost.swift -o "$tmp/run$arm"
 done
 if [[ ${1:-} == --stages ]]; then
     for size in 3 2 1 0; do

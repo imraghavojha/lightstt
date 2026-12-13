@@ -82,7 +82,11 @@ final class ClipboardSession: TranscriptClipboard {
             guard !types.isEmpty else { throw FocusError.clipboardUnavailable }
             return try types.map { type in
                 try autoreleasepool {
-                    guard let data = independent(board.name.rawValue, index, type.rawValue) else {
+                    let reader = NSPasteboard(name: board.name)
+                    guard reader.changeCount == count, let sequence = reader.pasteboardItems,
+                        sequence.count == items.count,
+                        let data = sequence[index].data(forType: type)
+                    else {
                         throw FocusError.clipboardUnavailable
                     }
                     return (type, data)
