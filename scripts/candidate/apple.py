@@ -175,6 +175,7 @@ if len(checks) != sum(map(len, groups.values())):
 # Explicit short wiring checks and a longer instrumented run. None can
 # substitute for a complete release measurement or the unmodified soak.
 optional = {
+    "chrome-paste": Check(8, "scripts/hosted/chrome-paste.sh"),
     "trace-witness": Check(20, "scripts/lab/releases.sh trace-witness", models=V3),
     "packet-sample": Check(30, SPEECH + "SOAK_SOURCE=1 scripts/virtual/speech.sh", models=V3),
     "packet-endurance": Check(

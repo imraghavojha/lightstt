@@ -166,17 +166,43 @@ final class FocusTarget: @unchecked Sendable {
         }
         verified = true
     }
-    // NSWorkspace can lag the Window Server while this app's run loop
-    // is occupied. Query the foreground process across the IPC boundary.
+    // A positive system-wide answer always wins, including an app switch.
+    // Chrome on macOS 27 can return cannotComplete here even when its own
+    // AXFrontmost and focused window are available. Never trust a cached
+    // NSWorkspace PID alone, or retry a command after posting it.
+    static func liveFocusMatches(
+        expected: pid_t, status: AXError, systemPID: pid_t?, verifyWindow: () -> Bool
+    ) -> Bool {
+        switch status {
+        case .success: return systemPID == expected
+        case .cannotComplete, .noValue: return verifyWindow()
+        default: return false
+        }
+    }
+
     private func hasLiveFocus() -> Bool {
         guard !Thread.isMainThread else { return false }
-        guard
-            let value = Self.attribute(
-                AXUIElementCreateSystemWide(), kAXFocusedApplicationAttribute),
-            CFGetTypeID(value) == AXUIElementGetTypeID()
-        else { return false }
-        var process: pid_t = 0
-        return AXUIElementGetPid(value as! AXUIElement, &process) == .success && process == pid
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, 0.1)
+        var value: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(
+            system, kAXFocusedApplicationAttribute as CFString, &value)
+        var systemPID: pid_t?
+        if status == .success, let value, CFGetTypeID(value) == AXUIElementGetTypeID() {
+            var process: pid_t = 0
+            if AXUIElementGetPid(value as! AXUIElement, &process) == .success {
+                systemPID = process
+            }
+        }
+        return Self.liveFocusMatches(expected: pid, status: status, systemPID: systemPID) {
+            guard window != nil, frontmostPID() == pid else { return false }
+            let app = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(app, 0.1)
+            guard Self.attribute(app, kAXFrontmostAttribute) as? Bool == true else {
+                return false
+            }
+            return (try? requireSafeFocus(timeout: 0.1)) != nil
+        }
     }
     private func frontmostPID() -> pid_t? {
         NSWorkspace.shared.frontmostApplication?.processIdentifier
