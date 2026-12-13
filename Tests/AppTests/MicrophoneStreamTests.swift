@@ -131,6 +131,61 @@ extension MicrophoneStreamTests {
         }
     }
 
+    // The existing endpoint tests pass even when the middle of a reused
+    // 4,800-frame callback has been replaced with bytes from the next one.
+    // Run two independent converters and invalidate each returned buffer
+    // immediately in just one of them.
+    func testReturnedPacketStorageCanBeOverwrittenImmediately() throws {
+        for rate in [8000, 16000, 24000, 44100, 48000, 96000] {
+            for channels: AVAudioChannelCount in [1, 2] {
+                for count in [4800, 7680] {
+                    let format = try XCTUnwrap(
+                        AVAudioFormat(
+                            standardFormatWithSampleRate: Double(rate), channels: channels))
+                    let expected = try XCTUnwrap(MicrophoneStream(format))
+                    let candidate = try XCTUnwrap(MicrophoneStream(format))
+                    let reused = try XCTUnwrap(
+                        AVAudioPCMBuffer(
+                            pcmFormat: format, frameCapacity: UInt32(count)))
+                    var stable = [AVAudioPCMBuffer]()
+                    var actual = [Float]()
+                    var reference = [Float]()
+                    var offset = 0
+                    while offset < rate * 2 {
+                        let frozen = try XCTUnwrap(
+                            AVAudioPCMBuffer(
+                                pcmFormat: format, frameCapacity: UInt32(count)))
+                        stable.append(frozen)
+                        let length = min(count, rate * 2 - offset)
+                        frozen.frameLength = UInt32(length)
+                        reused.frameLength = UInt32(length)
+                        for c in 0..<Int(channels) {
+                            let values = frozen.floatChannelData![c]
+                            for i in 0..<length {
+                                values[i] = Float(((offset + i) * (c + 3)) % 401 - 200) / 2048
+                            }
+                            reused.floatChannelData![c].update(from: values, count: length)
+                        }
+                        let sample = expected.receive(frozen, into: &reference)
+                        XCTAssertEqual(candidate.receive(reused, into: &actual), sample)
+                        for c in 0..<Int(channels) {
+                            reused.floatChannelData![c].update(repeating: 0.95, count: length)
+                        }
+                        offset += length
+                    }
+                    withExtendedLifetime(stable) { expected.finish(into: &reference) }
+                    candidate.finish(into: &actual)
+                    let label = "rate \(rate), channels \(channels), packet \(count)"
+                    XCTAssertFalse(candidate.failed || expected.failed, label)
+                    XCTAssertEqual(reference.count, 32000, label)
+                    XCTAssertTrue(
+                        actual.elementsEqual(reference, by: { $0.bitPattern == $1.bitPattern }),
+                        label)
+                }
+            }
+        }
+    }
+
     func testOddBluetoothAndHardwarePacketsPreserveEndpoints() throws {
         for rate in [8000, 16000, 24000, 32000, 44100, 48000, 96000] {
             for packet in [113, 4800] {

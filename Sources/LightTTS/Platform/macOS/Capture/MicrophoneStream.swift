@@ -16,7 +16,8 @@ final class MicrophoneStream {
     private final class Conversion {
         final class Supply {
             var input: AVAudioPCMBuffer?
-            var delivered = false
+            enum State { case waiting, borrowed, returned }
+            var state = State.waiting
         }
         let supply = Supply()
         let read: AVAudioConverterInputBlock
@@ -39,11 +40,12 @@ final class MicrophoneStream {
                     status.pointee = .endOfStream
                     return nil
                 }
-                if packet.delivered {
+                if packet.state != .waiting {
+                    packet.state = .returned
                     status.pointee = .noDataNow
                     return nil
                 }
-                packet.delivered = true
+                packet.state = .borrowed
                 status.pointee = .haveData
                 return input
             }
@@ -147,19 +149,45 @@ final class MicrophoneStream {
     )
         -> Float?
     {
-        var error: NSError?
         let output = pipeline.output
-        output.frameLength = 0
         let packet = pipeline.supply
         packet.input = input
-        packet.delivered = false
-        let status = pipeline.converter.convert(
-            to: output, error: &error, withInputFrom: pipeline.read)
-        packet.input = nil
-        guard error == nil, status != .error, let data = output.floatChannelData?[0] else {
-            failed = true
-            return nil
+        packet.state = .waiting
+        defer { packet.input = nil }
+        // The converter may still read its input after returning a full
+        // output buffer. Drain until it requests more input or reaches EOF
+        // before the capture queue can reuse the input's channel storage.
+        var total = 0
+        var rms: Float = 0
+        for _ in 0..<4 {
+            var error: NSError?
+            output.frameLength = 0
+            let status = pipeline.converter.convert(
+                to: output, error: &error, withInputFrom: pipeline.read)
+            guard error == nil, status != .error, let data = output.floatChannelData?[0] else {
+                break
+            }
+            let n = Int(output.frameLength)
+            if n > 0 {
+                let level = Self.meter(data, count: n)
+                guard level.isFinite else { break }
+                if total == 0 {
+                    rms = level
+                } else {
+                    rms = sqrt(
+                        (rms * rms * Float(total) + level * level * Float(n)) / Float(total + n))
+                }
+                total += n
+                samples.store(UnsafeBufferPointer(start: data, count: n))
+            }
+            if status == .haveData {
+                guard n > 0 else { break }
+                continue
+            }
+            guard input == nil ? status == .endOfStream : packet.state == .returned else { break }
+            return total == 0 ? nil : min(1, rms * 8)
         }
-        return append(data, count: Int(output.frameLength), into: &samples)
+        failed = true
+        return nil
     }
 }

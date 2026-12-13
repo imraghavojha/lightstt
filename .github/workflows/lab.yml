@@ -817,3 +817,15 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - run: scripts/clipboard/cost.sh --pool
+  audio-drain:
+    if: contains(github.event.head_commit.message, '[audio-drain]')
+    runs-on: macos-26
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: |
+          test "$(uname -m)" = arm64
+          scripts/lab/drain.sh
