@@ -124,7 +124,7 @@ intent.begin()
 precondition(!intent.finish { true })
 print("Media intent changes prevent automatic resume")
 
-final class FakePlayers: PlayerControlling {
+final class FakePlayers: ImmediatePlayer {
     var states: [String: String] = [:]
     var permitted = true
     var failing: Set<String> = []

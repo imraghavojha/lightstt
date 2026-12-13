@@ -3,7 +3,7 @@ import Foundation
 /// These ports expose separate command and observed state. A delayed
 /// pause changes only on the third poll. The "ignore" cases acknowledge
 /// the command but never change state.
-private final class Player: PlayerControlling {
+private final class Player: ImmediatePlayer {
     let action: PlayerAction
     let tracker = PlayerIntentTracker()
     var observed: String

@@ -5,7 +5,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 ulimit -c 0
 swiftc -O -parse-as-library Sources/LightTTS/MediaPauseSession.swift \
-    Sources/LightTTS/Playback/PlayerPermission.swift scripts/players/Preflight.swift -o "$tmp/preflight"
+    Sources/LightTTS/Playback/PlayerPermission.swift Tests/ScriptedPlayers/ImmediatePlayer.swift scripts/players/Preflight.swift -o "$tmp/preflight"
 "$tmp/preflight"
 if [[ ${1:-} == --mutate ]]; then
     for control in serialize hold restore; do
@@ -21,7 +21,7 @@ if [[ ${1:-} == --mutate ]]; then
             sed '/preflight?.signal()/d' Sources/LightTTS/MediaPauseSession.swift >"$tmp/Adapter.swift"
             status=44
         fi
-        swiftc -O -parse-as-library "$tmp/Adapter.swift" Sources/LightTTS/Playback/PlayerPermission.swift \
+        swiftc -O -parse-as-library "$tmp/Adapter.swift" Sources/LightTTS/Playback/PlayerPermission.swift Tests/ScriptedPlayers/ImmediatePlayer.swift \
             scripts/players/Preflight.swift -o "$tmp/fault"
         result=0
         "$tmp/fault" >"$tmp/control" || result=$?

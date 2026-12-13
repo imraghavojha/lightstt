@@ -72,14 +72,17 @@ struct NoopMediaController: MediaControlling {
     func resume(_ players: [String]) -> [String] { [] }
 }
 
+enum PlayerCommand { case pause, play }
+
 /// Player operations are serialized by AudioSettings' session queue.
 protocol PlayerControlling {
     var permissionProbe: PlayerPermissionProbe? { get }
     func runningPlayers() -> [String]
     func authorized(_ player: String) -> Bool
     func state(_ player: String) -> String?
-    func pause(_ player: String) -> Bool
-    func resume(_ player: String) -> Bool
+    /// Build the addressed operation without changing ownership. Resolve
+    /// the process *before* the final observation and generation check.
+    func command(_ action: PlayerCommand, for player: String) -> () -> Bool
     func ownershipValid(_ player: String) -> Bool
     func preparePause(_ player: String)
     func observedPause(_ player: String)
@@ -176,9 +179,11 @@ final class PlayerMediaController: MediaControlling {
                 // IPC. A user pause in that gap belongs to the user even when
                 // the player sends no notification.
                 guard gate.operationIsActive() else { return }
+                let pause = players.command(.pause, for: player)
+                guard gate.operationIsActive() else { return }
                 guard let fresh = readState(player) else { failed = true; return }
                 guard fresh == "playing" else { return }
-                if gate.ifActive({ commanded = true; return players.pause(player) }),
+                if gate.ifActive({ commanded = true; return pause() }),
                    observe("paused", for: player) {
                     // An in-flight pause still needs a matching Stop.
                     players.observedPause(player)
@@ -220,6 +225,8 @@ final class PlayerMediaController: MediaControlling {
             // A state reply can still say "paused" after a track change.
             // Require two complete observations of state and item. Consent
             // to resume cannot survive a failed or inconsistent sample.
+            let play = players.command(.play, for: player)
+            guard gate.operationIsStopped() else { resumable.insert(player); return }
             guard let confirmed = readState(player) else {
                 onUnconfirmedResume?()
                 return
@@ -228,7 +235,7 @@ final class PlayerMediaController: MediaControlling {
             // The command may complete after another recording starts. Once sent,
             // ownership is discharged even if the generation changes during the reply.
             var reply: Bool?
-            _ = gate.ifStopped { reply = players.resume(player); return reply == true }
+            _ = gate.ifStopped { reply = play(); return reply == true }
             guard let reply else { resumable.insert(player); return }
             if reply && observe("playing", for: player) { onObservedResume?() }
             else { onUnconfirmedResume?() }

@@ -66,9 +66,14 @@ private final class MixerFixture: OutputVolumeControlling {
     }
 }
 
-private final class ManualTransport: PlayerControlling {
+private final class ManualTransport: ImmediatePlayer {
     var playback = "playing"
     var commands = [String]()
+    var onAddress: ((PlayerCommand) -> Void)?
+    func command(_ action: PlayerCommand, for player: String) -> () -> Bool {
+        onAddress?(action)
+        return { [self] in action == .pause ? pause(player) : resume(player) }
+    }
     var onItemLookup: (() -> Void)?
     var onVerification: (() -> Void)?
     var lostReply: (() -> Void)?
@@ -121,7 +126,45 @@ private func checkManualChanges() throws {
     }
 }
 
+private func checkAddressLookup() throws {
+    for command in [PlayerCommand.pause, .play] {
+        let gate = MediaGate()
+        let player = ManualTransport()
+        let session = MediaPauseSession(
+            controller: PlayerMediaController(players: player, gate: gate))
+        var restarted: Int?
+        var intercepted = 0
+        player.onAddress = { action in
+            guard action == command else { return }
+            intercepted += 1
+            if action == .pause { gate.stop() } else { restarted = gate.start() }
+        }
+        gate.setOperation(gate.start())
+        try? session.begin()
+        if command == .play { gate.setOperation(gate.stop()) }
+        session.end()
+        player.onAddress = nil
+        precondition(intercepted == 1)
+        if command == .pause {
+            precondition(
+                player.commands.isEmpty && player.playback == "playing",
+                "paused after cancellation during player discovery")
+        } else {
+            precondition(
+                player.commands == ["pause"] && player.playback == "paused",
+                "played after restart during player discovery")
+            gate.setOperation(restarted!)
+            try session.begin()
+            gate.setOperation(gate.stop())
+            session.end()
+            session.end()
+            precondition(player.commands == ["pause", "play"] && player.playback == "playing")
+        }
+    }
+}
+
 func checkMediaScenarios() throws {
+    try checkAddressLookup()
     try checkManualChanges()
     try checkRestartAfterManualPause()
     try checkLostReplyDuringRestart()

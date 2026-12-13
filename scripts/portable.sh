@@ -24,7 +24,7 @@ else
 fi
 files=()
 while IFS= read -r file; do files+=("$file"); done < <(find Sources/LightTTSRuntime -name '*.swift' ! -name TranscriptPasteboardItem.swift | sort)
-files+=(Sources/LightTTS/MediaPauseSession.swift Sources/LightTTS/Playback/*.swift Tests/Portable/*.swift)
+files+=(Sources/LightTTS/MediaPauseSession.swift Tests/ScriptedPlayers/ImmediatePlayer.swift Sources/LightTTS/Playback/*.swift Tests/Portable/*.swift)
 swiftc -parse-as-library "${files[@]}" -o "$tmp/sequence"
 if [[ ${1:-} == --report ]]; then
     for file in "${reports[@]}"; do python3 scripts/replay.py "$tmp/sequence" "$file"; done

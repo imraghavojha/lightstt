@@ -39,6 +39,8 @@ changes = [
     ('MediaPauseSession.swift', 'guard confirmed == "paused",', 'guard confirmed != "dummy",', 'played after a manual change'),
     ('MediaPauseSession.swift', 'observe("paused", for: player)', 'true', 'unobserved pause'),
     ('MediaPauseSession.swift', '(state != "paused" || !players.ownershipValid(player))', 'false', 'reused a superseded pause after rapid restart'),
+    ('MediaPauseSession.swift', 'let play = players.command(.play, for: player)', 'let play = { self.players.command(.play, for: player)() }', 'played after restart during player discovery'),
+    ('MediaPauseSession.swift', 'let pause = players.command(.pause, for: player)', 'let pause = { self.players.command(.pause, for: player)() }', 'paused after cancellation during player discovery'),
     ('MediaPauseSession.swift', 'guard let reply else { resumable.insert(player); return }', 'guard let reply, reply else { resumable.insert(player); return }', 'issued a second Play after a lost reply'),
 ]
 

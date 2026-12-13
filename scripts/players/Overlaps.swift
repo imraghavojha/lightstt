@@ -91,7 +91,7 @@ private final class Deck {
     }
 }
 
-private final class Players: PlayerControlling {
+private final class Players: ImmediatePlayer {
     let decks = ["one": Deck(), "two": Deck()]
     private var pauses = [String: Int]()
     private var plays = [String: Int]()
