@@ -761,3 +761,16 @@ jobs:
         with:
           persist-credentials: false
       - run: scripts/launch/run.sh
+  parent-cache:
+    if: contains(github.event.head_commit.message, '[parent-cache]')
+    runs-on: macos-26
+    timeout-minutes: 110
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python3 scripts/lab/model.py
+      - run: scripts/lab/releases.sh parent-cache
+      - if: always()
+        run: python3 scripts/lab/model.py

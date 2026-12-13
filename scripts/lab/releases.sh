@@ -8,6 +8,7 @@ verification=886c66ec04aaa6634c20a275f1dae2ed187683f4
 previous=b2012aa8b7b4486831ee4e6dcfe49cc6db526b74
 export LAB_CLOSE=true
 case "$1" in
+    parent-cache) names=(twin candidate); revisions=(HEAD HEAD); export LAB_VISIBLE=1 LAB_SERIES=2 LAB_CLOSE=false LAB_PARENT=1 ;;
     confirmation) names=(main candidate); revisions=("$base" HEAD); export LAB_VISIBLE=1 LAB_CLOSE=false ;;
     default-series) names=(main candidate); revisions=("$base" HEAD); export LAB_VISIBLE=1 LAB_SERIES=2 LAB_CLOSE=false ;;
     series) names=(main candidate); revisions=("$base" HEAD); export LAB_VISIBLE=1 LAB_SERIES=2 ;;
@@ -90,10 +91,10 @@ PY
 python3 "$root/scripts/lab/fixtures.py"
 python3 -u "$root/scripts/lab/releases.py" "${names[@]}" | tee "$tmp/aggregate.log"
 files=("$tmp/aggregate.log")
-if [[ $1 == series || $1 == default-series ]]; then
+if [[ $1 == series || $1 == default-series || $1 == parent-cache ]]; then
     # Reuse the signed binaries, model, controls and exact input bytes.
     # Each half has its own new receiver, apps, histories and helpers.
-    LAB_INDEX=1 python3 -u "$root/scripts/lab/releases.py" candidate main | tee "$tmp/reverse.log"
+    LAB_INDEX=1 python3 -u "$root/scripts/lab/releases.py" candidate "${names[0]}" | tee "$tmp/reverse.log"
     files+=("$tmp/reverse.log")
 fi
 if [[ ${LAB_VISIBLE:-} == 1 ]]; then

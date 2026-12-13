@@ -10,7 +10,7 @@ clang -O2 -c scripts/launch/zones.c -o "$tmp/zone.o"
 swift build -c release --product LightTTS --package-path "$tmp" -Xlinker "$tmp/zone.o"
 bin="$(swift build -c release --show-bin-path --package-path "$tmp")"
 cd "$tmp"
-for arm in 0 1 2 3 4 5 6 7; do
+for arm in 0 1; do
     app="$tmp/Probe$arm.app"
     mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
     cp "$bin/LightTTS" "$app/Contents/MacOS/"

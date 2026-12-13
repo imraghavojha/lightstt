@@ -25,7 +25,7 @@ extension MenuBarController {
         if env["MallocSpaceEfficient"] == "1" { compact = 1 }
         if env["MallocNanoZone"] != nil { compact += 2 }
         if env["MallocMaxMagazines"] == "1" { compact += 4 }
-        if env["MallocLargeCache"] == "1" { compact += 8 }
+        if env["MallocLargeCache"] == "0" { compact += 8 }
         if env["MallocNanoZone"] == "1" { compact += 16 }
         let zone = Int(probe_zone())
         let defaults = UserDefaults.standard
@@ -69,6 +69,9 @@ extension MenuBarController {
             let began = tick()
             openSettingsWindow()
             let elapsed = tick() - began
+            let visible = NSApp.windows.filter { $0.title == "LightTTS" && $0.isVisible }
+            precondition(visible.count == 1)
+            let window = visible.first
             precondition(window?.isVisible == true)
             await pause(360)
             precondition(app.settingsSelection == page)

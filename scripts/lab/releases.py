@@ -123,6 +123,11 @@ class App:
                    LIGHTTTS_LAUNCH_MARKER=str(self.marker), LIGHTTTS_TRACE='1')
         if receiver:
             env['LAB_RECEIVER_PID'] = str(receiver.pid)
+        if os.getenv("LAB_PARENT") == "1":
+            assert name in ("twin", "candidate")
+            env["PROBE_APP_CACHE"] = "0" if name == "candidate" else "absent"
+            if name == "candidate":
+                env["MallocLargeCache"] = "0"
         self.launch = clock()
         with self.log.open('xb') as file:
             self.process = subprocess.Popen([f'./{name}.app/Contents/MacOS/LightTTS',

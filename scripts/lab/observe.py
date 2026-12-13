@@ -16,6 +16,13 @@ assert code.count(anchor) == 1
 worker.write_text(code.replace(anchor, 'trace(ProcessInfo.processInfo.environment["MallocLargeCache"] == "0" ? "heap-uncached" : "heap-inherited")\n                    ' + anchor))
 controller = root / 'Sources/LightTTS/AppController.swift'
 code = controller.read_text()
+if os.getenv("LAB_PARENT") == "1":
+    anchor = 'LaunchTrace.mark("catalog-ready")'
+    assert code.count(anchor)==1
+    code = code.replace(anchor, """let env = ProcessInfo.processInfo.environment
+            precondition(env["PROBE_APP_CACHE"] == (env["MallocLargeCache"] ?? "absent"))
+            precondition(env["MallocSpaceEfficient"] == nil)
+            """ + anchor)
 # A confirmation can still be visible at the next Start. The last orderFront
 # can be the *next* confirmation. Check the initial request in both cases.
 start = 'LaunchTrace.mark("recording-start-request")'

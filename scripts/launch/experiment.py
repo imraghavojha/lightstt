@@ -11,16 +11,7 @@ import wave
 
 assert os.environ["RUNNER_ENVIRONMENT"] == "github-hosted" and os.environ["GITHUB_ACTIONS"] == "true"
 assert subprocess.check_output(["sysctl", "-n", "hw.model"]).startswith(b"VirtualMac")
-policies = [
-    {},
-    {"MallocSpaceEfficient": "1"},
-    {"MallocNanoZone": "0"},
-    {"MallocSpaceEfficient": "1", "MallocNanoZone": "1"},
-    {"MallocMaxMagazines": "1"},
-    {"MallocSpaceEfficient": "1", "MallocLargeCache": "1"},
-    {"MallocMaxMagazines": "1", "MallocNanoZone": "0"},
-    {},
-]
+policies = [{}, {"MallocLargeCache": "0"}]
 
 
 def code(values):
@@ -72,9 +63,8 @@ f = Path.cwd() / "scores"
 with wave.open(str(f) + ".wav", "wb") as writer:
     writer.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
     writer.writeframes(bytes(32000))
-arms = [0, 1, 7, 2, 6, 3, 5, 4]
-rotations = [[(a + offset) % 8 for a in arms] for offset in range(8)]
-for i, arm in enumerate(sum(rotations, [])):
+arms = [0, 1, 1, 0] * 8
+for i, arm in enumerate(arms):
     f.write_bytes(b"")
     start = time.monotonic()
     proc = subprocess.Popen(
@@ -136,4 +126,4 @@ for i, arm in enumerate(sum(rotations, [])):
             )
     assert proc.wait(timeout=12) == 0
     assert subprocess.run(["ps", "-p", str(pid)], capture_output=True).returncode != 0
-report("launch.total", [64, 384, 320])
+report("launch.total", [32, 192, 160])
