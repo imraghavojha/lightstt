@@ -89,6 +89,35 @@ final class RecordingHUDTests: XCTestCase {
         XCTAssertEqual(cancels, 3)
     }
 
+    func testPreviousClipboardOrErrorLabelCannotInterceptNextCancel() throws {
+        _ = NSApplication.shared
+        let frame = NSRect(x: 0, y: 0, width: 400, height: 160)
+        let hud = RecordingHUDView(frame: frame)
+        let parent = NSView(frame: frame)
+        parent.addSubview(hud)
+        let close = try XCTUnwrap(hud.subviews.compactMap { $0 as? NSButton }.first)
+        var cancelled = 0
+        hud.onCancel = { cancelled += 1 }
+        for prior in ["done", "error", "loading"] {
+            hud.apply(
+                state: prior, message: "A long message about an unavailable input",
+                copied: prior == "done", appearing: true)
+            let label = try XCTUnwrap(hud.subviews.compactMap { $0 as? NSTextField }.first)
+            XCTAssertFalse(label.isHidden)
+            hud.didHide()
+            hud.apply(state: "starting", message: "", copied: false, appearing: true)
+            hud.apply(state: "recording", message: "", copied: false, appearing: false)
+            hud.apply(state: "processing", message: "", copied: false, appearing: false)
+            XCTAssertTrue(label.isHidden)
+            let point = NSPoint(x: close.frame.midX, y: close.frame.midY)
+            let target = try XCTUnwrap(hud.hitTest(point) as? NSButton)
+            XCTAssertTrue(target === close)
+            target.performClick(nil)
+            hud.didHide()
+        }
+        XCTAssertEqual(cancelled, 3)
+    }
+
     func testIslandDismissalCannotHideNextPresentation() async throws {
         _ = NSApplication.shared
         let defaults = UserDefaults.standard

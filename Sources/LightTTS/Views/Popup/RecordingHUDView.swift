@@ -519,6 +519,9 @@ enum RecordingHUDStyle: Equatable {
         label.textColor = color
         label.toolTip = state == "error" ? text : nil
         if !text.isEmpty { label.frame = frame }
+        // An alpha-zero NSTextField still wins hit testing over Cancel
+        // after a previous message. Keep inactive content out of the hit tree.
+        label.isHidden = text.isEmpty
         label.alphaValue = text.isEmpty ? 0 : 1
     }
 
@@ -548,7 +551,7 @@ enum RecordingHUDStyle: Equatable {
         label.textColor = .white
         label.maximumNumberOfLines = 3
         label.lineBreakMode = .byTruncatingTail
-        addSubview(label)
+        addSubview(label, positioned: .below, relativeTo: closeButton)
         messageLabel = label
         return label
     }
@@ -566,6 +569,7 @@ enum RecordingHUDStyle: Equatable {
         clearAnimations()
         lastLevelTime = 0
         motion = MeterMotion()
+        messageLabel?.isHidden = true
         messageLabel?.stringValue = ""
         messageLabel?.toolTip = nil
         message = ""
