@@ -455,8 +455,7 @@ import Darwin
         Diagnostics.shared.record(.closing)
         hotkey.stop()
         recordings.stopPlaybackAndReprocessing()
-        endDucking()
-        if state != "idle" { cancel() }
+        if state != "idle" { cancel() } else { live.cancel() }
     }
 
     func resolveQuit(onFailure: () -> HistoryLibrary.UnsavedDecision) async -> Bool {
