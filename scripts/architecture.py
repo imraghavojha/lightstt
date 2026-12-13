@@ -52,13 +52,25 @@ forbid(
         r"\bAudioProcessing\.apply\(",
         r"\binsertionService\.deliver\(",
         r"\b(panelDeadline|RecordingSession\(|Timer\(|Task\.sleep\()",
-        r"\binput\.stop\(",
+        r"\binput\.(start|stop|seal|finish|cancel)\(",
+        r"\baudioDucking\.(begin|end)\(",
+        r"\bsession\.drain\(",
+        r"\bInputSession\.Event\b",
         r"\b(CapturePackets|AudioOutputUnit\w*|HALInput|MicrophoneStream)\b",
         r"\b(stoppedTake|abortInference|withExtendedLifetime)\b",
         r"\bsession\.(transcribe|claimDelivery|modelStage)\(",
         r"\bprocessing\s*[:=]",
         r"\bgeneration\s*\+=",
         r'\bstate\s*=\s*"',
+    ],
+)
+forbid(
+    app / "Recording/LiveCapture.swift",
+    [
+        r"\b(AppController|HistoryArchive|HistoryPersistence|NSPasteboard|NSPanel|HelperEngine)\b",
+        r"\b(Timer|Task|UserDefaults|ProcessInfo|NotificationCenter|AppKit|AudioSettings|AVFoundation)\b",
+        r"\b(?:var|let)\s+(stage|phase|generation)\b",
+        r"\b(lifecycle|session)\.(?:transcribe|claimDelivery|delivered)\(",
     ],
 )
 forbid(
@@ -133,6 +145,10 @@ def verify_rules():
         (runtime / "Recording/RecordingLifecycle.swift", "import AppKit"),
         (app / "AppController.swift", "Thread.sleep(forTimeInterval: 0.5)"),
         (app / "AppController.swift", "insertionService.deliver()"),
+        (app / "AppController.swift", "audioDucking.begin()"),
+        (app / "AppController.swift", "input.finish()"),
+        (app / "Recording/LiveCapture.swift", "private var generation = 0"),
+        (app / "Recording/LiveCapture.swift", "lifecycle.claimDelivery()"),
         (app / "AudioCapture.swift", "AudioObjectSetPropertyData()"),
         (app / "AudioCapture.swift", "AudioObjectAddPropertyListenerBlock()"),
         (app / "AudioCapture.swift", "Timer.publish(every: 1, on: .main, in: .common)"),

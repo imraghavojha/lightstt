@@ -181,6 +181,7 @@ extension Journey {
 @main
 enum Journeys {
     @MainActor static func main() async {
+        await verifyCaptureHandoffs()
         let args = CommandLine.arguments
         var seeds = 1...100000
         if args.count != 1 {

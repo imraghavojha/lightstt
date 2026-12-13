@@ -52,6 +52,7 @@ import Darwin
     }
     private let input = InputSession(factory: NativeCaptureDriverFactory(), scheduler: NativeTranscriptionScheduler())
     private let audioDucking = AudioDuckingService(driver: NativeAudioDuckingDriver())
+    private lazy var live = LiveCapture(lifecycle: session, input: input, media: audioDucking)
     private let insertionService = makeNativeInsertionService()
     private let isTestAudio = !(ProcessInfo.processInfo.environment["LIGHTTTS_TEST_AUDIO"] ?? "").isEmpty
 
@@ -199,6 +200,7 @@ import Darwin
         LaunchTrace.mark("recording-start-request")
         showPanel()
         modelSession.selectionChanged()
+        guard generation == current, session.stage == .starting else { return }
         if isTestAudio {
             if ProcessInfo.processInfo.environment["LIGHTTTS_TEST_PASTE"] == "1" {
                 Task { [weak self] in self?.startFixture(current) }
@@ -211,24 +213,21 @@ import Darwin
         if let path = ProcessInfo.processInfo.environment["LIGHTTTS_TEST_WAV"] {
             do {
                 testAudio = try AudioFileReader.read(URL(fileURLWithPath: path))
-                recordingOpened(current)
+                fixtureOpened(current)
             } catch { fail(error.localizedDescription) }
             return
         }
         #endif
-        input.start(deviceUID: InputSelection.current, permission: {
+        live.start(current, deviceUID: InputSelection.current, permission: {
             await AVCaptureDevice.requestAccess(for: .audio)
-        }) { [weak self] event in
-            guard let self, self.generation == current else { return }
-            self.handleInput(event, current: current)
-        }
+        }, options: Self.duckingOptions) { [weak self] in self?.handleInput($0) }
     }
 
     private func startFixture(_ current: Int) {
         guard current == generation, state == "starting" else { return }
         do {
             try input.startFile(deviceUID: InputSelection.current) { [weak self] in self?.handleLevel($0) }
-            recordingOpened(current)
+            fixtureOpened(current)
         } catch { fail(error.localizedDescription) }
     }
 
@@ -237,25 +236,21 @@ import Darwin
         if state == "recording" { popup.setLevel(level) }
     }
 
-    private func recordingOpened(_ current: Int) {
+    private func fixtureOpened(_ current: Int) {
         if session.opened(current) {
             Diagnostics.shared.record(.captureLive)
             showPanel()
         }
     }
 
-    private func handleInput(_ event: InputSession.Event, current: Int) {
+    private func handleInput(_ event: LiveCapture.Event) {
         switch event {
         case .opened:
-            LaunchTrace.mark("capture-started")
-            recordingOpened(current)
-            audioDucking.begin(session: SessionID(generation: UInt64(current)), options: duckingOptions()) { [weak self] warning in
-                guard let self, self.generation == current, self.state == "recording" else { return }
-                self.message = warning ?? ""
-            }
-            AudioSettings.cue(start: true)
-        case .signal(let signal):
-            guard let route = input.route else { return }
+            Diagnostics.shared.record(.captureLive)
+            showPanel()
+        case .ready: AudioSettings.cue(start: true)
+        case .warning(let warning): message = warning ?? ""
+        case .signal(let route, let signal):
             popup.setSignal(signal)
             switch signal {
             case .waiting: inputStatus = route.name + " · Waiting for samples"
@@ -266,17 +261,13 @@ import Darwin
             handleLevel(level)
         case .failure(.denied):
             fail("Microphone access is required. Enable it in System Settings.")
-        case .failure(.unavailable):
+        case .failure:
             fail("Could not verify the selected microphone. Check the input and try again.")
-        case .failure(let fault):
+        case .interrupting(let fault):
+            inputStatus = fault == .stalled ? "No microphone samples" : "Microphone disconnected or changed"
+        case .interrupted(let fault, let name, let started, let take):
             let reason = fault == .stalled ? "Microphone stopped delivering samples." : "Microphone disconnected or changed."
-            guard let name = input.route?.name, let context = session.capture else { fail(reason); return }
-            guard session.drain(current, fault: fault) else { return }
-            input.finish { [weak self] take in
-                guard let self, current == self.generation else { return }
-                self.interrupted(take, from: name, started: context.started, reason: reason)
-            }
-            endDucking()
+            interrupted(take, from: name, started: started, reason: reason)
         }
     }
 
@@ -297,7 +288,7 @@ import Darwin
         fail(reason + " Check Library to recover the recording.")
     }
 
-    private func duckingOptions() -> DuckingOptions {
+    private static func duckingOptions(_ route: InputRoute) -> DuckingOptions {
         let defaults = UserDefaults.standard
         let mode: DuckingOptions.Mode
         switch defaults.string(forKey: "recordingSound") ?? "Pause" {
@@ -308,40 +299,31 @@ import Darwin
         }
         return DuckingOptions(
             mode: mode,
-            increaseMicrophoneVolume: defaults.bool(forKey: "increaseMicVolume"), input: input.route?.identity
+            increaseMicrophoneVolume: defaults.bool(forKey: "increaseMicVolume"), input: route.identity
         )
     }
 
-    private func endDucking() {
-        audioDucking.end(session: SessionID(generation: UInt64(generation)))
-    }
-
     func stop() {
-        guard !quitting, let context = session.capture else { return }
-        Diagnostics.shared.record(.stop)
-        LaunchTrace.mark("stop-enter")
-        input.seal()
-        Diagnostics.shared.record(.draining)
-
+        guard !quitting, let stop = live.seal() else { return }
+        let context = stop.context
         let stopFocus = context.autoPaste ? insertionService.captureAtStop() : NativeFocusCapture.copyTicket()
         LaunchTrace.mark("recording-stopped")
-        let inputName = input.route?.name ?? "Audio file"
         let processingStart = ProcessInfo.processInfo.systemUptime
         LaunchTrace.mark("stop-setup-start")
-        let current = generation
         let file = testAudio
-        testAudio = nil
-        guard session.drain(current) else { return }
-        if isTestAudio { UserDefaults.standard.set("processing", forKey: "testRecordingState") }
-        if inputStatus != nil { inputStatus = nil }
-        LaunchTrace.mark("model-check-start")
-        let request = modelSession.claimAtStop()
-        LaunchTrace.mark("model-check-end")
-        input.finish { [weak self] finishedCapture in
-            guard let self, current == self.generation else { return }
+        let finished = live.finish(stop, prepare: {
+            testAudio = nil
+            if isTestAudio { UserDefaults.standard.set("processing", forKey: "testRecordingState") }
+            if inputStatus != nil { inputStatus = nil }
+            LaunchTrace.mark("model-check-start")
+            let request = modelSession.claimAtStop()
+            LaunchTrace.mark("model-check-end")
+            return request
+        }) { [weak self] request, finishedCapture in
+            guard let self else { return }
             LaunchTrace.mark("capture-stopped")
             if finishedCapture?.interrupted == true {
-                self.interrupted(finishedCapture, from: inputName, started: context.started, reason: "The audio stream was interrupted.")
+                self.interrupted(finishedCapture, from: stop.name, started: context.started, reason: "The audio stream was interrupted.")
                 return
             }
             let rawSamples = file.map(PCM16k.init(samples:)) ?? finishedCapture?.pcm ?? PCM16k(samples: [])
@@ -350,11 +332,10 @@ import Darwin
                 self.fail(error)
                 return
             }
-            self.process(current, context: context, request: request, focus: stopFocus, inputName: inputName,
+            self.process(stop.id, context: context, request: request, focus: stopFocus, inputName: stop.name,
                 processingStart: processingStart, rawSamples: rawSamples, timingGap: finishedCapture?.timingGap ?? .none)
         }
-        endDucking()
-        AudioSettings.cue(start: false)
+        if finished { AudioSettings.cue(start: false) }
         LaunchTrace.mark("stop-setup-end")
     }
 
@@ -397,8 +378,7 @@ import Darwin
         } else {
             popup.presentConfirmation {
                 copiedToClipboard = copied
-                session.delivered(generation, copied: copied)
-                showPanel()
+                if session.delivered(generation, copied: copied) { showPanel() }
             }
         }
         recordings.resumeIfReady()
@@ -416,9 +396,8 @@ import Darwin
     }
 
     private func finishSession(failure: String? = nil) {
-        input.cancel()
+        live.cancel()
         processor.retire(recover: false)
-        endDucking()
         session.invalidate(failed: failure != nil)
         if inputStatus != nil { inputStatus = nil }
         testAudio = nil
