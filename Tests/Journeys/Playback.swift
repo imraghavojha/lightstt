@@ -22,8 +22,9 @@ private final class Player: ImmediatePlayer {
     func runningPlayers() -> [String] { running ? [key, key] : [] }
     func authorized(_ player: String) -> Bool { action != .denied }
     func state(_ player: String) -> String? { observed }
+    func preparePause(_ player: String) { tracker.begin(player) }
     func pause(_ player: String) -> Bool {
-        tracker.begin(player)
+        precondition(tracker.claimPause(player), "pause without an active claim")
         pauseCalls += 1
         if ![.ignoresPause, .latePause].contains(action) { applyPause() }
         return true
@@ -38,6 +39,7 @@ private final class Player: ImmediatePlayer {
     }
     func observedPause(_ player: String) { tracker.observedPause(player) }
     func resume(_ player: String) -> Bool {
+        precondition(tracker.claimResume(player), "resume without an observed pause")
         resumeCalls += 1
         if action != .ignoresResume { observed = "playing" }
         return true

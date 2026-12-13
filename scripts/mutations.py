@@ -6,6 +6,11 @@ import sys
 tmp = pathlib.Path(sys.argv[1])
 files = list(map(pathlib.Path, sys.argv[2:]))
 changes = [
+    ('MediaPauseSession.swift', 'guard ownership[player]?.stage == .checking else { return false }',
+     'if ownership[player]?.stage == .awaitingPause { return false }', 'overrode manual transport before Pause'),
+    ('MediaPauseSession.swift', 'guard ownership[player]?.stage == .paused else { return false }',
+     'if ownership[player]?.stage == nil { return true }', 'unowned Play after premature notification'),
+
     ('RecordingTriggerRouter.swift', 'mouseDownTime = nil\n            mouseSession = nil',
      'if mouseDownTime != nil { return }\n            mouseSession = nil', 'oracle lifecycle'),
     ('RecordingLifecycle.swift', ', self.revision == token else', ' else', 'retired opening timer fired'),

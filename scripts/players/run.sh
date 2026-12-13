@@ -27,7 +27,7 @@ assert s.count(anchor)==1
 s=s.replace(anchor, "        AddressLookup.interrupt?(eventID, intent, bundle(player))\n"+anchor)
 # Simulate the distributed observer posting during the final command closure,
 # after the last remote state and item query have already returned.
-pause="                intent.begin(player)"
+pause="                guard intent.claimPause(player) else { return false }"
 play="                tracks.removeValue(forKey: player)"
 assert s.count(pause)==1 and s.count(play)==1
 s=s.replace(pause, '                AddressLookup.interrupt?("Hold", intent, bundle(player))\n'+pause)

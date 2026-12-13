@@ -230,6 +230,7 @@ print("Slow Automation replies preserve pause ownership")
 
 let playerIntent = PlayerIntentTracker(), musicIdentity = "com.apple.Music|123|1"
 playerIntent.begin(musicIdentity)
+precondition(playerIntent.claimPause(musicIdentity))
 playerIntent.playbackChanged(bundle: "com.apple.Music", state: "playing") // Queued update preceding our pause.
 playerIntent.playbackChanged(bundle: "com.apple.Music", state: "paused")
 playerIntent.playbackChanged(bundle: "com.apple.Music", state: "paused") // Duplicate player metadata.
@@ -240,6 +241,7 @@ precondition(!playerIntent.valid(musicIdentity))
 print("Player notifications distinguish queued updates from user changes")
 
 playerIntent.begin(musicIdentity)
+precondition(playerIntent.claimPause(musicIdentity))
 playerIntent.observedPause(musicIdentity)
 playerIntent.begin("com.apple.Music|234|2")
 precondition(!playerIntent.valid(musicIdentity))
