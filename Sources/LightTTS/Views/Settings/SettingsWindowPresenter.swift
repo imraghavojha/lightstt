@@ -54,6 +54,7 @@ enum SettingsWindowSizing {
             if !window.isVisible || window.isMiniaturized { host?.rootView = root }
             if window.isMiniaturized { window.deminiaturize(nil) }
             window.makeKeyAndOrderFront(nil)
+            repairKeyIfNeeded(window)
             return
         }
         let screens = NSScreen.screens
@@ -90,6 +91,24 @@ enum SettingsWindowSizing {
                     control.setFrameOrigin(NSPoint(x: x, y: 3 + shift))
                 }
             }
+        }
+    }
+
+    /// A hide immediately followed by Show Settings can leave the window
+    /// named as key by the application while the window itself has no key
+    /// focus. AppKit then ignores a second makeKeyAndOrderFront. Reorder
+    /// only that inconsistent, foreground window, once, on the next turn.
+    private func repairKeyIfNeeded(_ requested: NSWindow) {
+        guard !requested.isKeyWindow else { return }
+        DispatchQueue.main.async { [weak self, weak requested] in
+            guard let requested, requested === self?.window,
+                !requested.isKeyWindow, NSApp.keyWindow === requested,
+                NSApp.isActive, !NSApp.isHidden, requested.isVisible,
+                !requested.isMiniaturized, requested.attachedSheet == nil,
+                NSWorkspace.shared.frontmostApplication?.processIdentifier == getpid()
+            else { return }
+            requested.orderOut(nil)
+            requested.makeKeyAndOrderFront(nil)
         }
     }
 
