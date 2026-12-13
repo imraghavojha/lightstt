@@ -231,6 +231,14 @@ def check():
             assert observed == (code / "Signature.swift").exists()
             parse(picker)
 
+        # The rendering, simultaneous key and stalled-drain probes have
+        # their own source anchors in addition to the normal capture probes.
+        for script in ["spaces.py", "capture-stress.py", "profile-blocks.py"]:
+            root = copy(latest)
+            if script == "profile-blocks.py":
+                prepare(root, live_instrument, [])
+            subprocess.run([sys.executable, Path("scripts/lab") / script, root], check=True, timeout=30)
+            parse(root)
         for script in ["install_exercise.py", "observe.py"]:
             root = copy(latest)
             subprocess.run(

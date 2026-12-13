@@ -5,8 +5,11 @@ import re
 import sys
 from pathlib import Path
 
-assert os.environ['RUNNER_ENVIRONMENT']=='github-hosted'
+assert __debug__
 if len(sys.argv)==2:
+    # Source preparation only. Never patch the product checkout.
+    target = Path(sys.argv[1]) / 'Sources/LightTTS'
+    assert target.resolve() != Path(__file__).resolve().parents[2] / 'Sources/LightTTS'
     app=Path(sys.argv[1])/'Sources/LightTTS'
     def tweak(file, before, after):
         path=app/file
@@ -103,6 +106,9 @@ if len(sys.argv)==2:
         fflush(stdout)
         Diagnostics.shared.record(.failure)""")
     sys.exit()
+
+assert os.environ['RUNNER_ENVIRONMENT']=='github-hosted'
+assert os.environ['GITHUB_ACTIONS']=='true' and sys.platform == 'darwin'
 
 import subprocess, selectors, time
 from resources import sample, delta, rounded, report

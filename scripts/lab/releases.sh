@@ -62,12 +62,10 @@ for i in "${!names[@]}"; do
     variant=Standard
     if [[ $name == candidate && $LAB_DIAGNOSTICS == 1 ]]; then variant=Diagnostics; fi
     echo "$variant" > "$tmp/$name.variant"
-    if [[ $name == candidate && ${names[0]} == twin ]]; then
+    if [[ $variant == Diagnostics && ${names[0]} == twin ]]; then
         # Isolate policy overhead with identical staged code, including the helper.
         ditto "$tmp/twin.app" "$app"
-        if [[ $variant == Diagnostics ]]; then
-            /usr/libexec/PlistBuddy -c 'Add :LightTTSDiagnostics bool true' "$app/Contents/Info.plist"
-        fi
+        /usr/libexec/PlistBuddy -c 'Add :LightTTSDiagnostics bool true' "$app/Contents/Info.plist"
     else
         LIGHTTTS_APP_OUTPUT="$app" LIGHTTTS_TEST_ADHOC=1 LIGHTTTS_VARIANT="$variant" "$src/scripts/build-app.sh"
     fi

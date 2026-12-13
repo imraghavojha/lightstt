@@ -13,6 +13,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - run: python3 scripts/candidate/audit_test.py
       - run: node scripts/trace/test.js
       - run: node scripts/trace/browser.js
   packaging:
@@ -23,6 +24,11 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - if: contains(github.event.head_commit.message, '[review-builds]')
+        name: Check the complete review plan is requested
+        run: |
+          git log -1 --format=format:%B | diff -u scripts/candidate/review.txt -
+          python3 scripts/candidate/audit.py --plan
       - name: Package optimized executables and check signatures after extraction
         run: |
           test "$(uname -m)" = arm64
@@ -53,3 +59,18 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 21
+      - if: contains(github.event.head_commit.message, '[review-builds]')
+        uses: actions/download-artifact@v5
+        with:
+          pattern: LightTTS-*-arm64-${{ github.sha }}
+          path: ${{ runner.temp }}/received
+      - if: contains(github.event.head_commit.message, '[review-builds]')
+        name: Compare the downloaded artifacts to the tested packages
+        run: |
+          for variant in Standard Diagnostics; do
+            received="$RUNNER_TEMP/received/LightTTS-$variant-arm64-$GITHUB_SHA"
+            diff -qr "$RUNNER_TEMP/out/$variant" "$received"
+            (cd "$received" && shasum -a 256 -c SHA256SUMS)
+            ditto -x -k "$received/LightTTS-$variant-arm64-${GITHUB_SHA:0:12}.zip" "$RUNNER_TEMP/recheck-$variant"
+            codesign --verify --deep --strict "$RUNNER_TEMP/recheck-$variant/LightTTS.app"
+          done

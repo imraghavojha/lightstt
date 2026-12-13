@@ -20,6 +20,7 @@ check() {
     echo "Testing $*"
     "$@"
 }
+check python3 scripts/candidate/audit_test.py
 check python3 scripts/architecture.py --mutate
 check scripts/inspect-swift.sh
 check python3 scripts/lab/check_manifest.py --test

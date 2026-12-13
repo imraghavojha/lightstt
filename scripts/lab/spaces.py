@@ -8,8 +8,11 @@ import time
 import tempfile
 import wave
 root=Path(sys.argv[1])
-assert os.environ['RUNNER_ENVIRONMENT']=='github-hosted'
+assert __debug__
 if len(sys.argv)==2:
+    # Source preparation only. Never patch the product checkout.
+    target = Path(sys.argv[1]) / 'Sources/LightTTS'
+    assert target.resolve() != Path(__file__).resolve().parents[2] / 'Sources/LightTTS'
     app=root/'Sources/LightTTS'
     shutil.copy('Tests/Hosted/SpaceExercise.swift',app)
     hud=app/"Views/Popup/RecordingHUDView.swift"
@@ -52,6 +55,9 @@ extension AppController {
     }
     var transparent: Bool {''')
     sys.exit()
+
+assert os.environ['RUNNER_ENVIRONMENT']=='github-hosted'
+assert os.environ['GITHUB_ACTIONS']=='true' and sys.platform == 'darwin'
 with wave.open(str(root/'zero.wav'),'wb') as out:
     out.setparams((1,2,16000,0,'NONE',''))
     out.writeframes(bytes(16000*2*60))

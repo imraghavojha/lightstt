@@ -1,8 +1,11 @@
 """Compare predecessor lock behavior with the asynchronous completion handoff."""
 from pathlib import Path
 import os, re, shutil, subprocess, sys
-assert os.environ['RUNNER_ENVIRONMENT']=='github-hosted'
+assert __debug__
 if len(sys.argv)==2:
+    # Source preparation only. Never patch the product checkout.
+    target = Path(sys.argv[1]) / 'Sources/LightTTS'
+    assert target.resolve() != Path(__file__).resolve().parents[2] / 'Sources/LightTTS'
     src = Path(sys.argv[1])/'Sources/LightTTS'
     def edit(file, old, new, plus=''):
         p=src/file
@@ -34,6 +37,9 @@ extension AppController {
                     CaptureStress.shared.stopped(verifiedStopped)
                 }''')
     sys.exit()
+
+assert os.environ['RUNNER_ENVIRONMENT']=='github-hosted'
+assert os.environ['GITHUB_ACTIONS']=='true' and sys.platform == 'darwin'
 def prop(name):
     return subprocess.run(['sysctl','-n',name],capture_output=True).stdout.strip()
 assert prop('hw.model').startswith(b'VirtualMac') or prop('kern.hv_vmm_present')==b'1'

@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 [[ $(uname -s) == Darwin && $(uname -m) == arm64 ]]
 git diff --quiet HEAD --
-[[ -z $(git ls-files --others --exclude-standard -- Sources Package.swift scripts/build-app.sh) ]]
+[[ -z $(git ls-files --others --exclude-standard -- Sources Package.swift scripts/build-app.sh scripts/trace docs/DIAGNOSTICS.md) ]]
 sha="$(git rev-parse HEAD)"
 export LIGHTTTS_TEST_ADHOC=1 LIGHTTTS_BUILD_CONFIGURATION=release
 output=${1:-"$PWD/build/review"}
@@ -32,7 +32,7 @@ for variant in Standard Diagnostics; do
     node scripts/trace/cli.js --build "$directory/LightTTS Analyzer.html"
     zip="LightTTS-$variant-arm64-${sha:0:12}.zip"
     ditto -c -k --keepParent --sequesterRsrc "$LIGHTTTS_APP_OUTPUT" "$directory/$zip"
-    (cd "$directory" && shasum -a 256 "$zip" "LightTTS Analyzer.html" | tee SHA256SUMS && shasum -a 256 -c SHA256SUMS)
+    cp docs/DIAGNOSTICS.md "$directory/START-HERE.txt"
     mkdir "$scratch/extracted-$variant"
     ditto -x -k "$directory/$zip" "$scratch/extracted-$variant"
     app="$scratch/extracted-$variant/LightTTS.app"
@@ -61,5 +61,6 @@ for variant in Standard Diagnostics; do
         if [[ $variant == Diagnostics ]]; then cmp "$scratch/Standard-${file##*/}" "$copy"; fi
     done
     printf '%s\n' "LightTTS $variant" "$sha" "Apple Silicon macOS 14.2+. Ad hoc signed, not notarized." > "$directory/BUILD.txt"
+    (cd "$directory" && shasum -a 256 "$zip" "LightTTS Analyzer.html" START-HERE.txt BUILD.txt | tee SHA256SUMS && shasum -a 256 -c SHA256SUMS)
 done
 echo "PASS byte-identical unsigned executables, verified packaged signatures and distinct trace defaults at $sha"

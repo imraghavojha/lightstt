@@ -4,7 +4,7 @@ Start with a full checkout of this branch. The package, app executable and many 
 
 ## Linux
 
-Use Swift 6, Python 3.10 or later, Bash, Git, a C compiler and the OpenSSL development headers. Run the same entry point as Ubuntu Actions.
+Use Swift 6, Python 3.10 or later, Node 22 or later, Bash, Git, a C compiler and the OpenSSL development headers. Run the same entry point as Ubuntu Actions.
 
 ```sh
 scripts/verify-linux.sh
@@ -53,6 +53,19 @@ Use a disposable standard GitHub-hosted macOS 26 runner in the public repository
 
 Do not run hosted experiments on a workstation. The UI tests use synthetic keystrokes, the VM pasteboard, test windows and generated content. The virtual-input jobs register a new input-only HAL fixture in a fresh VirtualMac and restart the VM audio service. They do not grant privacy permissions, play sound or change system routes. A failing preflight is a failure. Silent player fixtures test ownership and Apple event values. Physical Bluetooth transitions, an actual Music or Spotify session, hardware pickup, audibility, arbitrary third-party editors and physical display latency need separate evidence.
 
+## Review a single integrated revision
+
+See [Installation and offline analysis](docs/DIAGNOSTICS.md). Use `python3 scripts/candidate/audit.py --plan` to print the required jobs. The complete commit message in `scripts/candidate/review.txt` selects them together. Only the isolated candidate branch can upload these review artifacts. Packaging compares signatures, executables, resources and variant flags, then runs the extracted builds, interrupts one test process and verifies recovery after relaunch. A standalone Linux job uses a fresh headless Chrome profile to test the offline viewer and its network policy.
+
+The review includes strict adverse controls such as an intentionally inactive recipient, exact bytes after WebKit paste, immediate AppKit window retirement and a permission check that cannot prompt. A failed check stays red even if the current implementation matches a reference. Record failures and coverage limits before evaluating any numerical target. A workflow conclusion alone cannot distinguish them.
+
+From the measured checkout, collect and audit the three completed run IDs. The audit exits unsuccessfully if any requested job was skipped, failed, cancelled or missing. The command only reads job metadata. Do not pass a private diagnostic file to the CI tools.
+
+```sh
+python3 scripts/candidate/audit.py --collect "$SHA" "$PACKAGES" "$VERIFICATION" "$LAB" > jobs.json
+python3 scripts/candidate/audit.py jobs.json > checks.md
+```
+
 ## Reproduce the release comparison
 
 ```sh
@@ -63,9 +76,9 @@ python3 scripts/lab/report.py --require-targets "$JOB.log"
 
 Inspect the job conclusion as well. The first report requires valid receipts, counters, workload and source provenance. The second exits unsuccessfully when a numerical goal is missed. For a single pass, `python3 scripts/lab/report_test.py "$JOB.log"` also corrupts individual measurements to verify rejection. Separate sessions, settings and comparisons must remain separate.
 
-* The source pins live in `scripts/lab/measurements.py`. Both release trees have identical package manifests and dependency locks. The baseline entry file is renamed in the scratch build so SwiftPM accepts its existing @main. Generated PCM, V3 model checksums, preferences and residency match. The file experiments pace the same frames through the application and verify output, history and clipboard. They bypass the microphone. `[virtual-speech]` uses the running app, real shortcuts and Core Audio instead.
+* The source pins live in `scripts/lab/measurements.py`. Both release trees have identical dependency locks. The manifest check permits only the local LightTTSHAL target and its link to the app. The baseline entry file is renamed in the scratch build so SwiftPM accepts its existing @main. Generated PCM, V3 model checksums, preferences and residency match. The file experiments pace the same frames through the application and verify output, history and clipboard. They bypass the microphone. `[virtual-speech]` uses the running app, real shortcuts and Core Audio instead.
 * Cold means a fresh app and worker process. The OS cache may already be warm. Each arm has 24 cold takes, 50 warm takes of varying lengths and one post-idle delivery. The endpoint is display and flush in a separate native text receiver after Command-V. The harness compares the complete rendered text to direct inference. Each percentile is computed on its own samples. Stage percentiles cannot be added.
 * The primary idle interval starts when the external observer receives the final visible acknowledgment for each app. It includes outstanding app work. A second shared 600-second window measures settled idle. There is a sleeping counter control and a separate unloaded window. CPU sums calibrated user and system counters. Active CPU per minute includes time during the other arm’s turns. Per-clip windows and the microphone-only `[live-cost]` tests answer different questions.
 * Report the app, resident helper and total. The helper increment includes runtime and cache allocations. RSS includes clean file-backed pages and may double-count mappings. Physical footprint and RSS are different measures. Summed lifetime peaks bound the simultaneous cost from above. The concurrent sampler runs every 25 ms. Interrupt and package wakeups are separate kernel counters. An energy counter stuck at zero under load is unavailable.
 
-For a short virtual speech log use `python3 scripts/lab/soak.py --count 10 "$JOB.log"`. Choose 720 for `[virtual-soak]` and 1500 for `[virtual-endurance]`. The latter also records numbers of open file descriptors and threads. After the Library fills, the report shows pairwise median slopes. It flags sustained increases of at least one page or handle at each of the last seven transitions between 100-interaction windows. Smaller or intermittent trends remain visible. `scripts/lab/soak_test.py` deliberately corrupts receipts and counters to verify the checker.
+For a short virtual speech log use `python3 scripts/lab/soak.py --count 10 "$JOB.log"`. Choose 720 for `[virtual-soak]` and 1500 for `[virtual-endurance]` or `[session-growth]`. The latter also records numbers of open file descriptors and threads. After the Library fills, the report shows pairwise median slopes. It flags sustained increases of at least one page or handle at each of the last seven transitions between 100-interaction windows. Smaller or intermittent trends remain visible. `scripts/lab/soak_test.py` deliberately corrupts receipts and counters to verify the checker.
