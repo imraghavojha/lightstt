@@ -82,7 +82,7 @@ def run(cmd):
             result.wait()
         stdout = exc.stdout or b""
     for line in stdout.splitlines():
-        if re.fullmatch(rb"LAB settings\.(state|fault|result|vanilla|owners) \[[0-9, ]+\]", line):
+        if re.fullmatch(rb"LAB settings\.(state|fault|result|vanilla|owners|active) \[[0-9, ]+\]", line):
             observed.append(line)
     for line in observed:
         if result.returncode or b".state " not in line:
@@ -111,6 +111,11 @@ def observe(binary, control):
             "NO",
         ]
         args = sys.argv[4:]
+        if os.getenv("REENTER") == "1":
+            code, rows = run(cmd + args + ["--reenter"])
+            if code or len(rows) != 1 or not rows[0].startswith(b"LAB settings.active [64, "):
+                failures.append(code)
+            continue
         if os.getenv("FOLLOW") == "1":
             args += ["--after"]
             if appearance == "--dark-appearance":

@@ -209,9 +209,46 @@ import AppKit
         }
     }
 
+    /// A menu command issued while the accessory is still hiding can
+    /// leave NSApp.keyWindow set while the actual window is not key.
+    private static func reenter(_ app: AppController, _ menu: MenuBarController) async {
+        menu.openSettingsWindow()
+        await wait(90) { active }
+        let w = NSApp.keyWindow!
+        tracked = w
+        let frame = w.frame
+        var lag = 0
+        for i in 0..<64 {
+            round = i + 1
+            NSApp.hide(nil)
+            await wait(91) { NSApp.isHidden }
+            if i % 4 == 3 { await pause(140) }
+            menu.openSettingsWindow()
+            if NSApp.keyWindow === w && !w.isKeyWindow { lag += 1 }
+            await wait(92) { active && NSApp.keyWindow === w }
+            await pause(95)
+            require(active && w.frame == frame && NSApp.keyWindow === w, 93)
+            let library = i.isMultiple(of: 2)
+            let requested = library ? "Library" : "Sound"
+            require(app.settingsSelection != requested, 94)
+            click(w, library ? 0 : 2)
+            await wait(95) { app.settingsSelection == requested }
+            await pause(95)
+        }
+        print("LAB settings.active", [round, lag])
+        fflush(stdout)
+        w.performClose(nil)
+        require(!w.isVisible, 96)
+        RunLoop.main.perform { MainActor.assumeIsolated { NSApp.terminate(nil) } }
+    }
+
     static func run(_ app: AppController, _ menu: MenuBarController) async {
         await pause(500)
         app.selectSettings("Sound")
+        if CommandLine.arguments.contains("--reenter") {
+            await reenter(app, menu)
+            return
+        }
         var closed = [Retired]()
         var frame: NSRect?
         for turn in 1...20 {

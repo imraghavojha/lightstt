@@ -595,3 +595,16 @@ jobs:
         with:
           persist-credentials: false
       - run: FOLLOW=1 SETTINGS_MODE=passive scripts/settings/run.sh
+  settings-reentry:
+    if: contains(github.event.head_commit.message, '[settings-reentry]')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: REENTER=1 SETTINGS_MODE=passive scripts/settings/run.sh
