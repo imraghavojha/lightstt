@@ -38,7 +38,8 @@ def publish(*args):
     challenged = []
     for line in out.stdout.splitlines():
         if re.fullmatch(
-            rb"(?:FAULT|NOEDITOR|EVIDENCE|UNDO|UNEXPECTED|RETRIED|SAFETY)(?: \d+)+", line
+            rb"(?:FAULT|READ|ABSENT|SINGLE|NOEDITOR|EVIDENCE|UNDO|UNEXPECTED|RETRIED|SAFETY)(?: \d+)+",
+            line,
         ):
             kind, *numbers = line.split()
             values = list(map(int, numbers))
@@ -63,11 +64,12 @@ def textedit():
     )
     try:
         rows, status = publish(str(document))
-        assert status == 0 and app.wait(timeout=20) == 0
-        assert len(rows) == 4
+        if status == 0 or len(rows) == 4:
+            assert app.wait(timeout=20) == 0
+        assert document.read_bytes() == b"start OLD end"
+        assert status == 0 and len(rows) == 4
         for i, row in enumerate(rows):
             assert row == [i, 1, 1, 1, 1, 1, 1, i + 1, i + 1, 0, i + 1]
-        assert document.read_bytes() == b"start OLD end"
         report("checked", len(rows))
     finally:
         if app.poll() is None:
@@ -147,4 +149,16 @@ def web():
 if label == "web":
     web()
 else:
-    textedit()
+    repeats = int(os.getenv("EDITOR_REPEATS", "1"))
+    assert 1 <= repeats <= 40
+    failures = []
+    for index in range(repeats):
+        report("launch", index)
+        try:
+            textedit()
+        except (AssertionError, subprocess.TimeoutExpired):
+            failures.append(index)
+            # Only launch the next test once TextEdit has actually exited.
+            if subprocess.run(["pgrep", "-x", "TextEdit"], capture_output=True).returncode != 1:
+                raise
+    assert not failures, failures

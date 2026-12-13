@@ -563,3 +563,13 @@ jobs:
       - run: scripts/editors/run.sh textedit
       - if: always()
         run: EDITOR_TEST=parity scripts/editors/run.sh web
+
+  editor-launch:
+    if: contains(github.event.head_commit.message, '[editor-launch]')
+    runs-on: macos-26
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: EDITOR_TRACE=1 EDITOR_REPEATS=22 scripts/editors/run.sh textedit

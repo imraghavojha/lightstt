@@ -101,6 +101,9 @@ import LightTTSRuntime
         guard let value = read(field, kAXValueAttribute) as? String else { return false }
         return value.utf8.elementsEqual(expected.utf8)
     }
+    // Collect independent document and Undo evidence even when the app
+    // failed to observe a paste. Any such failure is still fatal to the test.
+    private static var failedObservations = 0
     static func exerciseTextEdit(_ source: URL) async {
         var owned: pid_t?
         for _ in 0..<120 {
@@ -150,6 +153,7 @@ import LightTTSRuntime
         }
         EditorInput.verify(active(pid, editorBundle) && document(pid, source) != nil)
         EditorInput.verify(NSRunningApplication(processIdentifier: pid)?.terminate() == true)
+        EditorInput.verify(failedObservations == 0)
     }
     static func exercise(_ pid: pid_t, _ bundle: String, code: Int) async {
         let board = NSPasteboard.general
@@ -208,6 +212,6 @@ import LightTTSRuntime
                 !observed && count("returnPosted") == 0 && count("returnWithheld") == 1)
         }
         if code >= 12 { EditorInput.verify(!observed) }
-        if bundle == editorBundle { EditorInput.verify(editable && observed) }
+        if bundle == editorBundle && !(editable && observed) { failedObservations += 1 }
     }
 }
