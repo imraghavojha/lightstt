@@ -590,3 +590,34 @@ jobs:
       - run: SOAK_HEAP=1 LIGHTTTS_SOAK=extended scripts/virtual/speech.sh
       - if: always()
         run: python3 scripts/lab/model.py
+  editor-clients:
+    if: contains(github.event.head_commit.message, '[editors]')
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/editors/run.sh textedit
+      - if: always()
+        run: scripts/editors/run.sh web
+  editor-parity:
+    if: contains(github.event.head_commit.message, '[editor-parity]')
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/editors/run.sh textedit
+      - if: always()
+        run: EDITOR_TEST=parity scripts/editors/run.sh web
+  editor-launch:
+    if: contains(github.event.head_commit.message, '[editor-launch]')
+    runs-on: macos-26
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: EDITOR_TRACE=1 EDITOR_REPEATS=22 scripts/editors/run.sh textedit
