@@ -18,7 +18,17 @@ for variant in Standard Diagnostics; do
     mkdir "$directory"
     export LIGHTTTS_VARIANT=$variant
     export LIGHTTTS_APP_OUTPUT="$scratch/$variant/LightTTS.app"
-    scripts/build-app.sh
+    if [[ $variant == Standard ]]; then
+        scripts/build-app.sh
+    else
+        # SwiftPM can relink between builds. Use one set of optimized machine
+        # code, change the launch policy in the plist and re-seal the wrapper.
+        mkdir -p "$scratch/Diagnostics"
+        ditto "$scratch/Standard/LightTTS.app" "$LIGHTTTS_APP_OUTPUT"
+        /usr/libexec/PlistBuddy -c 'Add :LightTTSDiagnostics bool true' "$LIGHTTTS_APP_OUTPUT/Contents/Info.plist"
+        codesign --force --sign - "$LIGHTTTS_APP_OUTPUT"
+        codesign --verify --deep --strict "$LIGHTTTS_APP_OUTPUT"
+    fi
     node scripts/trace/cli.js --build "$directory/LightTTS Analyzer.html"
     zip="LightTTS-$variant-arm64-${sha:0:12}.zip"
     ditto -c -k --keepParent --sequesterRsrc "$LIGHTTTS_APP_OUTPUT" "$directory/$zip"
@@ -35,6 +45,13 @@ for variant in Standard Diagnostics; do
         [[ $(/usr/libexec/PlistBuddy -c 'Print :LightTTSDiagnostics' "$bundle/Info.plist") == true ]]
     else
         ! /usr/libexec/PlistBuddy -c 'Print :LightTTSDiagnostics' "$bundle/Info.plist" &>/dev/null || exit 1
+    fi
+    if [[ $variant == Diagnostics ]]; then
+        standard="$scratch/extracted-Standard/LightTTS.app/Contents"
+        cmp "$standard/Helpers/LightTTSEngine" "$bundle/Helpers/LightTTSEngine"
+        diff -qr "$standard/Frameworks" "$bundle/Frameworks"
+        diff -qr "$standard/Resources" "$bundle/Resources"
+        cmp "$output/Standard/LightTTS Analyzer.html" "$directory/LightTTS Analyzer.html"
     fi
     for file in MacOS/LightTTS Helpers/LightTTSEngine; do
         [[ -x $bundle/$file && $(lipo -archs "$bundle/$file") == arm64 ]]
