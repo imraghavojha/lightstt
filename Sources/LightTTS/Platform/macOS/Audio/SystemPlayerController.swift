@@ -14,10 +14,13 @@ enum AutomationPlayers {
         default: return .unavailable
         }
     }
-    static func requestRunning() {
-        let bundles = supported.map(\.1).filter {
+    static func runningBundles() -> [String] {
+        supported.map(\.1).filter {
             !NSRunningApplication.runningApplications(withBundleIdentifier: $0).isEmpty
         }
+    }
+    static func requestRunning() {
+        let bundles = runningBundles()
         DispatchQueue.global(qos: .userInitiated).async {
             for bundle in bundles {
                 let target = NSAppleEventDescriptor(bundleIdentifier: bundle)
@@ -62,19 +65,23 @@ private struct AppleEvents: PlayerEventTransport {
 }
 
 final class SystemPlayerController: PlayerControlling {
+    private let only: String?
     private let intent = PlayerIntentTracker()
     private var observers: [NSObjectProtocol] = []
     private let transport: any PlayerEventTransport
     private let trace: PlaybackTrace
     init(
-        transport: any PlayerEventTransport = AppleEvents(), trace: PlaybackTrace = PlaybackTrace()
+        transport: any PlayerEventTransport = AppleEvents(), trace: PlaybackTrace = PlaybackTrace(),
+        only: String? = nil
     ) {
+        self.only = only
         self.trace = trace
         self.transport = transport
         for (name, bundle) in [
             ("com.apple.Music.playerInfo", "com.apple.Music"),
             ("com.spotify.client.PlaybackStateChanged", "com.spotify.client"),
         ] {
+            guard only == nil || only == bundle else { continue }
             observers.append(
                 DistributedNotificationCenter.default().addObserver(
                     forName: Notification.Name(name), object: nil, queue: nil
@@ -135,7 +142,9 @@ final class SystemPlayerController: PlayerControlling {
         return value.hashValue
     }
     func runningPlayers() -> [String] {
-        AutomationPlayers.supported.flatMap { _, bundle in
+        AutomationPlayers.supported.compactMap { _, bundle in
+            only == nil || only == bundle ? bundle : nil
+        }.flatMap { bundle in
             NSRunningApplication.runningApplications(withBundleIdentifier: bundle).compactMap {
                 app in
                 PlayerIdentity.token(for: app).map {

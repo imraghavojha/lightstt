@@ -598,4 +598,6 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - run: scripts/players/independent.sh
+      - run: scripts/players/independent.sh --mutate
+      - run: scripts/players/independent.sh --sanitize
+      - run: scripts/players/run.sh --port

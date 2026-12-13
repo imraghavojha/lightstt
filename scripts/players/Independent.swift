@@ -86,7 +86,10 @@ private final class Port: PlayerControlling {
         for point in Point.allCases {
             let devices = Pair(point)
             let gate = MediaGate()
-            let controller = PlayerMediaController(players: Port(devices, Pair.both), gate: gate)
+            let controller = IndependentPlayers(running: { ["a", "b"] }) { bundle in
+                let port = Port(devices, Pair.both.filter { $0.hasPrefix(bundle + "|") })
+                return PlayerMediaController(players: port, gate: gate)
+            }
             let session = MediaPauseSession(controller: controller)
             gate.setOperation(gate.start())
             try session.begin()
@@ -105,5 +108,55 @@ private final class Port: PlayerControlling {
         }
         print("LAB independent.blocked", [missed, Point.allCases.count])
         if missed != 0 { exit(42) }
+        PendingChecks().test()
+    }
+}
+
+/// Release both blocked permission checks from the same invalidation. Neither
+/// OS reply can authorize work during or after a later session.
+private final class PendingChecks: @unchecked Sendable {
+    let gate = MediaGate()
+    let entered = DispatchSemaphore(value: 0)
+    let release = DispatchSemaphore(value: 0)
+    let done = DispatchSemaphore(value: 0)
+    let resolved = DispatchSemaphore(value: 0)
+    private let approved = Set(["a", "b"])
+    func check(_ bundle: String) -> PlayerPermission {
+        precondition(approved.contains(bundle))
+        entered.signal()
+        precondition(release.wait(timeout: .now() + 3) == .success)
+        resolved.signal()
+        return .allowed
+    }
+    func test() {
+        let probe = PlayerPermissionProbe(players: Array(approved)) { self.check($0) }
+        gate.setOperation(gate.start())
+        DispatchQueue.global().async { [self] in
+            let group = IndependentPlayers(running: { Array(self.approved) }) { bundle in
+                PlayerMediaController(
+                    players: WaitingPlayer(bundle: bundle, permissionProbe: probe), gate: self.gate)
+            }
+            precondition((try? group.pausePlaying()) == [])
+            done.signal()
+        }
+        for _ in 0..<2 { precondition(entered.wait(timeout: .now() + 2) == .success) }
+        gate.stop()
+        precondition(done.wait(timeout: .now() + .milliseconds(300)) == .success)
+        gate.setOperation(gate.start())
+        for _ in 0..<2 { release.signal() }
+        for _ in 0..<2 { precondition(resolved.wait(timeout: .now() + 2) == .success) }
+        print("LAB independent.cancel", [2, 0])
+    }
+}
+
+private struct WaitingPlayer: PlayerControlling {
+    let bundle: String
+    let permissionProbe: PlayerPermissionProbe?
+    func runningPlayers() -> [String] { [bundle + "|42|x"] }
+    func authorized(_ id: String) -> Bool { fatalError() }
+    func state(_ player: String) -> String? { fatalError("retired state") }
+    func ownershipValid(_ id: String) -> Bool { fatalError() }
+    func command(_ action: PlayerCommand, for player: String) -> () -> Bool {
+        fatalError("retired side effect")
     }
 }

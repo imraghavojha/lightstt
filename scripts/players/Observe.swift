@@ -209,8 +209,11 @@ enum Observe {
             for trial in 0..<3 {
                 first.command("n")
                 let control = MediaGate()
-                let app = SystemPlayerController(transport: LocalPort())
-                let driver = PlayerMediaController(players: app, gate: control)
+                let driver = IndependentPlayers(running: AutomationPlayers.runningBundles) {
+                    bundle in
+                    let app = SystemPlayerController(transport: LocalPort(), only: bundle)
+                    return PlayerMediaController(players: app, gate: control)
+                }
                 let direct = MediaPauseSession(controller: driver)
                 var next: Int?
                 var interrupted = 0

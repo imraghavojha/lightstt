@@ -24,6 +24,7 @@ check python3 scripts/architecture.py --mutate
 check scripts/inspect-swift.sh
 check python3 scripts/lab/check_manifest.py --test
 check python3 scripts/fixture-tests.py
+check scripts/players/independent.sh --mutate
 check scripts/portable.sh --mutate
 check scripts/runtime-tests.sh
 check scripts/journeys.sh --mutate
