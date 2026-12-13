@@ -132,6 +132,43 @@ def check():
         )
         print("PASS prepared the clipboard marker, read and replacement faults")
 
+        rollback = data / "rollback"
+        rollback.mkdir()
+        subprocess.run(
+            [sys.executable, "scripts/clipboard/interrupt.py", rollback], check=True, timeout=30
+        )
+        source = rollback / "ClipboardSession.swift"
+        assert all(
+            source.read_text().count("RestoreFault." + key + "(") == 1
+            for key in ("write", "stage", "read", "published")
+        )
+        subprocess.run(
+            ["swiftc", "-frontend", "-parse", source, "scripts/clipboard/RestoreFault.swift"],
+            check=True,
+            timeout=30,
+        )
+        observer = data / "FocusTarget.swift"
+        subprocess.run(
+            [sys.executable, "scripts/editors/instrument.py", observer], check=True, timeout=30
+        )
+        for mode, key in [("role", "kAXRoleAttribute"), ("element", "kAXFocusedUIElementAttribute")]:
+            for src in [observer, "Sources/LightTTS/FocusTarget.swift"]:
+                fault = data / "Fault.swift"
+                subprocess.run(
+                    [sys.executable, "scripts/editors/fault.py", src, fault, mode],
+                    check=True,
+                    timeout=30,
+                )
+                assert fault.read_text().count("if key == " + key + ", Thread.current.") == 1
+                subprocess.run(
+                    ["swiftc", "-frontend", "-parse", fault, "scripts/editors/Publisher.swift"],
+                    check=True,
+                    timeout=30,
+                )
+        print(
+            "PASS prepared rich clipboard rollback faults and missing AX fields with and without timing observers"
+        )
+
         latest = Path("Sources")
         for options in [[], ["PROFILE"], ["PROFILE", "RATE"], ["LEVELS"], ["DUAL"], ["RAW_AUDIT"]]:
             prepare(copy(latest), instrument, options)
