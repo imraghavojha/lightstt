@@ -247,9 +247,6 @@ private struct ProviderMark: View {
 private struct CircleButton: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View { configuration.label.font(.system(size: 13, weight: .medium)).frame(width: 28, height: 28).background(Color.primary.opacity(configuration.isPressed ? 0.17 : 0.07), in: Circle()).overlay(Circle().stroke(Color.primary.opacity(0.12), lineWidth: 0.5)) }
 }
-private struct DestructiveFooterButton: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View { configuration.label.font(.system(size: 13, weight: .medium)).foregroundStyle(.white).frame(maxWidth: .infinity).frame(height: 28).background(Color.red.opacity(configuration.isPressed ? 0.75 : 0.9), in: RoundedRectangle(cornerRadius: 6)) }
-}
 private struct FooterButton: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View { configuration.label.font(.system(size: 13, weight: .regular)).frame(maxWidth: .infinity).frame(height: 28).background(Color.primary.opacity(configuration.isPressed ? 0.20 : 0.12), in: RoundedRectangle(cornerRadius: 6)) }
 }

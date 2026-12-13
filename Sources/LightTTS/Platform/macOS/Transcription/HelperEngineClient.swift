@@ -22,31 +22,15 @@ final class HelperEngineClientFactory: EngineClientFactory {
         lifetime.enter()
         defer { lifetime.leave() }
         let model = try resolveModel(configuration.modelID)
-        let helper = try await HelperEngine.load(
+        return try await HelperEngine.load(
             model, language: configuration.language, lifetime: lifetime
         ) {
             Task { @MainActor in onCrash() }
         }
-        return HelperEngineClient(helper: helper)
     }
 }
 
-@MainActor
-private final class HelperEngineClient: EngineClient {
-    private let helper: HelperEngine
-
-    init(helper: HelperEngine) {
-        self.helper = helper
-    }
-
-    func transcribe(_ audio: PCM16k) async throws -> String {
-        try await helper.transcribe(audio)
-    }
-
-    func terminate() {
-        helper.terminate()
-    }
-}
+extension HelperEngine: EngineClient {}
 
 @MainActor
 private final class NativeTimerCancellation: ScheduledCancellation {
