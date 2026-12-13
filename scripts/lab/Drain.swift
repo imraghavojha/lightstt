@@ -35,7 +35,16 @@ import AVFoundation
     {
         let format = AVAudioFormat(
             standardFormatWithSampleRate: Double(hz), channels: UInt32(channels))!
-        let stream = MicrophoneStream(format)!
+        let reference = kind == .distinct
+        let stream = reference ? nil : MicrophoneStream(format)!
+        let frozen = reference ? FrozenStream(format)! : nil
+        func offer(_ input: AVAudioPCMBuffer, _ into: inout [Float]) -> Float? {
+            if let frozen { return frozen.receive(input, into: &into) }
+            return stream!.receive(input, into: &into)
+        }
+        func finish(_ into: inout [Float]) {
+            if let frozen { frozen.finish(into: &into) } else { stream!.finish(into: &into) }
+        }
         let storage = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: UInt32(pattern.max()!))!
         var held = [AVAudioPCMBuffer]()
         defer { withExtendedLifetime(held) {} }
@@ -57,7 +66,7 @@ import AVFoundation
                 planes[0][i] = silent ? 0 : amplitude(((offset + i) * marks) / (hz * 2))
             }
             for c in 1..<channels { planes[c].update(from: planes[0], count: n) }
-            _ = stream.receive(buffer, into: &pcm)
+            _ = offer(buffer, &pcm)
             if kind == .scrubbed {
                 for c in 0..<channels { planes[c].update(repeating: 0.9, count: n) }
             }
@@ -65,14 +74,15 @@ import AVFoundation
             packet += 1
         }
         let before = pcm.count
-        stream.finish(into: &pcm)
+        finish(&pcm)
         let receipt = pcm
-        stream.finish(into: &pcm)
-        let late = stream.receive(storage, into: &pcm)
+        finish(&pcm)
+        let late = offer(storage, &pcm)
         precondition(pcm == receipt && late == nil)
         return (
             [
-                pcm.count - total, faults(pcm, silent: silent), stream.failed ? 1 : 0, packet,
+                pcm.count - total, faults(pcm, silent: silent),
+                (frozen?.failed ?? stream!.failed) ? 1 : 0, packet,
                 total - before,
             ], pcm
         )
