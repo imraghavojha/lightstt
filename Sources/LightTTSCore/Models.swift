@@ -43,7 +43,7 @@ public enum ModelStore {
     public static let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("LightTTS/Models", isDirectory: true)
     public static func path(_ model: Model) -> URL {
         let root = model.engine == "parakeet" && model.id.hasPrefix("custom-") ? directory.appendingPathComponent(model.id, isDirectory: true) : directory
-        return root.appendingPathComponent(model.engine == "parakeet" ? ParakeetVariant.folder(model.version) : model.id, isDirectory: model.engine == "parakeet" || model.engine == "sherpa" || model.engine == "canary")
+        return root.appendingPathComponent(model.engine == "parakeet" ? ParakeetVariant.folder(model.version) : model.id, isDirectory: ["parakeet", "sherpa", "canary", "cohere"].contains(model.engine))
     }
     public static func path(_ model: Model, staging id: UUID) -> URL {
         directory.appendingPathComponent(".stage-" + id.uuidString, isDirectory: true)
@@ -61,7 +61,7 @@ public enum ModelStore {
         case "parakeet", "canary":
             return LocalModelAssets.coreML(at: url, engine: model.engine, version: model.version,
                                            imported: model.id.hasPrefix("custom-"))
-        case "sherpa":
+        case "sherpa", "cohere":
             guard let files = model.files, !files.isEmpty else { return false }
             return files.allSatisfy { LocalModelAssets.file(url.appendingPathComponent($0.path, isDirectory: false), bytes: $0.size) }
         default:
@@ -71,7 +71,7 @@ public enum ModelStore {
     public static func delete(_ model: Model) throws { if model.engine == "cloud" { try CloudKeychain.remove(id: model.id); return }; if model.engine == "apple" { try? FileManager.default.removeItem(at: directory.appendingPathComponent(".apple-speech-installed")); return }; try FileManager.default.removeItem(at: path(model)) }
     public static func download(_ model: Model, progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        if model.engine == "sherpa" || (model.id.hasPrefix("custom-") && model.files != nil) {
+        if ["sherpa", "cohere"].contains(model.engine) || (model.id.hasPrefix("custom-") && model.files != nil) {
             guard let files = model.files, !files.isEmpty else { throw SpeechError.model("Model files missing") }
             let stage = directory.appendingPathComponent(".stage-" + UUID().uuidString, isDirectory: true)
             try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: true)

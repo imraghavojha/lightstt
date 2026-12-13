@@ -180,7 +180,7 @@ struct ModelsPageView: View {
                 HStack { Text("Accuracy"); Spacer(); rating(accuracy(model), detail: true) }.frame(height: 31)
                 HStack { Text("Size"); Spacer(); Text(model.engine == "cloud" ? "Cloud" : size(model)).foregroundStyle(.primary) }.frame(height: 31)
             }.foregroundStyle(.secondary).font(.system(size: 13)).padding(.horizontal, 16).padding(.vertical, 8).background(LinearGradient(colors: colorScheme == .dark ? [Color(red: 52/255, green: 57/255, blue: 65/255), Color(red: 48/255, green: 54/255, blue: 62/255)] : [Color(red: 224/255, green: 227/255, blue: 231/255), Color(red: 216/255, green: 221/255, blue: 227/255)], startPoint: .top, endPoint: .bottom), in: RoundedRectangle(cornerRadius: 16))
-            if model.engine == "canary" || model.version == "nemo_canary" { CanaryLanguagePicker(model: model, controller: controller) }
+            if ["canary", "cohere"].contains(model.engine) || model.version == "nemo_canary" { CanaryLanguagePicker(model: model, controller: controller) }
             else if let languages = model.languages { Text(languages.joined(separator: ", ")).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
             Spacer()
             HStack(spacing: 8) {
@@ -209,13 +209,13 @@ struct ModelsPageView: View {
         switch model.id { case "whisper-large-v3": return "Whisper Large"; case "whisper-large-v3-turbo": return "Whisper Large v3 Turbo"; case "whisper-medium": return "Whisper Medium"; case "whisper-small", "whisper-small.en": return "Whisper Small"; case "whisper-tiny", "whisper-tiny.en": return "Whisper Tiny"; default: return model.name.replacingOccurrences(of: ".en", with: "") }
     }
     private func providerName(_ model: Model) -> String {
-        switch model.engine { case "cloud": return model.cloudProvider?.title ?? "Cloud"; case "parakeet", "canary": return "NVIDIA"; case "sherpa": return "ONNX"; case "apple": return "Apple"; default: return "OpenAI" }
+        switch model.engine { case "cloud": return model.cloudProvider?.title ?? "Cloud"; case "parakeet", "canary": return "NVIDIA"; case "cohere": return "Cohere"; case "sherpa": return "ONNX"; case "apple": return "Apple"; default: return "OpenAI" }
     }
     private func engineDescription(_ model: Model) -> String {
         if model.id == "whisper-medium" { return "High multilingual accuracy, with slower transcription. Formerly \"Superwhisper Pro\"." }
         if model.id == "whisper-tiny" { return "Fastest Whisper model, with basic accuracy. Formerly \"Superwhisper Fast\"." }
         if model.id == "whisper-large-v3-turbo" { return "Best offline accuracy, optimized for speed. Formerly \"Superwhisper Ultra V3 Turbo\"." }
-        switch model.engine { case "cloud": return "Transcribes audio using your cloud provider."; case "parakeet", "canary": return "Fast on-device speech recognition."; case "sherpa": return "Speech recognition that runs offline."; case "apple": return "On-device speech recognition using Apple Speech."; default: return "Accurate speech recognition that runs offline." }
+        switch model.engine { case "cloud": return "Transcribes audio using your cloud provider."; case "parakeet", "canary": return "Fast on-device speech recognition."; case "cohere": return "Accurate on-device speech recognition. Leaves out filler words."; case "sherpa": return "Speech recognition that runs offline."; case "apple": return "On-device speech recognition using Apple Speech."; default: return "Accurate speech recognition that runs offline." }
     }
     private func provider(_ model: Model) -> some View { ProviderMark(name: providerName(model)).frame(width: 20, height: 20) }
     private func ratings(_ model: Model) -> some View { VStack(alignment: .leading, spacing: 4) { rating(speed(model)); rating(accuracy(model)) } }
@@ -327,9 +327,13 @@ private struct CanaryLanguagePicker: View {
     @ObservedObject var controller: AppController
     @AppStorage private var language: String
     init(model: Model, controller: AppController) { self.model = model; self.controller = controller; _language = AppStorage(wrappedValue: "en", "canaryLanguage." + model.id) }
+    private var codes: [String] {
+        if model.engine == "cohere" { return ["ar", "zh", "nl", "en", "fr", "de", "el", "it", "ja", "ko", "pl", "pt", "es", "vi"] }
+        return model.version == "nemo_canary" ? ["en", "es", "de", "fr"] : ["bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it", "lv", "lt", "mt", "pl", "pt", "ro", "ru", "sk", "sl", "es", "sv", "uk"]
+    }
     var body: some View {
         Picker("Transcription language", selection: $language) {
-            ForEach(model.version == "nemo_canary" ? ["en", "es", "de", "fr"] : ["bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it", "lv", "lt", "mt", "pl", "pt", "ro", "ru", "sk", "sl", "es", "sv", "uk"], id: \.self) { code in Text(Locale.current.localizedString(forLanguageCode: code) ?? code).tag(code) }
+            ForEach(codes, id: \.self) { code in Text(Locale.current.localizedString(forLanguageCode: code) ?? code).tag(code) }
         }.onChange(of: language) { _ in controller.reloadSelectedModel() }
     }
 }

@@ -63,7 +63,10 @@ public actor ParakeetEngine: TranscriptionEngine {
         let variant = try InferenceParakeetVariant.resolve(version)
         self.decoderLayers = variant.decoderLayers
         let models: AsrModels
-        if ["redux", "ultra", "tdt-ctc-110m", "ja"].contains(version) {
+        if version == "ultra" {
+            // No configuration: the encoder runs on the Neural Engine, the same as v3.
+            models = try AsrModels.loadLocal(from: directory, version: variant)
+        } else if ["redux", "tdt-ctc-110m", "ja"].contains(version) {
             let config = MLModelConfiguration(); config.computeUnits = .cpuOnly
             models = try AsrModels.loadLocal(from: directory, version: variant, configuration: config)
         } else { models = try await AsrModels.load(from: directory, version: variant) }
@@ -178,6 +181,26 @@ public actor CanaryEngine: TranscriptionEngine {
     public func transcribe(samples: [Float]) async throws -> String { try await manager.transcribe(audio: samples) }
 }
 
+public actor CohereEngine: TranscriptionEngine {
+    private let pipeline = CoherePipeline()
+    private let models: CoherePipeline.LoadedModels
+    private let language: CohereAsrConfig.Language
+    public init(directory: URL, language: String = "en") async throws {
+        guard let selected = CohereAsrConfig.Language(rawValue: language) else { throw SpeechError.model("Cohere Transcribe does not support the selected language.") }
+        self.language = selected
+        models = try await CoherePipeline.loadModels(encoderDir: directory, decoderDir: directory, vocabDir: directory, model: .transcribe2Nano, wordTimestamps: false)
+    }
+    public func transcribe(samples: [Float]) async throws -> String {
+        try Task.checkCancellation()
+        // Below 0.3 seconds the model invents words. An empty result is handled as no speech.
+        guard samples.count >= 4_800 else { return "" }
+        // Clean mode leaves out fillers and repeated words, which suits dictation. Long audio is cut at pauses
+        // because merging overlapping windows drops phrases that were spoken more than once.
+        let result = try await pipeline.transcribeLong(audio: samples, models: models, language: language, transcriptMode: .clean, chunking: .pauseAligned(maxSeconds: 30))
+        try Task.checkCancellation()
+        return result.text
+    }
+}
 
 public enum InferenceParakeetVariant {
     public static func resolve(_ value: String?) throws -> AsrModelVersion {
