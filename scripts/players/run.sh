@@ -15,7 +15,18 @@ sed -e '/^import LightTTSRuntime/d' -e 's/com\.apple\.Music/test.lighttts.solo/g
 if [[ ${1:-} == --local || ${1:-} == --port ]]; then
     clang -O2 -DLOCAL_SENDER -c -fobjc-arc scripts/players/Player.m -o "$tmp/Player.o"
     flags=(-D LOCAL_SENDER)
-    if [[ ${1:-} == --port ]]; then flags+=(-D LOCAL_PORT); fi
+    if [[ ${1:-} == --port ]]; then
+        flags+=(-D LOCAL_PORT)
+        python3 - "$tmp/Adapter.swift" <<'PY3'
+from pathlib import Path
+import sys
+p=Path(sys.argv[1])
+s=p.read_text()
+anchor="        let target = NSAppleEventDescriptor(processIdentifier: pid)"
+assert s.count(anchor)==1
+p.write_text(s.replace(anchor, "        AddressLookup.interrupt?(eventID, intent, bundle(player))\n"+anchor))
+PY3
+    fi
     swiftc -O -parse-as-library "${flags[@]}" -import-objc-header scripts/players/Local.h "$tmp/Player.o" \
         "${ports[@]}" \
         Sources/LightTTS/Platform/macOS/Audio/PlayerIdentity.swift "$tmp/Adapter.swift" scripts/players/Observe.swift -o "$tmp/Player"
