@@ -57,6 +57,10 @@ private final class Response<T>: @unchecked Sendable {
         log.identify(.modelChoice, .init("private-model-token"))
         log.record(.routeVerified)
         for i in 0..<10000 { log.record(i.isMultiple(of: 2) ? .silent : .receiving) }
+        // A panel change and a delayed route callback are not sample updates.
+        log.trace(.popupRepositioned)
+        log.trace(.routeNotice, attempt: Diagnostics.outsideTake)
+        log.trace(.routeNotice, attempt: first)
         log.record(.stop)
         log.record(.pastePosted, attempt: first)
         log.trace(.phaseIdle)
@@ -98,6 +102,9 @@ private final class Response<T>: @unchecked Sendable {
         }.compactMap(\.value)
         precondition(aliases == [1, 1, 2])
         let signals = rows.filter { [.event(.silent), .event(.receiving)].contains($0.event) }
+        precondition(rows.filter { $0.event == .step(.popupRepositioned) }.map(\.count) == [1])
+        let notices = rows.filter { $0.event == .step(.routeNotice) }
+        precondition(notices.map(\.take) == [0, starts[0].take] && notices.map(\.count) == [1, 1])
         precondition(signals.last?.event == .event(.receiving))
         precondition(signals.reduce(0) { $0 + Int($1.count) } == 10000)
         expectFailure { _ = try read(journal, output) }

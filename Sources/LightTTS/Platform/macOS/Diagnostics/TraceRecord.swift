@@ -40,12 +40,15 @@ enum TraceName: Codable, Equatable, Sendable {
         }
     }
 
-    var noisy: Bool {
+    enum Burst { case signal, routeNotice, routeMatch, position }
+
+    var burst: Burst? {
         switch self {
-        case .event(.receiving), .event(.silent), .step(.routeNotice), .step(.routeMatches),
-            .step(.popupRepositioned):
-            return true
-        default: return false
+        case .event(.receiving), .event(.silent): return .signal
+        case .step(.routeNotice): return .routeNotice
+        case .step(.routeMatches): return .routeMatch
+        case .step(.popupRepositioned): return .position
+        default: return nil
         }
     }
 }

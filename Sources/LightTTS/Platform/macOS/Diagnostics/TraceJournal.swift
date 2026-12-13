@@ -35,7 +35,7 @@ final class TraceJournal: Diagnostics.Receiver, @unchecked Sendable {
     // retain a growing list of tasks or hold up input.
     private var enabled = false
     private var pending = [Pending]()
-    private var noisySince: UInt64?
+    private var burst: (kind: TraceName.Burst, take: UInt64, start: UInt64)?
     private var latest: Pending?
     private var skipped: UInt32 = 0
     // Queue only.
@@ -131,15 +131,17 @@ final class TraceJournal: Diagnostics.Receiver, @unchecked Sendable {
         let notify = lock.withLock {
             guard enabled else { return false }
             let empty = pending.isEmpty
-            if name.noisy {
-                if let start = noisySince, item.us < start + 1_000_000 {
+            if let kind = name.burst {
+                if let burst, burst.kind == kind, burst.take == item.take,
+                    item.us < burst.start + 1_000_000
+                {
                     var copy = item
                     copy.count = Self.plusOne(latest?.count ?? 0)
                     latest = copy
                     return false
                 }
                 endBurst()
-                noisySince = item.us
+                burst = (kind, item.take, item.us)
             } else {
                 endBurst()
             }
@@ -162,7 +164,7 @@ final class TraceJournal: Diagnostics.Receiver, @unchecked Sendable {
     private func endBurst() {
         if let latest { reserve(latest) }
         latest = nil
-        noisySince = nil
+        burst = nil
     }
 
     private func drain(all: Bool = false) {
