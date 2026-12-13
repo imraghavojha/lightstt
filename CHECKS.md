@@ -17,6 +17,8 @@ The suite builds local sources using SwiftPM and swiftc. It needs the pinned mai
 * `scripts/journeys.sh --mutate` runs a separate 100,000-sequence campaign through LiveCapture, the runtime services, stopped take and processor with controlled device, player, clock, model and insertion ports. It ends every sequence with a recovery. Replay with `scripts/journeys.sh --seed 934`. A journey contains multiple recordings. Neither count describes physical device testing.
 * `scripts/runtime-tests.sh --filter InsertionServiceTests` narrows the runtime tests. The full Linux command also checks architecture violations, real child processes, PCM sharing, storage growth and fallback, model files, the history writer and signal recognition. Negative controls include lost releases, stale completions, unexpected resume, duplicate commit, invalid assets, missing frames and switched tones.
 
+The macOS clipboard study uses a uniquely named board, a separate seeder and an independent reader. `[board-pool]` compares the release of temporary objects between representations against the prior rollback code. `[board-stages]` adds heap and process counters. `[board-heap]` repeats 12 cycles per layout and allocator setting. `[rollback]` interrupts the write at each ownership boundary. These are separate from tests that paste into actual hosted applications.
+
 ## What owns each effect
 
 | Flow | State and observable evidence | Reproduction |

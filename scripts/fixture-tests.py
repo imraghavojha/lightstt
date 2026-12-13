@@ -147,6 +147,23 @@ def check():
             check=True,
             timeout=30,
         )
+        for arm in ["current", "bfd6da5640267d0b65ac8d72c34f276b59f8e229"]:
+            steps = data / arm / "ClipboardSession.swift"
+            steps.parent.mkdir()
+            if arm == "current":
+                shutil.copyfile(
+                    "Sources/LightTTS/Platform/macOS/Insertion/ClipboardSession.swift", steps
+                )
+            else:
+                steps.write_bytes(subprocess.check_output(["git", "cat-file", "blob", arm], timeout=30))
+            subprocess.run([sys.executable, "scripts/clipboard/steps.py", steps], check=True, timeout=30)
+            assert steps.read_text().count("BoardCost.stage(") == 10
+            subprocess.run(
+                ["swiftc", "-frontend", "-parse", steps, "scripts/clipboard/BoardCost.swift"],
+                check=True,
+                timeout=30,
+            )
+        print("PASS clipboard capture, publication and restoration measurement sites")
         observer = data / "FocusTarget.swift"
         subprocess.run(
             [sys.executable, "scripts/editors/instrument.py", observer], check=True, timeout=30

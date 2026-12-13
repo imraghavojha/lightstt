@@ -81,10 +81,13 @@ final class ClipboardSession: TranscriptClipboard {
             let types = item.types
             guard !types.isEmpty else { throw FocusError.clipboardUnavailable }
             return try types.map { type in
-                guard let data = item.data(forType: type) else {
-                    throw FocusError.clipboardUnavailable
+                // Release AppKit’s temporary objects before materializing the next type.
+                try autoreleasepool {
+                    guard let data = item.data(forType: type) else {
+                        throw FocusError.clipboardUnavailable
+                    }
+                    return (type, data)
                 }
-                return (type, data)
             }
         }
         guard let prepared = Snapshot.prepare(original) ?? Snapshot.prepare(original) else {
