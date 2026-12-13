@@ -787,3 +787,15 @@ jobs:
         with:
           persist-credentials: false
       - run: scripts/lab/popup-click.sh
+  audio-drain:
+    if: contains(github.event.head_commit.message, '[audio-drain]')
+    runs-on: macos-26
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          test "$(uname -m)" = arm64
+          swiftc -O -parse-as-library Sources/LightTTS/Platform/macOS/Capture/MicrophoneStream.swift scripts/lab/Drain.swift -o "$RUNNER_TEMP/drain"
+          "$RUNNER_TEMP/drain"
