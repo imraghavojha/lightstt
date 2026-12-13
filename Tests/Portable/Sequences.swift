@@ -85,7 +85,7 @@ private final class Simulation: RecordingActions, RuntimeScheduling, FocusCaptur
     }
 }
 
-private final class Player: PlayerControlling {
+private final class Player: ImmediatePlayer {
     var playing = true
     var acknowledgeOnly = false
     var valid = true

@@ -5,6 +5,34 @@ from pathlib import Path
 import shutil
 
 
+def observe_signal(patch):
+    """Read driver identity and the frame count actually accepted by the render callback."""
+    tag = "        try unit.start()"
+    patch("AudioCapture.swift", tag, tag + "\n        SignalWitness.shared.opened(unit)")
+    tag = "        let result = samples.take()"
+    patch(
+        "AudioCapture.swift",
+        tag,
+        tag
+        + """
+        if let source, !interrupted {
+            SignalWitness.shared.drained(result,source:source,frames:source.testFrames,gap:source.testGap)
+        }""",
+    )
+    hal = "Platform/macOS/Capture/HALInput.swift"
+    patch(
+        hal,
+        "    var healthy: Bool {",
+        """    var testFrames:Int { render.testFrames }
+    var testGap:Bool { render.clock.advanced || render.clock.reversed }
+    var healthy: Bool {""",
+    )
+    tag = "    private(set) var clock = InputClock()"
+    patch(hal, tag, "    private(set) var testFrames = 0\n" + tag)
+    tag = "            clock.observe("
+    patch(hal, tag, "            testFrames += Int(frames)\n" + tag)
+
+
 def install(root):
     app = root / "Sources/LightTTS"
     assert app.resolve() != Path("Sources/LightTTS").resolve()
@@ -32,6 +60,12 @@ def install(root):
             """precondition(scope == kAudioDevicePropertyScopeInput
             && uid == "org.lighttts.ci.signal.4" && InputDevice.systemDefault?.id != uid)
         guard attached else { return false }""",
+        )
+        tag = "    func start(factor: Float?) -> Bool {"
+        patch(
+            "Platform/macOS/Audio/SystemVolume.swift",
+            tag,
+            "    var fixtureChannels: UInt32? { device.channelCount() }\n" + tag,
         )
         with (app / "AppController.swift").open("a") as f:
             f.write("""\nextension AppController {
@@ -80,18 +114,7 @@ def install(root):
         tag,
         "    func signalMenu() -> NSMenu { microphoneItem().submenu! }\n" + tag,
     )
-    tag = "        try unit.start()"
-    patch("AudioCapture.swift", tag, tag + "\n        SignalWitness.shared.opened(unit)")
-    tag = "        let result = samples.take()"
-    patch(
-        "AudioCapture.swift",
-        tag,
-        tag
-        + """
-        if let source, !interrupted {
-            SignalWitness.shared.drained(result,source:source,frames:source.testFrames,gap:source.testGap)
-        }""",
-    )
+    observe_signal(patch)
     if levels:
         patch(
             "AudioCapture.swift", "SignalWitness.shared.opened(unit)", "LevelWitness.shared.opened(unit)"
@@ -104,17 +127,6 @@ def install(root):
     if profile:
         patch("AudioCapture.swift", "if let source, !interrupted {", "if let source {")
     hal = "Platform/macOS/Capture/HALInput.swift"
-    patch(
-        hal,
-        "    var healthy: Bool {",
-        """    var testFrames:Int { render.testFrames }
-    var testGap:Bool { render.clock.advanced || render.clock.reversed }
-    var healthy: Bool {""",
-    )
-    tag = "    private(set) var clock = InputClock()"
-    patch(hal, tag, "    private(set) var testFrames = 0\n" + tag)
-    tag = "            clock.observe("
-    patch(hal, tag, "            testFrames += Int(frames)\n" + tag)
     if rate:
         assert profile
         with (app / "Profile.swift").open("a") as target:

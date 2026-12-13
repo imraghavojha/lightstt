@@ -70,6 +70,9 @@ final class RecordingHUDTests: XCTestCase {
             XCTAssertEqual(label.alphaValue, 0)
             XCTAssertEqual(spinner.animation(forKey: "spin") != nil, style != .mini)
             hud.didHide()
+            for layer in layers + [meter] {
+                XCTAssertTrue(layer.animationKeys()?.isEmpty ?? true)
+            }
             XCTAssertNil(spinner.animation(forKey: "spin"))
             XCTAssertNil(meter.animation(forKey: "path"))
             XCTAssertEqual(hud.accessibilityLabel(), "Idle")

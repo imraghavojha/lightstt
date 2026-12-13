@@ -79,7 +79,17 @@ public protocol RoutedCaptureDriver: CaptureDriver {
 public struct InputRoute: Sendable {
     public let device: UInt32
     public let name: String
+    public let identity: RouteIdentity?
+
+    public init(identity: RouteIdentity, name: String) {
+        self.identity = identity
+        self.device = identity.device
+        self.name = name
+    }
+
+    // A simulated input has no authority to control a physical mixer.
     public init(device: UInt32, name: String) {
+        self.identity = nil
         self.device = device
         self.name = name
     }

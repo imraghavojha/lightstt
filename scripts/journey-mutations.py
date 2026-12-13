@@ -19,6 +19,12 @@ changes = [
     ('MediaPauseSession.swift', 'if reply && observe("playing", for: player)', 'if reply',
      'resume unobserved'),
 ]
+if not __debug__:
+    sys.exit("Journey tests require Python assertions")
+for name, old, new, reason in changes:
+    source, = [path for path in files if path.name == name]
+    assert old != new and source.read_text().count(old) == 1, (name, reason)
+
 for name, old, new, reason in changes:
     source, = [path for path in files if path.name == name]
     directory = root / name.replace('.swift', '')

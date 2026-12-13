@@ -14,10 +14,13 @@ enum AutomationPlayers {
         default: return .unavailable
         }
     }
-    static func requestRunning() {
-        let bundles = supported.map(\.1).filter {
+    static func runningBundles() -> [String] {
+        supported.map(\.1).filter {
             !NSRunningApplication.runningApplications(withBundleIdentifier: $0).isEmpty
         }
+    }
+    static func requestRunning() {
+        let bundles = runningBundles()
         DispatchQueue.global(qos: .userInitiated).async {
             for bundle in bundles {
                 let target = NSAppleEventDescriptor(bundleIdentifier: bundle)
@@ -36,11 +39,18 @@ extension Notification.Name {
 }
 
 protocol PlayerEventTransport {
+    var permissionProbe: PlayerPermissionProbe? { get }
     func authorized(_ identifier: String) -> Bool
     func exchange(_ event: NSAppleEventDescriptor) -> NSAppleEventDescriptor?
 }
 
+extension PlayerEventTransport {
+    var permissionProbe: PlayerPermissionProbe? { nil }
+}
+
 private struct AppleEvents: PlayerEventTransport {
+    var permissionProbe: PlayerPermissionProbe? { AutomationPlayers.permission }
+
     func authorized(_ identifier: String) -> Bool {
         AutomationPlayers.permission.check(identifier) == .allowed
     }
@@ -55,15 +65,23 @@ private struct AppleEvents: PlayerEventTransport {
 }
 
 final class SystemPlayerController: PlayerControlling {
+    private let only: String?
     private let intent = PlayerIntentTracker()
     private var observers: [NSObjectProtocol] = []
     private let transport: any PlayerEventTransport
-    init(transport: any PlayerEventTransport = AppleEvents()) {
+    private let trace: PlaybackTrace
+    init(
+        transport: any PlayerEventTransport = AppleEvents(), trace: PlaybackTrace = PlaybackTrace(),
+        only: String? = nil
+    ) {
+        self.only = only
+        self.trace = trace
         self.transport = transport
         for (name, bundle) in [
             ("com.apple.Music.playerInfo", "com.apple.Music"),
             ("com.spotify.client.PlaybackStateChanged", "com.spotify.client"),
         ] {
+            guard only == nil || only == bundle else { continue }
             observers.append(
                 DistributedNotificationCenter.default().addObserver(
                     forName: Notification.Name(name), object: nil, queue: nil
@@ -101,11 +119,11 @@ final class SystemPlayerController: PlayerControlling {
     func ownershipValid(_ player: String) -> Bool {
         guard intent.valid(player) else { return false }
         guard let paused = tracks[player], let current = track(player) else {
-            Diagnostics.shared.record(.resumeUnconfirmed)
+            trace.record(.resumeUnconfirmed)
             return false
         }
         guard paused == current, intent.valid(player) else {
-            Diagnostics.shared.record(.playbackChanged)
+            trace.record(.playbackChanged)
             intent.cancel(player)
             return false
         }
@@ -124,7 +142,9 @@ final class SystemPlayerController: PlayerControlling {
         return value.hashValue
     }
     func runningPlayers() -> [String] {
-        AutomationPlayers.supported.flatMap { _, bundle in
+        AutomationPlayers.supported.compactMap { _, bundle in
+            only == nil || only == bundle ? bundle : nil
+        }.flatMap { bundle in
             NSRunningApplication.runningApplications(withBundleIdentifier: bundle).compactMap {
                 app in
                 PlayerIdentity.token(for: app).map {
@@ -134,6 +154,8 @@ final class SystemPlayerController: PlayerControlling {
         }
     }
     private func bundle(_ player: String) -> String { String(player.split(separator: "|")[0]) }
+    var permissionProbe: PlayerPermissionProbe? { transport.permissionProbe }
+
     func authorized(_ player: String) -> Bool {
         transport.authorized(bundle(player))
     }
@@ -142,6 +164,13 @@ final class SystemPlayerController: PlayerControlling {
     }
     private func send(
         _ eventClass: String, _ eventID: String, player: String, properties: [String] = []
+    ) -> NSAppleEventDescriptor? {
+        guard let event = addressed(eventClass, eventID, player: player, properties: properties)
+        else { return nil }
+        return exchange(event)
+    }
+    private func addressed(
+        _ eventClass: String, _ eventID: String, player: String, properties: [String]
     ) -> NSAppleEventDescriptor? {
         let identity = player.split(separator: "|")
         guard identity.count == 3, let pid = Int32(identity[1]), runningPlayers().contains(player)
@@ -165,6 +194,9 @@ final class SystemPlayerController: PlayerControlling {
             object = nested
         }
         if !properties.isEmpty { event.setParam(object, forKeyword: code("----")) }
+        return event
+    }
+    private func exchange(_ event: NSAppleEventDescriptor) -> NSAppleEventDescriptor? {
         guard let response = transport.exchange(event),
             (response.paramDescriptor(forKeyword: code("errn"))?.int32Value ?? 0) == 0
         else { return nil }
@@ -183,18 +215,25 @@ final class SystemPlayerController: PlayerControlling {
         default: return nil
         }
     }
-    func pause(_ player: String) -> Bool {
-        intent.begin(player)
-        let sent = send(eventClass(player), "Paus", player: player) != nil
-        if !sent { intent.cancel(player) }
-        return sent
-    }
-    func resume(_ player: String) -> Bool {
-        guard intent.valid(player) else { return false }
-        tracks.removeValue(forKey: player)
-        intent.cancel(player)
-        Diagnostics.shared.record(.resumeRequested)
-        return send(eventClass(player), "Play", player: player) != nil
+    func command(_ action: PlayerCommand, for player: String) -> () -> Bool {
+        let operation = action == .pause ? "Paus" : "Play"
+        let event = addressed(eventClass(player), operation, player: player, properties: [])
+        return { [self] in
+            guard let event else { return false }
+            switch action {
+            case .pause:
+                intent.begin(player)
+                let sent = exchange(event) != nil
+                if !sent { intent.cancel(player) }
+                return sent
+            case .play:
+                guard intent.valid(player) else { return false }
+                tracks.removeValue(forKey: player)
+                intent.cancel(player)
+                trace.record(.resumeRequested)
+                return exchange(event) != nil
+            }
+        }
     }
     private func eventClass(_ player: String) -> String {
         bundle(player) == "com.spotify.client" ? "spfy" : "hook"
