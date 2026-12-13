@@ -384,3 +384,29 @@ extension PasteObservationTests {
         XCTAssertNil(owner.takeForRestore(expectedCount: 4, currentCount: 4))
     }
 }
+
+extension PasteObservationTests {
+    func testPasteWithoutAXRangeProtectsOnlyItsOwnRevision() {
+        let ownership = PasteRestoration<String>()
+        func unwantedClipboardAccess() -> Int {
+            XCTFail("Unexpected IPC before any pending read")
+            return 0
+        }
+        XCTAssertNil(ownership.remaining(for: unwantedClipboardAccess()))
+        let start = DispatchTime(uptimeNanoseconds: 10_000_000_000)
+        for rollback in [false, true] {
+            for change in 1...200 {
+                ownership.published(count: change, original: "before", restore: rollback)
+                ownership.protectUnobserved(count: change, posted: start)
+                XCTAssertNil(ownership.remaining(for: change + 1, now: start))
+                XCTAssertEqual(ownership.remaining(for: change, now: start), 1_500_000_000)
+                XCTAssertEqual(
+                    ownership.remaining(for: change, now: start + .milliseconds(1100)), 400_000_000)
+                XCTAssertNil(ownership.remaining(for: change, now: start + .milliseconds(1500)))
+                XCTAssertNil(ownership.remaining(for: change, now: start + .seconds(2)))
+                XCTAssertEqual(ownership.claim(currentCount: change), rollback ? "before" : nil)
+                XCTAssertNil(ownership.remaining(for: change, now: start))
+            }
+        }
+    }
+}

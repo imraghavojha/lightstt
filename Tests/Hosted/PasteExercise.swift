@@ -76,6 +76,10 @@ enum PasteExercise {
     ]
 
     static let caseName = ProcessInfo.processInfo.environment["LAB_PASTE"]!
+    // Only in the separate missing-AX job, which replaces the pre-paste
+    // snapshot with nil in a temporary build of the publisher.
+    static let missing = ProcessInfo.processInfo.environment["LAB_NO_RANGE"] == "1"
+    static let rollback = ProcessInfo.processInfo.environment["LAB_NO_RESTORE"] != "1"
     static var send: Bool { caseName.hasPrefix("send") }
     static var mode: String { send ? String(caseName.dropFirst(4)) : caseName }
     static var queued: Bool { ["deferred", "burst"].contains(mode) }
@@ -95,10 +99,11 @@ enum PasteExercise {
         require(NSWorkspace.shared.frontmostApplication?.processIdentifier == pid)
         let board = NSPasteboard.general
         let initial = board.changeCount
-        if send {
+        if send || !rollback {
             var arguments = UserDefaults.standard.volatileDomain(
                 forName: UserDefaults.argumentDomain)
-            arguments["sendOnShift"] = true
+            arguments["sendOnShift"] = send
+            arguments["restoreClipboard"] = rollback
             UserDefaults.standard.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
         }
         let service = makeNativeInsertionService()
@@ -156,6 +161,16 @@ enum PasteExercise {
             let expected = second == nil ? 1 : 2
             let initialObserved = await focus.receipt.observedPaste()
             let nextObserved = await second?.receipt.observedPaste()
+            if missing {
+                require(!initialObserved && !(nextObserved ?? false))
+                require(count("pastePosted") == expected && count("pasteObserved") == 0)
+                require(
+                    count("pasteUnconfirmed") == expected
+                        && count("clipboardRestored") == (rollback ? 1 : 0))
+                require(count("returnPosted") == 0 && count("returnWithheld") == (send ? 1 : 0))
+                require((outcome.warning != nil) == send)
+                exit(0)
+            }
             require(initialObserved && (nextObserved ?? true))
             require(count("pastePosted") == expected && count("pasteObserved") == expected)
             require(count("pasteUnconfirmed") == 0 && count("clipboardRestored") == 1)
@@ -297,7 +312,9 @@ enum PasteExercise {
                 let count = Self.mode == "burst" ? 2 : 1
                 let wanted = expected + (count == 2 ? samples[1] : "")
                 let exact = editor.string.utf8.elementsEqual((prefix + wanted + suffix).utf8)
-                let restored = board.string(forType: .string) == original
+                let final = rollback ? original : samples[count - 1]
+                let restored =
+                    board.string(forType: .string)?.utf8.elementsEqual(final.utf8) == true
                 let stale = editor.string.contains(original)
                 print(
                     "LAB paste.queued",

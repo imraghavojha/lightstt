@@ -5,9 +5,10 @@ import os, re, select, subprocess, sys
 
 
 tmp = Path(sys.argv[1])
-assert os.environ["RUNNER_ENVIRONMENT"] == "github-hosted"
-if len(sys.argv) == 3:
+assert __debug__
+if sys.argv[2:] == ["patch"]:
     base = tmp / "source/Sources/LightTTS"
+    assert base.resolve() != Path(__file__).resolve().parents[2] / "Sources/LightTTS"
 
     def replace(file, old, new):
         p = base / file
@@ -71,6 +72,8 @@ extension MenuBarController {
     )
     sys.exit()
 
+assert len(sys.argv) == 2
+assert os.environ["RUNNER_ENVIRONMENT"] == "github-hosted"
 from resources import report, rounded, sample
 from page_objects import scan
 

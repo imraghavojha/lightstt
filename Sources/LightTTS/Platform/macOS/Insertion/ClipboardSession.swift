@@ -26,7 +26,16 @@ final class ClipboardSession: TranscriptClipboard {
         self.delay = delay
     }
 
+    func postedWithoutRange(revision: Int) {
+        restoration.protectUnobserved(count: revision)
+    }
+
     func prepareForDelivery() async {
+        if let grace = restoration.remaining(for: board.changeCount) {
+            handingOff = true
+            try? await Task.sleep(nanoseconds: grace)
+            return
+        }
         guard let previous, previous.awaitingPaste else { return }
         handingOff = true
         await previous.waitBeforeNextWrite()
@@ -47,8 +56,13 @@ final class ClipboardSession: TranscriptClipboard {
     nonisolated static func capture(_ board: NSPasteboard, restore: Bool) throws -> Capture {
         let count = board.changeCount
         guard restore else { return Capture(count: count, original: nil) }
-        let original: Snapshot = try (board.pasteboardItems ?? []).map { item in
-            try item.types.map { type in
+        // AppKit returns nil for a failed read and an empty array for a
+        // successful read with no items. Never replace an unknown original.
+        guard let items = board.pasteboardItems else { throw FocusError.clipboardUnavailable }
+        let original: Snapshot = try items.map { item in
+            let types = item.types
+            guard !types.isEmpty else { throw FocusError.clipboardUnavailable }
+            return try types.map { type in
                 guard let data = item.data(forType: type) else {
                     throw FocusError.clipboardUnavailable
                 }
@@ -74,9 +88,11 @@ final class ClipboardSession: TranscriptClipboard {
         _ text: String, allowClipboardHistory: Bool, capture: Capture,
         receipt: SubmissionReceipt? = nil
     ) throws -> Int {
-        let item = transcriptPasteboardItem(text, allowClipboardHistory: allowClipboardHistory)
+        let item = try preparedTranscriptItem(text, allowClipboardHistory: allowClipboardHistory)
         guard board.changeCount == capture.count, receipt?.mayPublish() != false,
-            !handingOff || previous?.awaitingPaste != true
+            !handingOff
+                || (previous?.awaitingPaste != true
+                    && restoration.remaining(for: capture.count) == nil)
         else {
             throw FocusError.superseded
         }
@@ -117,7 +133,11 @@ final class ClipboardSession: TranscriptClipboard {
             // A queued Command-V may still be blocked inside the editor. Let its
             // bounded readback settle before replacing the pasteboard contents.
             if self.board.changeCount == count {
-                await receipt?.waitBeforeRestore()
+                if let grace = self.restoration.remaining(for: count) {
+                    do { try await Task.sleep(nanoseconds: grace) } catch { return }
+                } else {
+                    await receipt?.waitBeforeRestore()
+                }
                 // Let an already waiting delivery inherit the original. Keep
                 // rollback bounded even if the next delivery fails or cancels.
                 if self.handingOff, !Task.isCancelled {
@@ -160,8 +180,8 @@ final class ClipboardSession: TranscriptClipboard {
             return
         }
         let count = board.changeCount
-        let written = board.pasteboardItems ?? []
-        guard count == cleared, written.count == snapshot.count,
+        guard count == cleared, let written = board.pasteboardItems,
+            written.count == snapshot.count,
             zip(written, snapshot).allSatisfy({ item, values in
                 values.allSatisfy { item.data(forType: $0.0) == $0.1 }
             }), count == board.changeCount

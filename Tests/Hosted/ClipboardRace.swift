@@ -117,6 +117,61 @@ import LightTTSRuntime
         await target.finish()
         precondition(board.string(forType: .string) == (restore ? original : other))
     }
+    nonisolated static func items(_ board: NSPasteboard) -> [NSPasteboardItem]? {
+        if board.types?.contains(.init("test.cannot-read")) == true { return nil }
+        return board.pasteboardItems
+    }
+
+    static func checkPreflight(_ board: NSPasteboard) async -> Int {
+        let owner = ClipboardSession(board: board, delay: 2_000_000)
+        var rejected = 0
+        mode = 0
+        for (trial, value) in [
+            "fixture-no-board", "fixture-no-string", "fixture-no-org.nspasteboard.TransientType",
+            "fixture-no-org.nspasteboard.ConcealedType",
+        ].enumerated() {
+            written = nil
+            let item = NSPasteboardItem()
+            let type = trial == 0 ? NSPasteboard.PasteboardType("test.cannot-read") : extra
+            precondition(item.setString(original, forType: .string))
+            precondition(item.setData(Data([6, 8]), forType: type))
+            board.clearContents()
+            precondition(board.writeObjects([item]))
+            let start = board.changeCount
+            let ticket = owner.receipt()
+            var refused = false
+            do {
+                let snapshot = try ClipboardSession.capture(board, restore: true)
+                try owner.publish(
+                    value, allowClipboardHistory: false, capture: snapshot, receipt: ticket)
+            } catch FocusError.clipboardUnavailable {
+                refused = true
+            } catch {}
+            await owner.finish()
+            let unchanged = start == board.changeCount
+            let same =
+                board.string(forType: .string) == original
+                && board.data(forType: type) == Data([6, 8])
+            print(
+                "LAB change.guardrail", [trial, refused ? 1 : 0, unchanged ? 1 : 0, same ? 1 : 0])
+            fflush(stdout)
+            if refused && unchanged && same && !ticket.submitted { rejected += 1 }
+        }
+        written = nil
+        board.clearContents()
+        let empty = board.pasteboardItems
+        print("LAB change.empty", [empty == nil ? 1 : 0, empty?.count ?? 0])
+        fflush(stdout)
+        do {
+            let snapshot = try ClipboardSession.capture(board, restore: true)
+            try owner.publish(text, allowClipboardHistory: false, capture: snapshot)
+            precondition(board.string(forType: .string) == text)
+            await owner.finish()
+            if board.pasteboardItems?.isEmpty == true { rejected += 1 }
+        } catch {}
+        return rejected
+    }
+
     static func main() async throws {
         precondition(ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted")
         let unique = NSPasteboard.withUniqueName()
@@ -182,5 +237,10 @@ import LightTTSRuntime
         print("LAB change.summary", [cases, bad])
         fflush(stdout)
         if cases != 200 || bad > 0 { exit(7) }
+        var protected = await checkPreflight(unique)
+        protected += await checkPreflight(.general)
+        print("LAB change.preflight", [protected, 10])
+        fflush(stdout)
+        if protected != 10 { exit(17) }
     }
 }

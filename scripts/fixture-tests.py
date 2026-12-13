@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare every audio observer in a scratch tree. Do not run native code here."""
+"""Prepare audio and delivery observers in a scratch tree. Do not run native code here."""
 
 from pathlib import Path
 import os
@@ -44,7 +44,9 @@ def prepare(root, kind, options):
     if "LEVELS" in options:
         guarded = (app / "Platform/macOS/Audio/SystemVolume.swift").read_text()
         assert (
-            guarded.count('uid == "org.lighttts.ci.signal.4" && InputDevice.systemDefault?.id != uid')
+            guarded.count(
+                'uid == "org.lighttts.ci.signal.4" && InputDevice.systemDefault?.id != uid'
+            )
             == 1
         )
     parse(root)
@@ -112,6 +114,28 @@ def check():
             shutil.copytree(sources, root / "Sources")
             return root
 
+        board = data / "board"
+        board.mkdir()
+        subprocess.run(
+            [sys.executable, "scripts/lab/prepare_clipboard.py", board], check=True, timeout=30
+        )
+        prepared = (board / "ClipboardSession.swift").read_text()
+        assert (
+            "board.pasteboardItems" not in prepared and prepared.count("ClipboardRace.items") == 2
+        )
+        subprocess.run(
+            [
+                "swiftc",
+                "-frontend",
+                "-parse",
+                *board.rglob("*.swift"),
+                "Tests/Hosted/ClipboardRace.swift",
+            ],
+            check=True,
+            timeout=30,
+        )
+        print("PASS prepared the clipboard marker, read and replacement faults")
+
         latest = Path("Sources")
         for options in [[], ["PROFILE"], ["PROFILE", "RATE"], ["LEVELS"], ["DUAL"], ["RAW_AUDIT"]]:
             prepare(copy(latest), instrument, options)
@@ -122,6 +146,27 @@ def check():
         root = copy(latest)
         packet_trace.install(root)
         parse(root)
+        routes = copy(latest)
+        subprocess.run([sys.executable, "scripts/lab/routes.py", routes], check=True, timeout=30)
+        parse(routes)
+        observer = data / "census"
+        root = observer / "source"
+        version += 1
+        shutil.copytree(latest, root / "Sources")
+        subprocess.run(
+            [sys.executable, "scripts/lab/hal_growth.py", observer, "patch"], check=True, timeout=30
+        )
+        shutil.copy("scripts/lab/hal_growth.swift", root / "Sources/LightTTS/HALGrowth.swift")
+        parse(root)
+        for scratch in [routes, root]:
+            app = scratch / "Sources/LightTTS"
+            assert (
+                "await AVCaptureDevice.requestAccess"
+                not in (app / "AppController.swift").read_text()
+            )
+            monitor = (app / "Platform/macOS/Capture/RouteMonitor.swift").read_text()
+            assert "LTHALObservation(" in monitor
+
         for script in ["install_exercise.py", "observe.py"]:
             root = copy(latest)
             subprocess.run(

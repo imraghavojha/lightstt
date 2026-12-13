@@ -171,6 +171,7 @@ jobs:
         with:
           persist-credentials: false
       - run: scripts/players/run.sh --port
+      - run: scripts/players/preflight.sh --mutate
   block-equivalence:
     if: contains(github.event.head_commit.message, '[blocks]') || contains(github.event.head_commit.message, '[compare-blocks]')
     runs-on: macos-26
@@ -543,6 +544,15 @@ jobs:
           test "$(uname -m)" = arm64
           Tests/LightTTSTests/run-checks.sh
           swift test --filter History
+  missing-range:
+    if: contains(github.event.head_commit.message, '[missing-range]')
+    runs-on: macos-26
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: LAB_NO_RANGE=1 scripts/lab/delivery.sh
   listener-probe:
     if: contains(github.event.head_commit.message, '[listeners]')
     strategy:
