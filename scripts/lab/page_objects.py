@@ -28,10 +28,16 @@ def category(source):
 
 import subprocess, re
 import json
+import os
 
 
 def report(label, row):
-    print("LAB", label, json.dumps(row, separators=(",", ":")), flush=True)
+    print(
+        "CENSUS" if os.environ.get("SOAK_HEAP") == "1" else "LAB",
+        label,
+        json.dumps(row, separators=(",", ":")),
+        flush=True,
+    )
 
 
 words = """CFString CFDictionary CFArray CFData CFNumber NSCFString NSCFArray NSCFDictionary
