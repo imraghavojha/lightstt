@@ -14,7 +14,8 @@ import threading
 import time
 
 from measurements import COMPLETIONS, manifest, require_completion, schedule
-from resources import columns, delta, probe, report, rounded, sample, summary, timebase
+from calibration import check, measure
+from resources import cpu_unit, columns, delta, probe, report, rounded, sample, summary, timebase
 
 probe.displayText.restype = c.c_uint64
 clock = time.monotonic
@@ -28,6 +29,9 @@ duration = {key: Path(key + '.pcm').stat().st_size / 64000 for key in clips}
 model = dict(id='parakeet-v3', name='Parakeet TDT 0.6B v3', engine='parakeet', version='v3')
 if external and Path('source-revisions.json').is_file():
     report('manifest', manifest(names))
+    controls = measure(probe)
+    check(controls, cpu_unit)
+    report('calibration', controls)
 report('audio_seconds', duration)
 
 

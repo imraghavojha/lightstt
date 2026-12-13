@@ -61,7 +61,7 @@ def manifest(names):
         digest.update(data)
     manifest = Path(__file__).with_name("parakeet-v3.sha256")
     return dict(
-        version=4,
+        version=5,
         helper_policy={name: Path(name + ".policy").read_text().strip() for name in names},
         close=os.environ["LAB_CLOSE"] == "true",
         order=names,
@@ -82,7 +82,7 @@ def validate_manifest(record, names):
     def digest(value, size):
         require(isinstance(value, str) and re.fullmatch(r"[a-f0-9]{%d}" % size, value))
 
-    require(type(record["version"]) is int and record["version"] in (3, 4))
+    require(type(record["version"]) is int and record["version"] in (3, 4, 5))
     require(
         record.get("helper_policy")
         == {name: ("uncached" if name in {"candidate", "twin"} else "inherited") for name in names}
