@@ -49,18 +49,16 @@ final class HistoryIndex {
     private var rows: [UUID: Row] = [:]
     private static let block = 64 * 1024
 
-    private static func digest(_ bytes: Data) -> Digest {
-        precondition(bytes.count <= block)
+    private static func digest(_ input: UnsafeRawBufferPointer) -> Digest {
+        precondition(input.count <= block)
         var value = Digest()
-        bytes.withUnsafeBytes { input in
-            withUnsafeMutableBytes(of: &value) { target in
-                let output = target.bindMemory(to: UInt8.self).baseAddress!
-                #if os(macOS)
-                    _ = CC_SHA256(input.baseAddress, CC_LONG(input.count), output)
-                #elseif os(Linux)
-                    _ = SHA256(input.bindMemory(to: UInt8.self).baseAddress, input.count, output)
-                #endif
-            }
+        withUnsafeMutableBytes(of: &value) { target in
+            let output = target.bindMemory(to: UInt8.self).baseAddress!
+            #if os(macOS)
+                _ = CC_SHA256(input.baseAddress, CC_LONG(input.count), output)
+            #elseif os(Linux)
+                _ = SHA256(input.bindMemory(to: UInt8.self).baseAddress, input.count, output)
+            #endif
         }
         return value
     }
@@ -75,8 +73,8 @@ final class HistoryIndex {
             fd = enabled ? open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK) : -1
         }
 
-        mutating func read(_ row: Row) -> Data? {
-            guard fd >= 0, row.count <= block else { return nil }
+        mutating func append(_ row: Row, to staging: inout Data) -> Bool {
+            guard fd >= 0, row.count <= block else { return false }
             if row.offset < start || row.offset + row.count > start + bytes.count {
                 start = row.offset
                 bytes.count = block
@@ -84,12 +82,15 @@ final class HistoryIndex {
                     pread(fd, $0.baseAddress!, block, off_t(start))
                 }
                 bytes.count = max(0, count)
-                guard count >= row.count else { return nil }
+                guard count >= row.count else { return false }
             }
-            let index = row.offset - start
-            let value = bytes[index..<(index + row.count)]
-            guard digest(value) == row.digest else { return nil }
-            return value
+            return bytes.withUnsafeBytes { buffer in
+                let index = row.offset - start
+                let value = UnsafeRawBufferPointer(rebasing: buffer[index..<(index + row.count)])
+                guard digest(value) == row.digest else { return false }
+                staging.append(contentsOf: value)
+                return true
+            }
         }
     }
 
@@ -152,27 +153,24 @@ final class HistoryIndex {
             for (i, entry) in entries.enumerated() {
                 if i > 0 { staging.append(0x2c) }
                 let start = offset + staging.count
-                let encoded: Data
-                let hash: Digest?
-                if let previous = rows[entry.id], previous.matches(entry, in: snapshot),
-                    let bytes = reader.read(previous)
-                {
-                    encoded = bytes
-                    hash = previous.digest
-                } else {
-                    encoded = try encoder.encode(entry)
-                    hash = encoded.count <= Self.block ? Self.digest(encoded) : nil
+                if let cached = rows[entry.id], cached.matches(entry, in: snapshot) {
+                    if staging.count + cached.count > Self.block { try flush() }
+                    if reader.append(cached, to: &staging) {
+                        next[entry.id] = Row(
+                            index: i, offset: start, count: cached.count, digest: cached.digest)
+                        continue
+                    }
                 }
-                if let hash {
+                let encoded = try encoder.encode(entry)
+                if staging.count + encoded.count > Self.block { try flush() }
+                if encoded.count <= Self.block {
+                    let hash = encoded.withUnsafeBytes(Self.digest)
                     next[entry.id] = Row(
                         index: i, offset: start, count: encoded.count, digest: hash)
-                }
-                if staging.count + encoded.count > Self.block { try flush() }
-                if encoded.count >= Self.block {
+                    staging.append(encoded)
+                } else {
                     try output.write(contentsOf: encoded)
                     offset += encoded.count
-                } else {
-                    staging.append(encoded)
                 }
             }
             staging.append(0x5d)
