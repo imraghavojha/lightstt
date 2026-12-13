@@ -1,18 +1,62 @@
-import AVFoundation
-import AudioToolbox
+import Foundation
 import CoreAudio
+import LightTTSCore
+import LightTTSRuntime
+import Combine
 
-struct InputDevice: Identifiable, Equatable {
-    let id: String
-    let name: String
+enum InputSelection {
+    static let key = "inputDeviceUID"
+    static var current: String {
+        get { SettingsDefaults.store.string(forKey: key) ?? "" }
+        set {
+            if current != newValue { Diagnostics.shared.record(.inputChanged) }
+            SettingsDefaults.store.set(newValue, forKey: key)
+        }
+    }
+}
+
+typealias InputDevice = InputDeviceDescriptor
+
+extension InputDeviceDescriptor {
     /// Physical and user-facing virtual inputs, without the private aggregate devices
     /// Core Audio creates for voice processing or default-device routing.
     static var available: [InputDevice] {
+        inputs(among: AudioSettings.enumerateDevices() ?? [])
+    }
+
+    static func inputs(among devices: [AudioDeviceID]) -> [InputDevice] {
         var seen = Set<String>()
-        return AVCaptureDevice.DiscoverySession(deviceTypes: [.microphone, .external], mediaType: .audio, position: .unspecified).devices.compactMap { device in
-            guard !isHiddenSystemDevice(uid: device.uniqueID, name: device.localizedName), seen.insert(device.uniqueID).inserted else { return nil }
-            return InputDevice(id: device.uniqueID, name: device.localizedName)
+        return devices.compactMap { device in
+            guard isInput(device), isAlive(device),
+                  let input = describe(device), seen.insert(input.id).inserted else { return nil }
+            return input
         }
+    }
+
+    private static func isInput(_ device: AudioDeviceID) -> Bool {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyStreams, mScope: kAudioDevicePropertyScopeInput,
+            mElement: kAudioObjectPropertyElementMain)
+        var bytes: UInt32 = 0
+        return AudioObjectGetPropertyDataSize(device, &address, 0, nil, &bytes) == noErr
+            && bytes >= MemoryLayout<AudioStreamID>.stride
+    }
+
+    private static func isAlive(_ device: AudioDeviceID) -> Bool {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyDeviceIsAlive, mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        var alive: UInt32 = 0
+        var bytes = UInt32(MemoryLayout.size(ofValue: alive))
+        return AudioObjectGetPropertyData(device, &address, 0, nil, &bytes, &alive) == noErr
+            && alive != 0
+    }
+
+    private static func describe(_ device: AudioDeviceID) -> InputDevice? {
+        guard device != kAudioObjectUnknown, let uid = uid(of: device), !uid.isEmpty else { return nil }
+        let label = name(of: device)
+        guard !isHiddenSystemDevice(uid: uid, name: label) else { return nil }
+        return InputDevice(id: uid, name: label)
     }
     static func isHiddenSystemDevice(uid: String, name: String) -> Bool {
         let prefixes = ["CADefaultDeviceAggregate", "VPAUAggregateAudioDevice", "CAVoiceProcessing"]
@@ -20,8 +64,9 @@ struct InputDevice: Identifiable, Equatable {
     }
     /// The current system default input, used to label the "follow default" choice.
     static var systemDefault: InputDevice? {
-        guard let device = AVCaptureDevice.default(for: .audio), !isHiddenSystemDevice(uid: device.uniqueID, name: device.localizedName) else { return nil }
-        return InputDevice(id: device.uniqueID, name: device.localizedName)
+        guard let id = AudioSettings.device(for: "", scope: kAudioDevicePropertyScopeInput),
+              isInput(id), isAlive(id) else { return nil }
+        return describe(id)
     }
     /// One entry per microphone: the system default appears once, as the "follow default"
     /// choice (empty ID), followed by every other input.
@@ -29,19 +74,77 @@ struct InputDevice: Identifiable, Equatable {
         let followDefault = InputDevice(id: "", name: systemDefault?.name ?? "System Default")
         return [followDefault] + available.filter { $0.id != systemDefault?.id }
     }
-    static func applySelection(to engine: AVAudioEngine, deviceUID: String? = nil) throws {
-        guard let uid = deviceUID ?? UserDefaults.standard.string(forKey: "inputDeviceUID"), !uid.isEmpty else { return }
-        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyTranslateUIDToDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-        var value = uid as CFString
-        var device = AudioDeviceID(0)
-        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
-        let result = withUnsafePointer(to: &value) { pointer in
-            AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, UInt32(MemoryLayout<CFString>.size), pointer, &size, &device)
+    static func options(available: [InputDevice], systemDefault: InputDevice?, selected: String) -> [InputDevice] {
+        InputInventory(available: available, systemDefault: systemDefault).choices(for: selected)
+    }
+
+    static func resolve(_ deviceUID: String) throws -> RouteIdentity {
+        guard let device = AudioSettings.device(for: deviceUID, scope: kAudioDevicePropertyScopeInput),
+              let route = RouteIdentity(selection: deviceUID, device: device, uid: uid(of: device)),
+              isAlive(device)
+        else { throw SpeechError.audio("The selected microphone is unavailable.") }
+        guard isInput(device) else { throw CaptureServiceError.awaitingInputStream }
+        return route
+    }
+
+    static func matches(_ active: AudioDeviceID?, expected: RouteIdentity) -> Bool {
+        guard let device = active, device == expected.device else { return false }
+        let current = expected.followsDefault
+            ? AudioSettings.device(for: "", scope: kAudioDevicePropertyScopeInput) : nil
+        return expected.matches(active: device, uid: uid(of: device), alive: isAlive(device),
+                                hasInput: isInput(device), systemDefault: current)
+    }
+
+    static func name(of device: AudioDeviceID) -> String {
+        stringProperty(device, kAudioObjectPropertyName) ?? "Microphone"
+    }
+    static func uid(of device: AudioDeviceID) -> String? {
+        stringProperty(device, kAudioDevicePropertyDeviceUID)
+    }
+    private static func stringProperty(_ device: AudioDeviceID, _ selector: AudioObjectPropertySelector) -> String? {
+        var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var value: CFString = "" as CFString
+        var size = UInt32(MemoryLayout<CFString>.size)
+        let status = withUnsafeMutablePointer(to: &value) {
+            AudioObjectGetPropertyData(device, &address, 0, nil, &size, $0)
         }
-        guard result == noErr, device != kAudioObjectUnknown, let unit = engine.inputNode.audioUnit else {
-            throw NSError(domain: "LightTTS", code: Int(result), userInfo: [NSLocalizedDescriptionKey: "The selected microphone is unavailable."])
+        return status == noErr ? value as String : nil
+    }
+}
+
+@MainActor final class InputCatalogue: ObservableObject {
+    static let shared = InputCatalogue()
+    @Published private(set) var inventory = InputInventory(available: [], systemDefault: nil)
+    private var unobserved = false
+    private var refreshing = false
+    private var pending = false
+
+    private lazy var reader = InputInventoryReader { [weak self] in
+        Task { @MainActor in self?.refresh() }
+    }
+
+    private init() { refresh() }
+
+    func choices(for selected: String) -> [InputDevice] {
+        inventory.choices(for: selected)
+    }
+
+    func presented() {
+        if unobserved { refresh() }
+    }
+
+    func refresh() {
+        guard !refreshing else { pending = true; return }
+        refreshing = true
+        Task {
+            repeat {
+                pending = false
+                let result = await reader.read()
+                guard !pending else { continue }
+                unobserved = result.unobserved
+                if let update = result.inventory, inventory != update { inventory = update }
+            } while pending
+            refreshing = false
         }
-        let status = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &device, UInt32(MemoryLayout<AudioDeviceID>.size))
-        guard status == noErr else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status), userInfo: [NSLocalizedDescriptionKey: "Could not select the microphone."]) }
     }
 }

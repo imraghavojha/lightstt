@@ -5,56 +5,52 @@ import ApplicationServices
 import ServiceManagement
 import LightTTSCore
 
-@MainActor final class SettingsDevices: ObservableObject {
-    @Published var devices: [InputDevice] = []
-    @Published var systemDefault: InputDevice?
-    var choices: [InputDevice] {
-        InputDevice.choices(available: devices, systemDefault: systemDefault)
-    }
-    private var observers: [NSObjectProtocol] = []
-    init() {
-        refresh()
-        for name in [
-            AVCaptureDevice.wasConnectedNotification, AVCaptureDevice.wasDisconnectedNotification,
-        ] {
-            observers.append(
-                NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) {
-                    [weak self] _ in Task { @MainActor in self?.refresh() }
-                })
-        }
-    }
-    deinit { for observer in observers { NotificationCenter.default.removeObserver(observer) } }
-    private func refresh() {
-        DispatchQueue.global(qos: .userInitiated).async {
-            let devices = InputDevice.available
-            let systemDefault = InputDevice.systemDefault
-            DispatchQueue.main.async {
-                self.devices = devices
-                self.systemDefault = systemDefault
-            }
-        }
+extension SettingsView {
+    var header: StatusHeader {
+        StatusHeader(
+            title: controller.settingsSelection, dark: dark, signal: controller.signalLabel,
+            devices: devices)
     }
 }
 
-extension SettingsView {
-    var header: some View {
+/// Only the input label and microphone menu change as sound starts and stops.
+/// Redrawing the whole SwiftUI settings tree for each meter transition is costly.
+@MainActor final class MicrophoneLabel: ObservableObject {
+    @Published var value: String?
+}
+
+struct StatusHeader: View {
+    let title: String
+    let dark: Bool
+    @ObservedObject var signal: MicrophoneLabel
+    @ObservedObject var devices: InputCatalogue
+    @AppStorage(InputSelection.key, store: SettingsDefaults.store) private(set) var selectedInput =
+        ""
+
+    var body: some View {
+        let choices = devices.choices(for: selectedInput)
         HStack {
-            Text(controller.settingsSelection).font(.system(size: 13, weight: .bold))
+            Text(title).font(.system(size: 13, weight: .bold))
             Spacer()
+            if let status = signal.value {
+                Text(status).font(.caption).lineLimit(1).accessibilityIdentifier(
+                    "lighttts.inputStatus")
+            }
             Menu {
-                let selected = selectedInput
-                let followsDefault = selected.isEmpty || selected == devices.systemDefault?.id
-                ForEach(devices.choices, id: \.id) { device in
-                    Button {
-                        selectedInput = device.id
-                    } label: {
-                        if device.id.isEmpty ? followsDefault : device.id == selected {
-                            Label(device.name, systemImage: "checkmark")
-                        } else {
-                            Text(device.name)
-                        }
-                    }
+                if let status = signal.value {
+                    Text(status)
+                    Text("Changes apply to the next recording")
+                    Divider()
                 }
+                Picker(
+                    "Microphone",
+                    selection: Binding(
+                        get: { selectedInput }, set: { InputSelection.current = $0 })
+                ) {
+                    ForEach(choices, id: \.id) { device in
+                        Text(device.name).tag(device.id)
+                    }
+                }.pickerStyle(.inline).labelsHidden()
             } label: {
                 Image(systemName: "laptopcomputer").font(.system(size: 14)).foregroundStyle(
                     .secondary)
@@ -67,6 +63,9 @@ extension SettingsView {
                         endPoint: .bottom), in: Circle()
                 ).overlay(Circle().stroke(Color.primary.opacity(0.16), lineWidth: 0.5)).offset(x: 6)
                 .help("Select microphone")
+                .accessibilityLabel("Select microphone")
+                .accessibilityValue(Text(choices.first { $0.id == selectedInput }?.name ?? ""))
+                .accessibilityIdentifier("lighttts.microphone")
         }.padding(.horizontal, 16).frame(height: 48).background(
             Color(
                 nsColor: dark

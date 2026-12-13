@@ -38,7 +38,8 @@ public final class ShortcutPreferences {
     }
 
     private func integer(_ key: String, _ fallback: Int) -> Int {
-        defaults.object(forKey: key) as? Int ?? fallback
+        // Corelibs Foundation returns Int64 for large persisted integers.
+        (defaults.object(forKey: key) as? NSNumber).flatMap { Int(exactly: $0) } ?? fallback
     }
 
     // Match the representation that UserDefaults will return after saving.

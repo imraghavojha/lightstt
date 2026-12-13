@@ -6,12 +6,18 @@ extension FocusTarget: TextTarget {}
 
 @MainActor
 struct NativeFocusCapture: FocusCapturing {
+    static func copyTicket() -> FocusTicket {
+        FocusTicket(receipt: ClipboardSession.shared.receipt()) {
+            FocusResult(target: nil, disposition: .unavailable)
+        }
+    }
     func captureAtStop() -> FocusTicket {
         let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let receipt = ClipboardSession.shared.receipt()
         let task = Task.detached(priority: .userInitiated) {
-            FocusTarget.capture(frontPID: pid)
+            FocusTarget.capture(frontPID: pid, receipt: receipt)
         }
-        return FocusTicket {
+        return FocusTicket(receipt: receipt) {
             let capture = await task.value
             if capture.secure {
                 return FocusResult(target: nil, disposition: .secure)
@@ -25,19 +31,9 @@ struct NativeFocusCapture: FocusCapturing {
 }
 
 @MainActor
-struct NativeTranscriptClipboard: TranscriptClipboard {
-    func write(_ text: String, allowClipboardHistory: Bool) {
-        let item = transcriptPasteboardItem(text, allowClipboardHistory: allowClipboardHistory)
-        let board = NSPasteboard.general
-        board.clearContents()
-        board.writeObjects([item])
-    }
-}
-
-@MainActor
 func makeNativeInsertionService() -> InsertionService {
     InsertionService(
-        focus: NativeFocusCapture(), clipboard: NativeTranscriptClipboard(),
+        focus: NativeFocusCapture(), clipboard: ClipboardSession.shared,
         options: {
             let defaults = UserDefaults.standard
             return InsertionOptions(

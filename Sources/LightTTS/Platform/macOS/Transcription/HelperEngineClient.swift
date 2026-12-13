@@ -6,15 +6,25 @@ import LightTTSRuntime
 final class HelperEngineClientFactory: EngineClientFactory {
     private let resolveModel: @MainActor (String) throws -> Model
 
-    init(resolveModel: @escaping @MainActor (String) throws -> Model) {
+    private let lifetime: DispatchGroup
+
+    init(lifetime: DispatchGroup, resolveModel: @escaping @MainActor (String) throws -> Model) {
+        self.lifetime = lifetime
         self.resolveModel = resolveModel
     }
 
     func load(
         _ configuration: EngineConfiguration, onCrash: @escaping @MainActor @Sendable () -> Void
     ) async throws -> any EngineClient {
+        // Register before leaving the main actor. Quit can race the hop to
+        // the helper queue, before posix_spawn has published a child.
+        try Task.checkCancellation()
+        lifetime.enter()
+        defer { lifetime.leave() }
         let model = try resolveModel(configuration.modelID)
-        let helper = try await HelperEngine.load(model, language: configuration.language) {
+        let helper = try await HelperEngine.load(
+            model, language: configuration.language, lifetime: lifetime
+        ) {
             Task { @MainActor in onCrash() }
         }
         return HelperEngineClient(helper: helper)
@@ -30,7 +40,7 @@ private final class HelperEngineClient: EngineClient {
     }
 
     func transcribe(_ audio: PCM16k) async throws -> String {
-        try await helper.transcribe(samples: audio.samples)
+        try await helper.transcribe(audio)
     }
 
     func terminate() {
@@ -46,7 +56,8 @@ private final class NativeTimerCancellation: ScheduledCancellation {
 }
 
 @MainActor
-private struct NativeTranscriptionScheduler: RuntimeScheduling {
+struct NativeTranscriptionScheduler: InputScheduling {
+    var sampleTime: @Sendable () -> TimeInterval { { ProcessInfo.processInfo.systemUptime } }
     var wallTime: Date { Date() }
     var monotonicTime: TimeInterval { ProcessInfo.processInfo.systemUptime }
     func schedule(after delay: TimeInterval, _ action: @escaping @MainActor () -> Void)
@@ -63,11 +74,12 @@ private struct NativeTranscriptionScheduler: RuntimeScheduling {
 
 @MainActor
 func makeNativeTranscriptionService(
+    lifetime: DispatchGroup,
     resolveModel: @escaping @MainActor (String) throws -> Model,
     onFailure: @escaping @MainActor (String) -> Void
 ) -> TranscriptionService {
     TranscriptionService(
-        factory: HelperEngineClientFactory(resolveModel: resolveModel),
+        factory: HelperEngineClientFactory(lifetime: lifetime, resolveModel: resolveModel),
         scheduler: NativeTranscriptionScheduler(), onFailure: onFailure
     )
 }

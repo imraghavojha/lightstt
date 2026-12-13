@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import LightTTSRuntime
 import AVFoundation
 import ApplicationServices
 import ServiceManagement
@@ -45,6 +46,21 @@ extension ConfigurationPageView {
                     }
                     advancedHeading("Text input")
                     textInputCard
+                    advancedHeading("Diagnostics")
+                    Button("Export recent events…") {
+                        let panel = NSSavePanel()
+                        panel.nameFieldStringValue = "LightTTS-events.json"
+                        panel.begin { response in
+                            guard response == .OK, let url = panel.url else { return }
+                            do {
+                                try Diagnostics.shared.export().write(to: url, options: .atomic)
+                            } catch { controller.message = "Could not save diagnostics." }
+                        }
+                    }
+                    Text(
+                        "Last 128 events, relative times and app version. Excludes device names, audio and text."
+                    )
+                    .font(.caption).foregroundStyle(.secondary)
                 }.padding(.horizontal, 24).padding(.bottom, 24).environment(
                     \.advancedSettingsRows, true)
             }.font(.system(size: 13))

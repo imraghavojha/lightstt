@@ -6,7 +6,9 @@ public struct DuckingOptions: Equatable, Sendable {
     }
     public let mode: Mode
     public let increaseMicrophoneVolume: Bool
-    public init(mode: Mode, increaseMicrophoneVolume: Bool) {
+    public let input: RouteIdentity?
+    public init(mode: Mode, increaseMicrophoneVolume: Bool, input: RouteIdentity? = nil) {
+        self.input = input
         self.mode = mode
         self.increaseMicrophoneVolume = increaseMicrophoneVolume
     }

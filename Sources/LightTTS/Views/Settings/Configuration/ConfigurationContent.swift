@@ -59,7 +59,7 @@ extension ConfigurationPageView {
                     guard alert.runModal() == .alertFirstButtonReturn else { return }
                 }
                 retention = value
-                controller.pruneHistory()
+                controller.recordings.prune()
             })
     }
 }

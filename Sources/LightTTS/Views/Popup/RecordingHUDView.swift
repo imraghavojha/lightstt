@@ -1,5 +1,6 @@
 import AppKit
 import QuartzCore
+import LightTTSRuntime
 
 enum RecordingHUDStyle: Equatable {
     case mini
@@ -19,15 +20,17 @@ enum RecordingHUDStyle: Equatable {
     private let canvas = NSView()
     private let shape = CALayer()
     private let barGroup = CALayer()
-    private var bars: [CALayer] = []
+    private let stroke = CAShapeLayer()
     private let icon = CALayer()
     private let badge = CALayer()
     private let dot = CALayer()
     private let spinner = CAShapeLayer()
-    private let label = NSTextField(wrappingLabelWithString: "")
+    private var messageLabel: NSTextField?
     private let closeButton = NSButton()
     private var shapeFrame = NSRect.zero
-    private var level: CGFloat = 0
+    private var motion = MeterMotion()
+    private var level: CGFloat { motion.drawn }
+    private static let linear = CAMediaTimingFunction(name: .linear)
     private var lastLevelTime: CFTimeInterval = 0
 
     private static let miniFill = NSColor(
@@ -42,6 +45,8 @@ enum RecordingHUDStyle: Equatable {
         wantsLayer = true
         layer?.isOpaque = false
         layer?.backgroundColor = .clear
+        // A layer-hosting view avoids an additional AppKit backing surface.
+        canvas.layer = CALayer()
         canvas.wantsLayer = true
         canvas.frame = bounds
         canvas.autoresizingMask = [.width, .height]
@@ -49,12 +54,10 @@ enum RecordingHUDStyle: Equatable {
         guard let root = canvas.layer else { return }
         root.isOpaque = false
         for sublayer in [shape, barGroup, icon, badge, dot, spinner] { root.addSublayer(sublayer) }
-        for _ in 0..<6 {
-            let bar = CALayer()
-            bar.backgroundColor = .white
-            barGroup.addSublayer(bar)
-            bars.append(bar)
-        }
+        stroke.fillColor = nil
+        stroke.strokeColor = NSColor.white.cgColor
+        stroke.lineCap = .round
+        barGroup.addSublayer(stroke)
         dot.backgroundColor = NSColor(srgbRed: 1, green: 0.27, blue: 0.23, alpha: 1).cgColor
         dot.bounds = CGRect(x: 0, y: 0, width: 8, height: 8)
         dot.cornerRadius = 4
@@ -68,17 +71,7 @@ enum RecordingHUDStyle: Equatable {
         spinner.strokeEnd = 0.7
         icon.contentsGravity = .center
         badge.contentsGravity = .center
-        badge.contents = Self.symbol("doc.on.clipboard", size: 11, weight: .medium, alpha: 0.8)?
-            .layerContents(forContentsScale: 2)
         badge.bounds = CGRect(x: 0, y: 0, width: 16, height: 16)
-        label.isEditable = false
-        label.isSelectable = false
-        label.drawsBackground = false
-        label.isBordered = false
-        label.textColor = .white
-        label.maximumNumberOfLines = 3
-        label.lineBreakMode = .byTruncatingTail
-        addSubview(label)
         closeButton.isBordered = false
         closeButton.imagePosition = .imageOnly
         closeButton.image = Self.symbol("xmark", size: 10, weight: .semibold, alpha: 0.8)
@@ -117,38 +110,55 @@ enum RecordingHUDStyle: Equatable {
         state = newState
         message = newMessage
         copied = newCopied
-        if newState != "recording" && newState != "starting" { level = 0 }
+        if newState != "recording" && newState != "starting" {
+            motion = MeterMotion()
+            lastLevelTime = 0
+            stroke.strokeColor = NSColor.white.cgColor
+        }
         let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
-        for sublayer in [shape, barGroup, icon, badge, dot, spinner] + bars {
+        for sublayer in [shape, barGroup, icon, badge, dot, spinner, stroke] {
             sublayer.contentsScale = scale
         }
         if appearing {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
+            // The previous state may still have a running spring or spinner
+            // when a confirmation arrives. Start at the collapsed shape.
+            clearAnimations()
             layoutCollapsed()
             CATransaction.commit()
         }
         switch style {
-        case .mini: layoutMini(animated: true)
-        case .island(let metrics): layoutIsland(metrics, animated: true)
+        case .mini: layoutMini(appearing: appearing)
+        case .island(let metrics): layoutIsland(metrics, appearing: appearing)
         }
         setAccessibilityLabel(newState == "error" ? newMessage : newState.capitalized)
+    }
+
+    func setSignal(_ signal: InputHealth.Signal) {
+        let color: NSColor
+        switch signal {
+        case .waiting: color = .lightGray
+        case .silent: color = .systemOrange
+        case .receiving: color = .white
+        }
+        stroke.strokeColor = color.cgColor
+        setAccessibilityLabel("Recording, " + signal.rawValue)
     }
 
     /// Updates the level meter. Each step is interpolated over the time since the previous
     /// sample, so the bars move continuously instead of jumping at the capture rate.
     func setLevel(_ value: Float) {
         guard state == "recording" else { return }
-        let target = CGFloat(min(1, max(0, value)))
-        // Rise quickly, fall gently.
-        level = target > level ? target : level * 0.6 + target * 0.4
+        let changed = motion.update(value, scale: stroke.contentsScale, island: isIsland)
         let now = CACurrentMediaTime()
         let interval = lastLevelTime == 0 ? 0.08 : min(0.15, max(0.04, now - lastLevelTime))
         lastLevelTime = now
+        guard changed else { return }
         CATransaction.begin()
         CATransaction.setAnimationDuration(interval)
-        CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .linear))
-        layoutBars()
+        CATransaction.setAnimationTimingFunction(Self.linear)
+        drawMeter(duration: interval)
         if case .island = style { dot.opacity = Float(0.55 + 0.45 * min(1, level * 3)) }
         CATransaction.commit()
     }
@@ -177,13 +187,13 @@ enum RecordingHUDStyle: Equatable {
                     width: metrics.notchWidth, height: metrics.notchHeight), radius: 11)
         }
         for item in [barGroup, icon, badge, dot, spinner] { item.opacity = 0 }
-        label.alphaValue = 0
+        messageLabel?.alphaValue = 0
         closeButton.alphaValue = 0
     }
 
     private var miniCenter: CGPoint { CGPoint(x: bounds.midX, y: bounds.midY + 9.5) }
 
-    private func layoutMini(animated: Bool) {
+    private func layoutMini(appearing: Bool) {
         let center = miniCenter
         var width: CGFloat = 60
         var height: CGFloat = 32
@@ -227,7 +237,8 @@ enum RecordingHUDStyle: Equatable {
         }
         let frame = CGRect(
             x: center.x - width / 2, y: center.y - height / 2, width: width, height: height)
-        animateShape(to: frame, radius: min(height / 2, 18), spring: (420, 30))
+        animateShape(
+            to: frame, radius: min(height / 2, 18), spring: (420, 30), appearing: appearing)
         let fade = state != "idle"
         transition {
             self.shape.opacity = fade ? 1 : 0
@@ -287,7 +298,7 @@ enum RecordingHUDStyle: Equatable {
         setClose(showClose, center: closeCenter, help: state == "error" ? "Dismiss" : "Cancel")
     }
 
-    private func layoutIsland(_ metrics: IslandMetrics, animated: Bool) {
+    private func layoutIsland(_ metrics: IslandMetrics, appearing: Bool) {
         let top = bounds.maxY
         let expanded = state != "idle"
         let isError = state == "error"
@@ -296,7 +307,7 @@ enum RecordingHUDStyle: Equatable {
         let height = notchHeight + (isError ? 40 : 0)
         let frame = CGRect(
             x: bounds.midX - width / 2, y: top - height, width: width, height: height)
-        animateShape(to: frame, radius: isError ? 16 : 11, spring: (300, 24))
+        animateShape(to: frame, radius: isError ? 16 : 11, spring: (300, 24), appearing: appearing)
         transition {
             self.shape.opacity = 1
             self.shape.transform = CATransform3DIdentity
@@ -346,6 +357,7 @@ enum RecordingHUDStyle: Equatable {
             self.barGroup.position = trailing
             self.barGroup.opacity = showBars ? (self.state == "recording" ? 1 : 0.4) : 0
             self.layoutBars()
+            if showBadge { self.prepareBadge() }
             self.badge.position = trailing
             self.badge.opacity = showBadge ? 1 : 0
             self.setIcon(iconImage, center: leading)
@@ -370,19 +382,39 @@ enum RecordingHUDStyle: Equatable {
         }
     }
 
+    private var barWidth: CGFloat { isIsland ? 2.5 : 2 }
+
     private func layoutBars() {
-        let heights = isIsland ? Self.islandBars : Self.miniBars
-        let width: CGFloat = isIsland ? 2.5 : 2
-        let spacing: CGFloat = 2
-        let total = CGFloat(bars.count) * width + CGFloat(bars.count - 1) * spacing
-        barGroup.bounds = CGRect(x: 0, y: 0, width: total, height: 20)
+        barGroup.bounds = CGRect(x: 0, y: 0, width: 6 * barWidth + 10, height: 20)
+        stroke.frame = barGroup.bounds
+        stroke.lineWidth = barWidth
+        drawMeter(duration: 0)
+    }
+
+    /// Six round-ended segments on one layer. Preserve the original centers,
+    /// outer heights and interpolation without six separate bounds animations.
+    private func drawMeter(duration: CFTimeInterval) {
+        let path = CGMutablePath()
+        let width = barWidth
         let minimum: CGFloat = isIsland ? 3 : 2
-        for (index, bar) in bars.enumerated() {
-            let height = max(minimum, minimum + level * heights[index])
-            bar.bounds = CGRect(x: 0, y: 0, width: width, height: height)
-            bar.cornerRadius = width / 2
-            bar.position = CGPoint(x: CGFloat(index) * (width + spacing) + width / 2, y: 10)
+        for (index, height) in (isIsland ? Self.islandBars : Self.miniBars).enumerated() {
+            // The path needs nonzero length to draw a round cap at silence.
+            let h = max(0.0001, (minimum + level * height - width) / 2)
+            let x = CGFloat(index) * (width + 2) + width / 2
+            path.move(to: CGPoint(x: x, y: 10 - h))
+            path.addLine(to: CGPoint(x: x, y: 10 + h))
         }
+        if duration > 0 {
+            let step = CABasicAnimation(keyPath: "path")
+            step.fromValue = stroke.presentation()?.path ?? stroke.path
+            step.toValue = path
+            step.duration = duration
+            step.timingFunction = Self.linear
+            stroke.add(step, forKey: "path")
+        } else {
+            stroke.removeAnimation(forKey: "path")
+        }
+        stroke.path = path
     }
 
     // MARK: Helpers
@@ -406,9 +438,10 @@ enum RecordingHUDStyle: Equatable {
 
     /// Springs the shape to a new frame. Bounds, position, radius and shadow move together.
     private func animateShape(
-        to frame: CGRect, radius: CGFloat, spring: (stiffness: CGFloat, damping: CGFloat)
+        to frame: CGRect, radius: CGFloat, spring: (stiffness: CGFloat, damping: CGFloat),
+        appearing: Bool
     ) {
-        let from = shape.presentation() ?? shape
+        let from = appearing ? shape : (shape.presentation() ?? shape)
         let old = (
             bounds: from.bounds, position: from.position, radius: from.cornerRadius,
             shadow: from.shadowPath
@@ -424,6 +457,12 @@ enum RecordingHUDStyle: Equatable {
             ("shadowPath", old.shadow, shape.shadowPath),
         ]
         for (key, fromValue, toValue) in values {
+            // Never elide a retarget of a moving spring.
+            if let old = fromValue as? NSObject, old.isEqual(toValue),
+                shape.animation(forKey: key) == nil
+            {
+                continue
+            }
             let animation = CASpringAnimation(keyPath: key)
             animation.fromValue = fromValue
             animation.toValue = toValue
@@ -468,6 +507,8 @@ enum RecordingHUDStyle: Equatable {
     }
 
     private func setLabel(_ text: String, font: NSFont, color: NSColor, frame: NSRect) {
+        if text.isEmpty, messageLabel == nil { return }
+        let label = prepareLabel()
         label.stringValue = text
         // Errors wrap to three lines; short status labels stay on one line.
         let wraps = state == "error"
@@ -478,6 +519,9 @@ enum RecordingHUDStyle: Equatable {
         label.textColor = color
         label.toolTip = state == "error" ? text : nil
         if !text.isEmpty { label.frame = frame }
+        // An alpha-zero NSTextField still wins hit testing over Cancel
+        // after a previous message. Keep inactive content out of the hit tree.
+        label.isHidden = text.isEmpty
         label.alphaValue = text.isEmpty ? 0 : 1
     }
 
@@ -489,6 +533,50 @@ enum RecordingHUDStyle: Equatable {
         if visible {
             closeButton.frame = NSRect(x: center.x - 11, y: center.y - 12, width: 22, height: 24)
         }
+    }
+
+    private func prepareBadge() {
+        guard badge.contents == nil else { return }
+        badge.contents = Self.symbol("doc.on.clipboard", size: 11, weight: .medium, alpha: 0.8)?
+            .layerContents(forContentsScale: 2)
+    }
+
+    private func prepareLabel() -> NSTextField {
+        if let messageLabel { return messageLabel }
+        let label = NSTextField(wrappingLabelWithString: "")
+        label.isEditable = false
+        label.isSelectable = false
+        label.drawsBackground = false
+        label.isBordered = false
+        label.textColor = .white
+        label.maximumNumberOfLines = 3
+        label.lineBreakMode = .byTruncatingTail
+        addSubview(label, positioned: .below, relativeTo: closeButton)
+        messageLabel = label
+        return label
+    }
+
+    private func clearAnimations() {
+        for layer in [shape, barGroup, stroke, icon, badge, dot, spinner] {
+            layer.removeAllAnimations()
+        }
+    }
+
+    func didHide() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        clearAnimations()
+        lastLevelTime = 0
+        motion = MeterMotion()
+        messageLabel?.isHidden = true
+        messageLabel?.stringValue = ""
+        messageLabel?.toolTip = nil
+        message = ""
+        copied = false
+        stroke.strokeColor = NSColor.white.cgColor
+        setAccessibilityLabel("Idle")
+        state = "idle"
     }
 
     private func startSpinner() {
@@ -523,6 +611,11 @@ enum RecordingHUDStyle: Equatable {
     ) -> NSImage? {
         let key = "\(name)-\(size)-\(weight.rawValue)-\(color)-\(alpha)"
         if let cached = symbols[key] { return cached }
+        if let glyph = RecordingGlyph(rawValue: name) {
+            let icon = glyph.image(size, color.withAlphaComponent(alpha))
+            symbols[key] = icon
+            return icon
+        }
         let configuration = NSImage.SymbolConfiguration(pointSize: size, weight: weight)
             .applying(.init(paletteColors: [color.withAlphaComponent(alpha)]))
         let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?

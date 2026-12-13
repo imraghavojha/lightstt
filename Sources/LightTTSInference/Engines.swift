@@ -14,6 +14,7 @@ private final class CancellationFlag: @unchecked Sendable {
 
 public actor WhisperCppEngine: TranscriptionEngine {
     private let context: OpaquePointer
+    private var completedInference = false
     public init(modelURL: URL) throws {
         var params = whisper_context_default_params()
         params.use_gpu = true
@@ -31,13 +32,18 @@ public actor WhisperCppEngine: TranscriptionEngine {
         var performanceCores: Int32 = 0
         var size = MemoryLayout<Int32>.size
         if sysctlbyname("hw.perflevel0.physicalcpu", &performanceCores, &size, nil, 0) == 0, performanceCores > 0 { params.n_threads = performanceCores }
+        // Preserve first-take scheduling. The three-core sweep favors two workers
+        // for repeated requests, but two paired runs showed a slower cold median.
+        if completedInference && params.n_threads == 3 && ProcessInfo.processInfo.activeProcessorCount == 3 {
+            params.n_threads = 2
+        }
         let flag = CancellationFlag()
         params.abort_callback = { pointer in
             guard let pointer else { return false }
             return Unmanaged<CancellationFlag>.fromOpaque(pointer).takeUnretainedValue().isCancelled()
         }
         params.abort_callback_user_data = Unmanaged.passUnretained(flag).toOpaque()
-        return try await withTaskCancellationHandler(operation: {
+        let result = try await withTaskCancellationHandler(operation: {
             try Task.checkCancellation()
             let status = samples.withUnsafeBufferPointer { whisper_full(context, params, $0.baseAddress, Int32($0.count)) }
             try Task.checkCancellation()
@@ -45,6 +51,8 @@ public actor WhisperCppEngine: TranscriptionEngine {
             let text = (0..<whisper_full_n_segments(context)).compactMap { whisper_full_get_segment_text(context, $0).map { String(cString: $0) } }.joined()
             return text.replacingOccurrences(of: #"\[[^\]\n]*\]|\([^()\n]*\)"#, with: "", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
         }, onCancel: { flag.cancel() })
+        completedInference = true
+        return result
     }
 }
 

@@ -56,10 +56,18 @@ public struct RecordingSnapshot: Equatable, Sendable {
 }
 
 @MainActor
-public protocol RecordingControlling: StateSource where Snapshot == RecordingSnapshot {
-    func start(trigger: RecordingTrigger)
+public protocol RecordingActions: AnyObject {
+    var snapshot: RecordingSnapshot { get }
+    /// Return the session this request created. A synchronous observer can
+    /// already have stopped it or started a replacement by the time we return.
+    @discardableResult func start(trigger: RecordingTrigger) -> SessionID?
     func stop()
     func cancel()
+}
+
+@MainActor
+public protocol RecordingControlling: StateSource, RecordingActions
+where Snapshot == RecordingSnapshot {
     func dismissResult()
     func beginShutdown()
     func finishShutdown() async

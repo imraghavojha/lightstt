@@ -1,27 +1,15 @@
 import AppKit
-import SwiftUI
 import AVFoundation
 import LightTTSCore
 
-enum SettingsWindowSizing {
-    static let minimum = NSSize(width: 750, height: 508)
-    static func clamped(_ size: NSSize) -> NSSize {
-        NSSize(width: max(minimum.width, size.width), height: max(minimum.height, size.height))
-    }
-}
-
 /// The status item uses a native menu. A menu does not activate LightTTS, so opening it
 /// never raises the Settings window, and the app being dictated into stays frontmost.
-@MainActor final class MenuBarController: NSObject, NSWindowDelegate, NSMenuDelegate {
+@MainActor final class MenuBarController: NSObject, NSMenuDelegate {
     private let app: AppController
     private let status: NSStatusItem
     private let menu = NSMenu()
-    private var window: NSWindow?
-    private var settingsHost: NSHostingView<AnyView>?
-    private var devices: [InputDevice] = []
-    private var systemDefaultDevice: InputDevice?
-    private var observers: [NSObjectProtocol] = []
-
+    private lazy var settings = SettingsWindowPresenter(controller: app)
+    private let inputs = InputCatalogue.shared
     init(app: AppController) {
         self.app = app
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -32,22 +20,11 @@ enum SettingsWindowSizing {
         status.button?.sendAction(on: [.leftMouseDown, .rightMouseDown])
         menu.delegate = self
         menu.autoenablesItems = false
-        NotificationCenter.default.addObserver(self, selector: #selector(applicationDidHide), name: NSApplication.didHideNotification, object: NSApp)
-        NotificationCenter.default.addObserver(self, selector: #selector(applicationDidUnhide), name: NSApplication.didUnhideNotification, object: NSApp)
-        for name in [AVCaptureDevice.wasConnectedNotification, AVCaptureDevice.wasDisconnectedNotification] {
-            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.refreshDevices() }
-            })
-        }
-        refreshDevices()
         if CommandLine.arguments.contains("--settings-window") { openSettingsWindow() }
     }
 
     static var statusImage: NSImage {
-        let configuration = NSImage.SymbolConfiguration(pointSize: 15, weight: .semibold)
-        let image = NSImage(systemSymbolName: "waveform", accessibilityDescription: "LightTTS")?.withSymbolConfiguration(configuration) ?? NSImage()
-        image.isTemplate = true
-        return image
+        RecordingGlyph.waveform.image(15, .black, template: true)
     }
 
     @objc private func statusClicked() {
@@ -65,6 +42,7 @@ enum SettingsWindowSizing {
     // MARK: Menu
 
     func menuNeedsUpdate(_ menu: NSMenu) {
+        inputs.presented()
         menu.removeAllItems()
         switch app.state {
         case "recording":
@@ -95,14 +73,9 @@ enum SettingsWindowSizing {
         menu.addItem(quit)
     }
 
-    func menuDidClose(_ menu: NSMenu) {
-        // Pick up a changed system default input for the next open, off the main thread.
-        refreshDevices()
-    }
-
     private func modelItem() -> NSMenuItem {
         let selected = UserDefaults.standard.string(forKey: "selectedModel") ?? ModelDefaults.selectedModel
-        let installed = app.models.filter { ModelStore.exists($0) }
+        let installed = app.models.filter { $0.id != app.library.removing && ModelStore.exists($0) }
         let current = installed.first { $0.id == selected }
         let parent = item("Model", detail: current?.name ?? "None", action: nil)
         let submenu = NSMenu()
@@ -121,17 +94,21 @@ enum SettingsWindowSizing {
     }
 
     private func microphoneItem() -> NSMenuItem {
-        let selected = UserDefaults.standard.string(forKey: "inputDeviceUID") ?? ""
-        let choices = InputDevice.choices(available: devices, systemDefault: systemDefaultDevice)
-        let followsDefault = selected.isEmpty || selected == systemDefaultDevice?.id
-        let current = followsDefault ? choices.first : choices.first { $0.id == selected }
+        let selected = InputSelection.current
+        let choices = inputs.choices(for: selected)
+        let current = choices.first { $0.id == selected }
         let parent = item("Microphone", detail: current?.name ?? "Unavailable", action: nil)
         let submenu = NSMenu()
         submenu.autoenablesItems = false
+        if let status = app.inputStatus {
+            submenu.addItem(disabled(status))
+            submenu.addItem(disabled("Changes apply to the next recording"))
+            submenu.addItem(.separator())
+        }
         for device in choices {
             let entry = item(device.name, detail: nil, action: #selector(selectMicrophone(_:)))
             entry.representedObject = device.id
-            entry.state = (device.id.isEmpty ? followsDefault : device.id == selected) ? .on : .off
+            entry.state = device.id == selected ? .on : .off
             submenu.addItem(entry)
         }
         parent.submenu = submenu
@@ -160,17 +137,6 @@ enum SettingsWindowSizing {
         return entry
     }
 
-    private func refreshDevices() {
-        Task.detached(priority: .utility) {
-            let available = InputDevice.available
-            let systemDefault = InputDevice.systemDefault
-            await MainActor.run { [weak self] in
-                self?.devices = available
-                self?.systemDefaultDevice = systemDefault
-            }
-        }
-    }
-
     // MARK: Actions
 
     // The menu never activates LightTTS, so the app being dictated into keeps focus.
@@ -179,68 +145,26 @@ enum SettingsWindowSizing {
     @objc private func openSettingsFromMenu() { openSettingsWindow() }
     // Goes through applicationShouldTerminate, which cancels any session, restores audio,
     // flushes history and stops the speech engine before exiting.
-    @objc private func quitApp() { NSApp.terminate(nil) }
+    @objc private func quitApp() {
+        // terminateLater must let the delegate's MainActor cleanup task run. Entering
+        // AppKit's modal termination loop from a dispatch callback can starve it.
+        RunLoop.main.perform { MainActor.assumeIsolated { NSApp.terminate(nil) } }
+    }
     @objc private func openModelsSettings() {
         app.selectSettings("Models")
         openSettingsWindow()
     }
     @objc private func selectModel(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? String, UserDefaults.standard.string(forKey: "selectedModel") != id else { return }
-        UserDefaults.standard.set(id, forKey: "selectedModel")
-        app.reloadSelectedModel()
+        guard let id = sender.representedObject as? String else { return }
+        app.selectModel(id)
     }
     @objc private func selectMicrophone(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String else { return }
-        UserDefaults.standard.set(id, forKey: "inputDeviceUID")
+        InputSelection.current = id
     }
-
-    // MARK: Settings window
 
     func openSettingsWindow() {
-        UITrace.begin("settings-window")
-        NSApp.activate(ignoringOtherApps: true)
-        if let window {
-            if !window.isVisible || window.isMiniaturized { settingsHost?.rootView = settingsRoot }
-            if window.isMiniaturized { window.deminiaturize(nil) }
-            window.makeKeyAndOrderFront(nil)
-        } else {
-            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 750, height: 508), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
-            w.minSize = SettingsWindowSizing.minimum
-            w.title = "LightTTS"
-            w.titleVisibility = .hidden
-            w.titlebarAppearsTransparent = true
-            w.isReleasedWhenClosed = false
-            w.delegate = self
-            window = w
-            let host = NSHostingView(rootView: settingsRoot)
-            settingsHost = host
-            host.sizingOptions = []
-            w.contentView = host
-            let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
-            if let frame = screen?.visibleFrame {
-                let size = NSSize(width: min(750, frame.width), height: min(508, frame.height))
-                w.setFrame(NSRect(x: frame.midX - size.width / 2, y: frame.midY - size.height / 2, width: size.width, height: size.height), display: false)
-            }
-            w.makeKeyAndOrderFront(nil)
-            DispatchQueue.main.async {
-                for (button, x) in [(NSWindow.ButtonType.closeButton, 20.0), (.miniaturizeButton, 43.0), (.zoomButton, 66.0)] {
-                    if let control = w.standardWindowButton(button) {
-                        let shift = control.superview?.isFlipped == true ? 5.0 : -5.0
-                        control.setFrameOrigin(NSPoint(x: x, y: 3 + shift))
-                    }
-                }
-            }
-        }
-        UITrace.end("settings-window")
+        inputs.presented()
+        settings.present()
     }
-    private var settingsRoot: AnyView { AnyView(SettingsView(controller: app).ignoresSafeArea()) }
-
-    @objc private func applicationDidHide() { settingsHost?.rootView = AnyView(EmptyView()) }
-    @objc private func applicationDidUnhide() {
-        if let window, window.isVisible && !window.isMiniaturized { settingsHost?.rootView = settingsRoot }
-    }
-    func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize { SettingsWindowSizing.clamped(frameSize) }
-    func windowWillClose(_ notification: Notification) { settingsHost?.rootView = AnyView(EmptyView()) }
-    func windowDidMiniaturize(_ notification: Notification) { settingsHost?.rootView = AnyView(EmptyView()) }
-    func windowDidDeminiaturize(_ notification: Notification) { settingsHost?.rootView = settingsRoot }
 }
