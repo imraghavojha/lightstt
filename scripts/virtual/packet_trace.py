@@ -18,16 +18,6 @@ def install(root):
         path.write_text(s.replace(before, after))
 
     monitor_packets(app, replace)
-    hal = "Platform/macOS/Capture/HALInput.swift"
-    replace(hal, 'getenv("TEST_UNIT")==nil', "SourceCheck.chooseDirect()")
-    replace(
-        hal,
-        "        let status = packets.append { block in",
-        """        let began = mach_absolute_time()
-        let status = packets.append { block in
-            let jumps = audit.jumps
-            defer { audit.consumed(began, before:jumps) }""",
-    )
     replace(
         "AudioCapture.swift",
         "let result = samples.take()",
@@ -36,7 +26,7 @@ def install(root):
     replace(
         "SourceCheck.swift",
         'print("LAB source", values)\n        fflush(stdout)',
-        r'FileHandle.standardError.write(Data("\nPACKET \(values + timings)\n".utf8))',
+        r'FileHandle.standardError.write(Data("\nPACKET \(values)\n".utf8))',
     )
 
 

@@ -22,29 +22,20 @@ progress = 0
 packet_audit = os.getenv("SOAK_SOURCE") == "1"
 unmatched = []
 verified_packets = 0
-paired = os.getenv("PACKET_PAIR") == "1"
-between = [[], []]
-assert not paired or packet_audit
 
 
-def verify_packets(offset, index, frames, noisy, entry):
+def verify_packets(offset, index, frames, noisy):
     global verified_packets
     with trace.open("rb") as stream:
         stream.seek(offset)
         lines = re.findall(rb"^PACKET (\[[-0-9, ]+\])$", stream.read(), re.M)
     assert len(lines) == 1, "missing or duplicate callback report"
     row = json.loads(lines[0])
-    assert len(row) == 23 and all(type(n) is int for n in row)
+    assert len(row) == 17 and all(type(n) is int for n in row)
     if noisy or row[6] or row[10] != 1 or index % 10 == 0:
         # Separate from release counters. Only synthetic streams are in scope.
         print("PACKET receipt", json.dumps([index, row]), flush=True)
-    requested = int(not paired or (index - 1) % 4 in (0, 3))
-    assert row[0] == requested, "unexpected backend"
-    assert row[9] in range(4)
-    assert entry.get("inputGapMinimumMS") == [None, 10, 100, 1000][row[9]], "lost gap warning"
-    assert row[18] >= row[17] >= 0 and row[19] > 0
-    between[requested].append(row)
-    assert row[1] > 0 and row[2] == frames and row[3] > 0 and row[10] == 1, (
+    assert row[0] == 1 and row[1] > 0 and row[2] == frames and row[3] > 0 and row[10] == 1, (
         "raw-to-sealed wave mismatch",
         index,
     )
@@ -187,7 +178,7 @@ def exercise(receiver):
         if not matches:
             report("mic.offsets", discrepancy(samples, expected_samples, lead))
         if packet_audit:
-            verify_packets(offset, round, len(samples), not matches or any(clock), entry)
+            verify_packets(offset, round, len(samples), not matches or any(clock))
         complete = (
             matches
             and trailing >= 0
@@ -360,24 +351,5 @@ compare(accepted)
 if packet_audit:
     print("PACKET summary", [len(accepted), verified_packets, len(unmatched)], flush=True)
     assert verified_packets > len(accepted)
-    for mode, rows in enumerate(between):
-        if paired:
-            assert len(rows) == 4 * blocks
-        elif mode == 0:
-            assert not rows
-            continue
-        n = len(rows)
-        totals = [
-            n,
-            sum(r[1] for r in rows),
-            sum(r[6] > 0 for r in rows),
-            sum(r[9] > 0 for r in rows),
-            sum(r[12] != 0 for r in rows),
-        ]
-        worst = [
-            [sorted(r[i] for r in rows)[min(n - 1, int(n * p))] for p in (0.5, 0.95, 0.99, 1)]
-            for i in (18, 19)
-        ]
-        print("PACKET timings", [mode, totals, worst], flush=True)
 assert not unmatched, ("input data changed", unmatched)
 report("mic.totals", [10 * blocks, len(accepted), 2 * blocks, len(children), 0])

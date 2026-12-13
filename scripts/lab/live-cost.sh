@@ -16,9 +16,9 @@ for name in "${names[@]}"; do
     revision="$base"
     if [[ "$name" = candidate ]]; then revision=HEAD; fi
     echo "$name $(git rev-parse "$revision")"
-    for path in Package.swift Package.resolved; do git show "$revision:$path" | cmp "$src/$path" -; done
     mv "$src/Sources" "$tmp/old-$name"
-    git archive "$revision" Sources | tar -x -C "$src"
+    git archive "$revision" Package.swift Sources | tar -x -C "$src"
+    python3 scripts/lab/check_manifest.py "$revision" "$src"
     find "$src/Sources" -type f -exec touch {} +
     python3 scripts/lab/live-cost.py "$src"
     swift build -c release --product LightTTS --package-path "$src"

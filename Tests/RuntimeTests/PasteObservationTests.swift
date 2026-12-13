@@ -333,3 +333,80 @@ extension PasteObservationTests {
         XCTAssertEqual(finished.wait(timeout: .now()), .success, "Outcome still unpublished")
     }
 }
+
+extension PasteObservationTests {
+    @MainActor
+    func testRestartedWritersCannotEscapeAnEarlierPaste() async {
+        let first = SubmissionReceipt()
+        let outcome = Recorder()
+        let observation = PasteObservation(duration: .seconds(3)) { outcome.record($0) }
+        first.submit(observing: observation)
+        // A waiting dictation can be cancelled and replaced several times
+        // before the receiving editor gets around to reading the first one.
+        var entered = 0
+        var writers = [Task<Bool, Never>]()
+        for _ in 0..<32 {
+            writers.last?.cancel()
+            writers.append(
+                Task { @MainActor in
+                    entered += 1
+                    await first.waitBeforeNextWrite()
+                    return first.awaitingPaste
+                })
+        }
+        while entered < writers.count { await Task.yield() }
+        observation.observe { _ in .observed }
+        var early = 0
+        for writer in writers where await writer.value { early += 1 }
+        XCTAssertEqual(early, 0, "A restart tried to replace a pending clipboard")
+        XCTAssertEqual(outcome.results, [true])
+    }
+
+    func testFailedPublicationCannotStrandAnEarlierClipboardSnapshot() {
+        final class Bytes {}
+        let owner = PasteRestoration<Bytes>()
+        weak var released: Bytes?
+        do {
+            let original = Bytes()
+            released = original
+            owner.published(count: 4, original: original, restore: true)
+        }
+        XCTAssertNotNil(released)
+        do {
+            let transferred = owner.original(currentCount: 4) {
+                XCTFail()
+                return Bytes()
+            }
+            XCTAssertTrue(transferred === released)
+            // The immediate replacement was rejected before a new task was armed.
+        }
+        XCTAssertNil(released)
+        XCTAssertNil(owner.takeForRestore(expectedCount: 4, currentCount: 4))
+    }
+}
+
+extension PasteObservationTests {
+    func testPasteWithoutAXRangeProtectsOnlyItsOwnRevision() {
+        let ownership = PasteRestoration<String>()
+        func unwantedClipboardAccess() -> Int {
+            XCTFail("Unexpected IPC before any pending read")
+            return 0
+        }
+        XCTAssertNil(ownership.remaining(for: unwantedClipboardAccess()))
+        let start = DispatchTime(uptimeNanoseconds: 10_000_000_000)
+        for rollback in [false, true] {
+            for change in 1...200 {
+                ownership.published(count: change, original: "before", restore: rollback)
+                ownership.protectUnobserved(count: change, posted: start)
+                XCTAssertNil(ownership.remaining(for: change + 1, now: start))
+                XCTAssertEqual(ownership.remaining(for: change, now: start), 1_500_000_000)
+                XCTAssertEqual(
+                    ownership.remaining(for: change, now: start + .milliseconds(1100)), 400_000_000)
+                XCTAssertNil(ownership.remaining(for: change, now: start + .milliseconds(1500)))
+                XCTAssertNil(ownership.remaining(for: change, now: start + .seconds(2)))
+                XCTAssertEqual(ownership.claim(currentCount: change), rollback ? "before" : nil)
+                XCTAssertNil(ownership.remaining(for: change, now: start))
+            }
+        }
+    }
+}

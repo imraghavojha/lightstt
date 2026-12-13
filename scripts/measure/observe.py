@@ -34,10 +34,11 @@ worker.write_text(code.replace(anchor, anchor + '''
 # Measure the app from the same toggle handler using a process-scoped input.
 controller = app / 'AppController.swift'
 code = controller.read_text()
-# Normalize legacy trace spelling for both benchmark readers. Their finish
-# timestamp comes from the separate text view, never from this marker.
+# Preserve the distinction between clipboard fallback and completion
+# through the insertion service. Main used a single ambiguous label.
 assert code.count('"clipboard-verified"') + code.count('"text-inserted"') == 1
-code = code.replace('"clipboard-verified"', '"text-inserted"')
+label = '"clipboard-verified"' if '"delivery-finished"' in code else '"legacy-finished"'
+code = code.replace('"text-inserted"', label)
 anchor = '        if isTestAudio { DistributedNotificationCenter.default().addObserver'
 assert code.count(anchor) == 1
 controller.write_text(code.replace(anchor, '''        if isTestAudio {

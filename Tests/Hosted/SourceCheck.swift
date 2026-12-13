@@ -5,54 +5,6 @@ import LightTTSRuntime
 // Test only. Record the 16 kHz mono synthetic packets in callback order,
 // before the ring publishes them. Compare only after the packet gate closes.
 final class SourceCheck {
-    // One test process, one capture at a time. Include cancels in the order
-    // so the requested and observed backends are checked independently.
-    static let compareBackends = ProcessInfo.processInfo.environment["PACKET_PAIR"] == "1"
-    private static var requests = 0
-    static func chooseDirect() -> Bool {
-        guard compareBackends else { return true }
-        defer { requests += 1 }
-        return requests % 4 == 0 || requests % 4 == 3
-    }
-
-    private var lastEntry: UInt64 = 0
-    private var lastExit: UInt64 = 0
-    private var longestWork: UInt64 = 0
-    private var longestOutside: UInt64 = 0
-    private var gapPriorWork: UInt64 = 0
-    private var gapOutside: UInt64 = 0
-    private var gapWork: UInt64 = 0
-    private var firstWork: UInt64 = 0
-
-    // Only touch these fields inside the producer's existing writer gate.
-    // This interval includes input copy / AudioUnitRender, not the later
-    // dispatch notification or the return from Core Audio's trampoline.
-    func consumed(_ start: UInt64, before: Int) {
-        let end = mach_absolute_time()
-        let work = end - start
-        if lastExit > 0 {
-            longestOutside = max(longestOutside, start - lastExit)
-            if gaps > before {
-                gapPriorWork = max(gapPriorWork, lastExit - lastEntry)
-                gapOutside = max(gapOutside, start - lastExit)
-                gapWork = max(gapWork, work)
-            }
-        } else {
-            firstWork = work
-        }
-        longestWork = max(longestWork, work)
-        lastEntry = start
-        lastExit = end
-    }
-    var jumps: Int { gaps }
-
-    var timings: [Int] {
-        let scale = 1_000_000 / AudioGetHostClockFrequency()
-        return [firstWork, longestWork, longestOutside, gapPriorWork, gapOutside, gapWork].map {
-            Int(Double($0) * scale)
-        }
-    }
-
     private let raw = UnsafeMutablePointer<Float>.allocate(capacity: 1100000)
     private var count = 0
     private var packets = 0

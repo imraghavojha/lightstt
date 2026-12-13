@@ -308,7 +308,7 @@ import Darwin
         }
         return DuckingOptions(
             mode: mode,
-            increaseMicrophoneVolume: defaults.bool(forKey: "increaseMicVolume"), inputDevice: input.route?.device
+            increaseMicrophoneVolume: defaults.bool(forKey: "increaseMicVolume"), input: input.route?.identity
         )
     }
 
@@ -494,7 +494,7 @@ import Darwin
     func finishQuit() async {
         await audioDucking.waitForRestoration()
         await ClipboardSession.shared.finish()
-        await recordings.flush()
+        await recordings.finishApprovedQuit()
         await library.finishDownload()
         await modelSession.finishShutdown()
     }
