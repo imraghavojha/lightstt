@@ -575,3 +575,14 @@ jobs:
         with:
           persist-credentials: false
       - run: scripts/lab/hal-growth.sh
+
+  picker-signals:
+    if: contains(github.event.head_commit.message, '[picker-signals]')
+    runs-on: macos-26
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/virtual/fixture.sh
+      - run: PICKER_SIGNALS=1 scripts/picker/run.sh
