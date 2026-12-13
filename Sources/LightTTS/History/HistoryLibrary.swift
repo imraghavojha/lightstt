@@ -74,6 +74,13 @@ final class HistoryLibrary {
         #if LIGHTTTS_EXERCISE
             if fixture { return HostedInteraction.historyURL }
         #endif
+        #if LIGHTTTS_CHECKS
+            // Foundation can ignore TMPDIR on macOS. Isolate each check run.
+            if fixture, let root = ProcessInfo.processInfo.environment["TMPDIR"], !root.isEmpty {
+                return URL(fileURLWithPath: root, isDirectory: true)
+                    .appendingPathComponent("LightTTS-Fixture/history.json")
+            }
+        #endif
         let configured = UserDefaults.standard.string(forKey: "historyFolder")
         let folder =
             fixture

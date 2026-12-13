@@ -326,7 +326,10 @@ enum LaunchTrace { static func mark(_ text: String) {} }
         let crashScript = try script("sleep 0.2\nexit 1")
         defer { try? FileManager.default.removeItem(at: crashScript) }
         let crashing = try HelperEngine(executableURL: crashScript) { Task { @MainActor in controller.fail("Speech engine exited unexpectedly. Try recording again.") } }
-        try await Task.sleep(nanoseconds: 600_000_000)
+        let errorDeadline = DispatchTime.now() + .seconds(2)
+        while controller.state != "error" && DispatchTime.now() < errorDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
         precondition(controller.state == "error" && controller.recordingPanelVisible && controller.message.contains("exited unexpectedly"), "errors must remain visible in None mode")
         controller.handleShortcut(true); controller.handleShortcut(false)
         precondition(controller.state == "recording", "next shortcut should start capture")
