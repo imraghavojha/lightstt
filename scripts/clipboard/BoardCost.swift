@@ -18,6 +18,13 @@ private func heap(_ output: UnsafeMutablePointer<UInt64>)
     private static func data(_ index: Int) -> Data {
         Data(repeating: UInt8(index + 1), count: bytes - index)
     }
+    static func stage(_ code: Int) {
+        var stats = [UInt64](repeating: 0, count: 3)
+        heap(&stats)
+        let id = UInt64(arguments[1])!
+        let header = [id, UInt64(group), UInt64(code)]
+        print("LAB board.point", header + stats + sample())
+    }
     static var restore = [UInt64]()
     static func now() -> UInt64 { clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) }
     static func sample() -> [UInt64] {
