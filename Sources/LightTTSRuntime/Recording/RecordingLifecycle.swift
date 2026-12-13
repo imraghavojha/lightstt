@@ -6,7 +6,7 @@ import Foundation
 @MainActor
 public final class RecordingLifecycle {
     public enum Deadline: Equatable {
-        case opening, draining, stalled, disconnected, transcribing
+        case opening, draining, stalled, disconnected, transcribing, delivering
         case confirmation, copied, error
 
         var seconds: TimeInterval {
@@ -14,11 +14,30 @@ public final class RecordingLifecycle {
             case .opening: return 30
             case .draining, .stalled, .disconnected: return 3
             case .transcribing: return 330
+            case .delivering: return 8
             case .copied: return 1
             case .confirmation: return 0.15
             case .error: return 4
             }
         }
+    }
+
+    /// Frozen at Stop, before the converter or a focus lookup can finish.
+    /// Wall time is a Library label. It cannot tell how long a take lasted.
+    public struct Capture: Sendable {
+        public let trigger: RecordingTrigger
+        public let autoPaste: Bool
+        public let started: Date
+        public let elapsed: TimeInterval
+    }
+
+    private var intent: (trigger: RecordingTrigger, autoPaste: Bool) = (.toggle, true)
+    private var openedAt: (wall: Date, uptime: TimeInterval)?
+    public var capture: Capture? {
+        guard session.stage == .recording, let openedAt else { return nil }
+        return Capture(
+            trigger: intent.trigger, autoPaste: intent.autoPaste,
+            started: openedAt.wall, elapsed: max(0, clock.monotonicTime - openedAt.uptime))
     }
 
     private var session = RecordingSession()
@@ -30,9 +49,17 @@ public final class RecordingLifecycle {
     public private(set) var deadline: Deadline?
 
     public var generation: Int { session.generation }
+    /// Preserve ownership while handling the timeout. The scheduler has
+    /// already removed its ticket by the time the controller cleans up.
+    public var delivering: Bool { session.stage == .processing && session.claimed }
     public var stage: RecordingSession.Stage { session.stage }
     public var phase: RecordingPhase { session.phase }
-    public var snapshot: RecordingSnapshot { session.snapshot }
+    public var snapshot: RecordingSnapshot {
+        let snapshot = session.snapshot
+        return RecordingSnapshot(
+            phase: snapshot.phase, sessionID: snapshot.sessionID,
+            startDate: openedAt?.wall, message: snapshot.message)
+    }
 
     public init(
         clock: any RuntimeScheduling,
@@ -59,8 +86,10 @@ public final class RecordingLifecycle {
         }
     }
 
-    public func begin() -> Int? {
+    public func begin(trigger: RecordingTrigger = .toggle, autoPaste: Bool = true) -> Int? {
         guard let id = session.begin() else { return nil }
+        intent = (trigger, autoPaste)
+        openedAt = nil
         replace(.opening)
         changed(phase)
         return id
@@ -68,6 +97,7 @@ public final class RecordingLifecycle {
 
     public func opened(_ id: Int) -> Bool {
         guard session.advance(.recording, for: id) else { return false }
+        openedAt = (clock.wallTime, clock.monotonicTime)
         replace(nil)
         changed(phase)
         return true
@@ -101,12 +131,17 @@ public final class RecordingLifecycle {
     }
 
     public func claimDelivery(for id: Int) -> Bool {
-        deadline == .transcribing && session.claimDelivery(for: id)
+        guard deadline == .transcribing, session.claimDelivery(for: id) else { return false }
+        replace(.delivering)
+        return true
     }
 
     @discardableResult
     public func delivered(_ id: Int, copied: Bool) -> Bool {
-        guard deadline == .transcribing, session.advance(.done, for: id) else { return false }
+        // A transcription-only fixture completes without requesting insertion.
+        guard deadline == .delivering || deadline == .transcribing,
+            session.advance(.done, for: id)
+        else { return false }
         replace(copied ? .copied : .confirmation)
         changed(phase)
         return true
@@ -114,12 +149,14 @@ public final class RecordingLifecycle {
 
     public func invalidate(failed: Bool = false) {
         let previous = stage
+        openedAt = nil
         session.invalidate(failed: failed)
         replace(failed ? .error : nil)
         if previous != stage { changed(phase) }
     }
 
     public func preview(_ next: RecordingSession.Stage) {
+        openedAt = nil
         session = .preview(next, generation: generation)
         replace(next == .processing ? .transcribing : nil)
         changed(phase)

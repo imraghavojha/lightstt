@@ -16,6 +16,12 @@ python3 scripts/architecture.py
 scripts/test-audio-processing.sh
 scripts/test-pcm.sh
 scripts/players/run.sh --check-ports
+scripts/players/preflight.sh "${1:-}"
+if [[ ${1:-} == --seed ]]; then
+    scripts/players/overlaps.sh "${2:?Provide a seed in 1...100000}"
+else
+    scripts/players/overlaps.sh
+fi
 files=()
 while IFS= read -r file; do files+=("$file"); done < <(find Sources/LightTTSRuntime -name '*.swift' ! -name TranscriptPasteboardItem.swift | sort)
 files+=(Sources/LightTTS/MediaPauseSession.swift Sources/LightTTS/Playback/*.swift Tests/Portable/*.swift)

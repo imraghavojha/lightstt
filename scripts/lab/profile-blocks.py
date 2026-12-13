@@ -53,11 +53,19 @@ if len(sys.argv)==2:
                 next=stamp+Double(frames)
             } else {invalid+=1}
             defer {ticks+=clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)-begin}''')
-    tweak(unit,'                AudioUnitRender(unit, flags, time, bus, frames, buffers)','''                let before=clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+    pull = 'AudioUnitRender(unit, flags, time, bus, frames, buffers)'
+    tweak(unit,pull,'''let before=clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
                 let status=AudioUnitRender(unit,flags,time,bus,frames,buffers)
                 renderCost+=clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)-before
                 if status != noErr {errors+=1}
                 return status''')
+    push = 'InputPlanes.copy(buffer, to: destination, frames: frames)'
+    if push in (app/unit).read_text():
+        tweak(unit,push, '''let before=clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+            let status=InputPlanes.copy(buffer, to: destination, frames: frames)
+            renderCost+=clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)-before
+            if status != noErr {errors+=1}
+            return status''')
     tweak(unit,'        case .failed:\n            signal.or(data: 2)','''        case .failed:
             overflow+=1
             signal.or(data:2)''')

@@ -3,6 +3,17 @@ import LightTTSRuntime
 
 enum AutomationPlayers {
     static let supported = [("Music", "com.apple.Music"), ("Spotify", "com.spotify.client")]
+    static let permission = PlayerPermissionProbe(players: supported.map(\.1)) { player in
+        let target = NSAppleEventDescriptor(bundleIdentifier: player)
+        switch AEDeterminePermissionToAutomateTarget(
+            target.aeDesc, typeWildCard, typeWildCard, false)
+        {
+        case OSStatus(noErr): return .allowed
+        case OSStatus(errAEEventWouldRequireUserConsent): return .notRequested
+        case OSStatus(errAEEventNotPermitted): return .denied
+        default: return .unavailable
+        }
+    }
     static func requestRunning() {
         let bundles = supported.map(\.1).filter {
             !NSRunningApplication.runningApplications(withBundleIdentifier: $0).isEmpty
@@ -25,22 +36,20 @@ extension Notification.Name {
 }
 
 protocol PlayerEventTransport {
+    var permissionProbe: PlayerPermissionProbe? { get }
     func authorized(_ identifier: String) -> Bool
     func exchange(_ event: NSAppleEventDescriptor) -> NSAppleEventDescriptor?
 }
 
+extension PlayerEventTransport {
+    var permissionProbe: PlayerPermissionProbe? { nil }
+}
+
 private struct AppleEvents: PlayerEventTransport {
+    var permissionProbe: PlayerPermissionProbe? { AutomationPlayers.permission }
+
     func authorized(_ identifier: String) -> Bool {
-        let result = PermissionResult()
-        let semaphore = DispatchSemaphore(value: 0)
-        DispatchQueue.global(qos: .utility).async {
-            let target = NSAppleEventDescriptor(bundleIdentifier: identifier)
-            result.set(
-                AEDeterminePermissionToAutomateTarget(
-                    target.aeDesc, typeWildCard, typeWildCard, false) == noErr)
-            semaphore.signal()
-        }
-        return semaphore.wait(timeout: .now() + 1) == .success && result.allowed
+        AutomationPlayers.permission.check(identifier) == .allowed
     }
 
     func exchange(_ event: NSAppleEventDescriptor) -> NSAppleEventDescriptor? {
@@ -56,7 +65,11 @@ final class SystemPlayerController: PlayerControlling {
     private let intent = PlayerIntentTracker()
     private var observers: [NSObjectProtocol] = []
     private let transport: any PlayerEventTransport
-    init(transport: any PlayerEventTransport = AppleEvents()) {
+    private let trace: PlaybackTrace
+    init(
+        transport: any PlayerEventTransport = AppleEvents(), trace: PlaybackTrace = PlaybackTrace()
+    ) {
+        self.trace = trace
         self.transport = transport
         for (name, bundle) in [
             ("com.apple.Music.playerInfo", "com.apple.Music"),
@@ -99,11 +112,11 @@ final class SystemPlayerController: PlayerControlling {
     func ownershipValid(_ player: String) -> Bool {
         guard intent.valid(player) else { return false }
         guard let paused = tracks[player], let current = track(player) else {
-            Diagnostics.shared.record(.resumeUnconfirmed)
+            trace.record(.resumeUnconfirmed)
             return false
         }
         guard paused == current, intent.valid(player) else {
-            Diagnostics.shared.record(.playbackChanged)
+            trace.record(.playbackChanged)
             intent.cancel(player)
             return false
         }
@@ -132,6 +145,8 @@ final class SystemPlayerController: PlayerControlling {
         }
     }
     private func bundle(_ player: String) -> String { String(player.split(separator: "|")[0]) }
+    var permissionProbe: PlayerPermissionProbe? { transport.permissionProbe }
+
     func authorized(_ player: String) -> Bool {
         transport.authorized(bundle(player))
     }
@@ -191,25 +206,10 @@ final class SystemPlayerController: PlayerControlling {
         guard intent.valid(player) else { return false }
         tracks.removeValue(forKey: player)
         intent.cancel(player)
-        Diagnostics.shared.record(.resumeRequested)
+        trace.record(.resumeRequested)
         return send(eventClass(player), "Play", player: player) != nil
     }
     private func eventClass(_ player: String) -> String {
         bundle(player) == "com.spotify.client" ? "spfy" : "hook"
-    }
-}
-
-private final class PermissionResult: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value = false
-    func set(_ allowed: Bool) {
-        lock.lock()
-        value = allowed
-        lock.unlock()
-    }
-    var allowed: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return value
     }
 }

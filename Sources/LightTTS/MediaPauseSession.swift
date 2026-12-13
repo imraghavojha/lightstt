@@ -74,6 +74,7 @@ struct NoopMediaController: MediaControlling {
 
 /// Player operations are serialized by AudioSettings' session queue.
 protocol PlayerControlling {
+    var permissionProbe: PlayerPermissionProbe? { get }
     func runningPlayers() -> [String]
     func authorized(_ player: String) -> Bool
     func state(_ player: String) -> String?
@@ -85,6 +86,25 @@ protocol PlayerControlling {
 }
 
 extension PlayerControlling {
+    var permissionProbe: PlayerPermissionProbe? { nil }
+
+    func permissions(
+        _ ids: [String], gate: MediaGate, phase: MediaGate.Phase,
+        receive: (String, PlayerPermission) -> Void
+    ) {
+        guard !ids.isEmpty else { return }
+        guard let permissionProbe else {
+            for id in ids {
+                guard gate.permits(phase) else { return }
+                let allowed = authorized(id)
+                guard gate.permits(phase) else { return }
+                receive(id, allowed ? .allowed : .unavailable)
+            }
+            return
+        }
+        permissionProbe.visit(ids, gate: gate, phase: phase, receive: receive)
+    }
+
     func preparePause(_ player: String) {}
     func observedPause(_ player: String) {}
 }
@@ -99,10 +119,15 @@ struct PlayerPauseError: Error {
 }
 
 final class PlayerMediaController: MediaControlling {
+    var onPermissionIssue: ((PlayerPermission) -> Void)?
     var onObservedPause: (() -> Void)?
     var onObservedResume: (() -> Void)?
     var onUnconfirmedResume: (() -> Void)?
     private let waitForUpdate: (() -> Void)?
+    // The outer session can defer an old Stop until after another Start.
+    // Its process list is a work queue. Only an uninterrupted observed pause
+    // can authorize one Play, even when the player sends no notifications.
+    private var resumable = Set<String>()
     private let players: any PlayerControlling
     private let gate: MediaGate
     init(players: any PlayerControlling, gate: MediaGate, waitForUpdate: (() -> Void)? = nil) {
@@ -128,27 +153,39 @@ final class PlayerMediaController: MediaControlling {
     }
     func pausePlaying() throws -> [String] {
         let running = Set(players.runningPlayers()).sorted()
+        resumable.formIntersection(running)
         var paused: [String] = []
         var failed = false
         var commanded = false
-        for player in running {
-            guard gate.operationIsActive() else { break }
-            guard players.authorized(player), let state = readState(player) else {
+        players.permissions(running, gate: gate, phase: .pause) { player, decision in
+            if decision != .allowed { onPermissionIssue?(decision) }
+            guard decision == .allowed, let state = readState(player) else {
+                resumable.remove(player)
                 failed = true
-                continue
+                return
+            }
+            if resumable.contains(player) &&
+                (state != "paused" || !players.ownershipValid(player)) {
+                resumable.remove(player)
             }
             if state == "playing" {
                 // Reading a player can block. Check the generation again before sending.
-                guard gate.operationIsActive() else { break }
+                guard gate.operationIsActive() else { return }
                 players.preparePause(player)
+                // Looking up the playing item is a separate, potentially slow
+                // IPC. A user pause in that gap belongs to the user even when
+                // the player sends no notification.
+                guard gate.operationIsActive() else { return }
+                guard let fresh = readState(player) else { failed = true; return }
+                guard fresh == "playing" else { return }
                 if gate.ifActive({ commanded = true; return players.pause(player) }),
                    observe("paused", for: player) {
+                    // An in-flight pause still needs a matching Stop.
                     players.observedPause(player)
+                    resumable.insert(player)
                     onObservedPause?()
                     paused.append(player)
                 } else { failed = true }
-                // Retain ownership even if the recording ended while pause was in flight.
-                if !gate.operationIsActive() { break }
             }
         }
         if failed { throw PlayerPauseError(paused: paused, commanded: commanded) }
@@ -167,29 +204,36 @@ final class PlayerMediaController: MediaControlling {
     }
 
     func resume(_ paused: [String]) -> [String] {
-        var pending: [String] = []
-        for player in Set(paused).sorted() {
-            guard players.runningPlayers().contains(player) else { continue }
-            guard gate.operationIsStopped() else {
-                pending.append(player)
-                continue
+        // A pending identifier remains eligible through an interrupted wait.
+        // A denial, new item or sent Play retires it, even without a reply.
+        let owned = resumable.intersection(paused).sorted()
+        players.permissions(owned, gate: gate, phase: .resume) { player, decision in
+            guard resumable.remove(player) != nil, players.runningPlayers().contains(player) else {
+                return
             }
-            guard players.authorized(player), let state = readState(player) else {
+            if decision != .allowed { onPermissionIssue?(decision) }
+            guard decision == .allowed, let state = readState(player) else {
                 onUnconfirmedResume?()
-                continue
+                return
             }
-            guard state == "paused", players.ownershipValid(player) else { continue }
+            guard state == "paused", players.ownershipValid(player) else { return }
+            // A state reply can still say "paused" after a track change.
+            // Require two complete observations of state and item. Consent
+            // to resume cannot survive a failed or inconsistent sample.
+            guard let confirmed = readState(player) else {
+                onUnconfirmedResume?()
+                return
+            }
+            guard confirmed == "paused", players.ownershipValid(player) else { return }
             // The command may complete after another recording starts. Once sent,
             // ownership is discharged even if the generation changes during the reply.
-            var sent = false
-            _ = gate.ifStopped { sent = players.resume(player); return sent }
-            if sent {
-                if observe("playing", for: player) { onObservedResume?() }
-                else { onUnconfirmedResume?() }
-            } else if !gate.operationIsStopped() { pending.append(player) }
+            var reply: Bool?
+            _ = gate.ifStopped { reply = players.resume(player); return reply == true }
+            guard let reply else { resumable.insert(player); return }
+            if reply && observe("playing", for: player) { onObservedResume?() }
             else { onUnconfirmedResume?() }
         }
-        return pending
+        return owned.filter { resumable.contains($0) }
     }
 }
 
@@ -199,19 +243,58 @@ final class MediaGate: @unchecked Sendable {
     private var active = false
     private var operation = 0
     func setOperation(_ token: Int) { lock.lock(); operation = token; lock.unlock() }
-    func start() -> Int { lock.lock(); defer { lock.unlock() }; generation += 1; active = true; return generation }
-    @discardableResult func stop() -> Int { lock.lock(); defer { lock.unlock() }; let token = active ? generation : generation - 1; if active { generation += 1; active = false }; return token }
+    // Only one preflight can be waiting on the serial session queue. Wake
+    // it on retirement without waiting for an unrelated OS permission reply.
+    private var preflight: DispatchSemaphore?
+    enum Phase { case pause, resume }
+
+    private func matches(_ phase: Phase) -> Bool {
+        switch phase {
+        case .pause: active && generation == operation
+        case .resume: !active && generation == operation + 1
+        }
+    }
+    func permits(_ phase: Phase) -> Bool { lock.withLock { matches(phase) } }
+
+    func watch(_ phase: Phase, _ signal: DispatchSemaphore) -> Bool {
+        lock.withLock {
+            guard matches(phase), preflight == nil else { return false }
+            preflight = signal
+            return true
+        }
+    }
+    func forget(_ signal: DispatchSemaphore) {
+        lock.withLock { if preflight === signal { preflight = nil } }
+    }
+    func start() -> Int {
+        lock.withLock {
+            generation += 1
+            active = true
+            preflight?.signal()
+            preflight = nil
+            return generation
+        }
+    }
+    @discardableResult func stop() -> Int {
+        lock.withLock {
+            guard active else { return generation - 1 }
+            let token = generation
+            generation += 1
+            active = false
+            preflight?.signal()
+            preflight = nil
+            return token
+        }
+    }
     func isCurrent(_ token: Int) -> Bool { lock.lock(); defer { lock.unlock() }; return active && generation == token }
     func operationIsActive() -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        return active && generation == operation
+        permits(.pause)
     }
     func ifActive(_ action: () -> Bool) -> Bool {
         operationIsActive() && action()
     }
     func operationIsStopped() -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        return !active && generation == operation + 1
+        permits(.resume)
     }
     func ifStopped(_ action: () -> Bool) -> Bool {
         guard operationIsStopped() else { return false }

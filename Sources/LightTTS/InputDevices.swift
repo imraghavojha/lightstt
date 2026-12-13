@@ -21,8 +21,12 @@ extension InputDeviceDescriptor {
     /// Physical and user-facing virtual inputs, without the private aggregate devices
     /// Core Audio creates for voice processing or default-device routing.
     static var available: [InputDevice] {
+        inputs(among: AudioSettings.enumerateDevices() ?? [])
+    }
+
+    static func inputs(among devices: [AudioDeviceID]) -> [InputDevice] {
         var seen = Set<String>()
-        return AudioSettings.deviceIDs.compactMap { device in
+        return devices.compactMap { device in
             guard isInput(device), isAlive(device),
                   let input = describe(device), seen.insert(input.id).inserted else { return nil }
             return input
@@ -77,8 +81,9 @@ extension InputDeviceDescriptor {
     static func resolve(_ deviceUID: String) throws -> RouteIdentity {
         guard let device = AudioSettings.device(for: deviceUID, scope: kAudioDevicePropertyScopeInput),
               let route = RouteIdentity(selection: deviceUID, device: device, uid: uid(of: device)),
-              isInput(device), isAlive(device)
+              isAlive(device)
         else { throw SpeechError.audio("The selected microphone is unavailable.") }
+        guard isInput(device) else { throw CaptureServiceError.awaitingInputStream }
         return route
     }
 
@@ -114,19 +119,11 @@ extension InputDeviceDescriptor {
     private var refreshing = false
     private var pending = false
 
-    private init() {
-        for selector in [kAudioHardwarePropertyDefaultInputDevice, kAudioHardwarePropertyDevices] {
-            var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-            let status = AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main) { [weak self] _, _ in
-                Task { @MainActor in self?.refresh() }
-            }
-            if status != noErr {
-                unobserved = true
-                Diagnostics.shared.record(.routeWatchUnavailable)
-            }
-        }
-        refresh()
+    private lazy var reader = InputInventoryReader { [weak self] in
+        Task { @MainActor in self?.refresh() }
     }
+
+    private init() { refresh() }
 
     func choices(for selected: String) -> [InputDevice] {
         inventory.choices(for: selected)
@@ -142,11 +139,10 @@ extension InputDeviceDescriptor {
         Task {
             repeat {
                 pending = false
-                let result = await Task.detached(priority: .utility) {
-                    InputInventory(available: InputDevice.available, systemDefault: InputDevice.systemDefault)
-                }.value
+                let result = await reader.read()
                 guard !pending else { continue }
-                if inventory != result { inventory = result }
+                unobserved = result.unobserved
+                if let update = result.inventory, inventory != update { inventory = update }
             } while pending
             refreshing = false
         }

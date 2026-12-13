@@ -11,6 +11,17 @@ public struct RecordingSegment: Codable, Hashable, Sendable {
 }
 
 public enum AudioProcessing {
+    private static let silentInput =
+        "Microphone input is silent: check the selected mic / input volume."
+
+    public static func recordingError(samples: PCM16k, duration: TimeInterval, pushToTalk: Bool)
+        -> String?
+    {
+        recordingError(
+            empty: samples.isEmpty, silent: samples.isSilent, duration: duration,
+            pushToTalk: pushToTalk)
+    }
+
     public static func recordingError(samples: [Float], duration: TimeInterval, pushToTalk: Bool)
         -> String?
     {
@@ -24,11 +35,19 @@ public enum AudioProcessing {
     )
         -> String?
     {
-        if samples.isEmpty {
+        recordingError(
+            empty: samples.isEmpty, silent: samples.allSatisfy { $0 == 0 },
+            duration: duration, pushToTalk: pushToTalk)
+    }
+
+    private static func recordingError(
+        empty: Bool, silent: Bool, duration: TimeInterval, pushToTalk: Bool
+    ) -> String? {
+        if empty {
             return "Microphone delivered no audio. Check the selected input and microphone access."
         }
-        if samples.allSatisfy({ $0 == 0 }) {
-            return "Microphone input is silent: check the selected mic / input volume."
+        if silent {
+            return silentInput
         }
         if duration < 0.5 {
             return pushToTalk
@@ -45,14 +64,65 @@ public enum AudioProcessing {
         guard !samples.isEmpty, bins > 0 else {
             return []
         }
-        return (0..<bins).map { bin in
-            let start = bin * samples.count / bins
-            let end = max(start + 1, (bin + 1) * samples.count / bins)
-            guard start < samples.count else {
-                return 0
+        var result = [Float](repeating: 0, count: bins)
+        powers(
+            samples, count: bins,
+            range: { bin in
+                let start = bin * samples.count / bins
+                let end = max(start + 1, (bin + 1) * samples.count / bins)
+                return start..<end
             }
-            let slice = samples[start..<min(end, samples.count)]
-            return min(1, sqrt(slice.reduce(Float.zero) { $0 + $1 * $1 } / Float(slice.count)) * 8)
+        ) { index, _, power in
+            result[index] = min(1, sqrt(power) * 8)
+        }
+        return result
+    }
+
+    /// A sum of squares is an ordered Float reduction. Process *independent*
+    /// windows together so each one keeps the same rounding, thresholds and
+    /// gain used by older recordings, including a short final window.
+    private static func powers(
+        _ input: UnsafeBufferPointer<Float>, count: Int, range: (Int) -> Range<Int>,
+        visit: (Int, Range<Int>, Float) -> Void
+    ) {
+        func emit(_ slot: Int, _ span: Range<Int>, _ n: Int, _ partial: Float) {
+            var sum = partial
+            for i in (span.lowerBound + n)..<span.upperBound {
+                let v = input[i]
+                sum += v * v
+            }
+            visit(slot, span, sum / Float(span.count))
+        }
+        var slot = 0
+        while slot + 4 <= count {
+            let a = range(slot)
+            let b = range(slot + 1)
+            let c = range(slot + 2)
+            let d = range(slot + 3)
+            let n = min(a.count, b.count, c.count, d.count)
+            var p: Float = 0
+            var q: Float = 0
+            var r: Float = 0
+            var s: Float = 0
+            for i in 0..<n {
+                let x = input[a.lowerBound + i]
+                let y = input[b.lowerBound + i]
+                let z = input[c.lowerBound + i]
+                let w = input[d.lowerBound + i]
+                p += x * x
+                q += y * y
+                r += z * z
+                s += w * w
+            }
+            emit(slot, a, n, p)
+            emit(slot + 1, b, n, q)
+            emit(slot + 2, c, n, r)
+            emit(slot + 3, d, n, s)
+            slot += 4
+        }
+        while slot < count {
+            emit(slot, range(slot), 0, 0)
+            slot += 1
         }
     }
     /// Merge overlapping padded speech frames in sample coordinates. History
@@ -62,13 +132,15 @@ public enum AudioProcessing {
         let padding = 10 * size
         var ranges = [Range<Int>]()
         var current: Range<Int>?
-        for start in stride(from: 0, to: samples.count, by: size) {
-            let end = min(start + size, samples.count)
-            let energy =
-                samples[start..<end].reduce(Float.zero) { $0 + $1 * $1 } / Float(end - start)
-            guard energy > 0.0001 else { continue }
-            let lower = max(0, start - padding)
-            let upper = min(samples.count, end + padding)
+        powers(
+            samples, count: (samples.count + size - 1) / size,
+            range: {
+                ($0 * size)..<min(($0 + 1) * size, samples.count)
+            }
+        ) { _, span, energy in
+            guard energy > 0.0001 else { return }
+            let lower = max(0, span.lowerBound - padding)
+            let upper = min(samples.count, span.upperBound + padding)
             if let span = current, lower <= span.upperBound {
                 current = span.lowerBound..<upper
             } else {
@@ -117,18 +189,83 @@ public enum AudioProcessing {
         } else {
             result = Array(samples)
         }
-        if normalize && !result.isEmpty {
-            let frameSize = 16_000
-            for start in stride(from: 0, to: result.count, by: frameSize) {
-                let end = min(start + frameSize, result.count)
-                let rms = sqrt(
-                    result[start..<end].reduce(Float.zero) { $0 + $1 * $1 } / Float(end - start))
-                let gain = min(4, 0.12 / max(rms, 0.01))
-                for index in start..<end {
-                    result[index] = max(-1, min(1, result[index] * gain))
+        if normalize { applyGain(&result) }
+        return result
+    }
+
+    private static func applyGain(_ result: inout [Float]) {
+        let frameSize = 16_000
+        result.withUnsafeMutableBufferPointer { output in
+            let count = output.count
+            powers(
+                UnsafeBufferPointer(output), count: (count + frameSize - 1) / frameSize,
+                range: {
+                    ($0 * frameSize)..<min(($0 + 1) * frameSize, count)
+                }
+            ) { _, span, power in
+                let gain = min(4, 0.12 / max(sqrt(power), 0.01))
+                for index in span {
+                    output[index] = max(-1, min(1, output[index] * gain))
                 }
             }
         }
-        return result
+    }
+
+    /// Retain the original recording through the transfer. Never duplicate a
+    /// long take just to present edited samples to the inference client.
+    public static func prepare(
+        _ source: PCM16k, removeSilence: Bool, normalize: Bool
+    ) -> PCM16k {
+        guard (removeSilence || normalize), !source.isEmpty else { return source }
+        if source.isZeroFilled { return removeSilence ? PCM16k(samples: []) : source }
+        let ranges = removeSilence ? source.withSamples(speechRanges) : [0..<source.count]
+        let count = ranges.reduce(0) { $0 + $1.count }
+        if count == 0 { return PCM16k(samples: []) }
+        if !normalize, count == source.count { return source }
+        return PCM16k(edited: Edit(source, ranges: ranges, count: count, normalize: normalize))
+    }
+
+    private final class Edit: PCMChunks {
+        let source: PCM16k
+        let ranges: [Range<Int>]
+        let count: Int
+        let normalize: Bool
+
+        init(_ source: PCM16k, ranges: [Range<Int>], count: Int, normalize: Bool) {
+            self.source = source
+            self.ranges = ranges
+            self.count = count
+            self.normalize = normalize
+        }
+        func read(_ accept: (UnsafeBufferPointer<Float>) throws -> Void) rethrows {
+            try source.withSamples { input in
+                if !normalize {
+                    for range in ranges { try accept(UnsafeBufferPointer(rebasing: input[range])) }
+                    return
+                }
+                // Gain uses one-second windows AFTER removing silence. Keep
+                // a partial window across cuts and leave the final window unpadded.
+                let capacity = 4 * PCM16k.sampleRate
+                var batch = [Float]()
+                batch.reserveCapacity(min(capacity, count))
+                for range in ranges {
+                    var offset = range.lowerBound
+                    while offset < range.upperBound {
+                        let end = min(range.upperBound, offset + capacity - batch.count)
+                        batch.append(contentsOf: input[offset..<end])
+                        offset = end
+                        if batch.count == capacity {
+                            applyGain(&batch)
+                            try batch.withUnsafeBufferPointer(accept)
+                            batch.removeAll(keepingCapacity: true)
+                        }
+                    }
+                }
+                if !batch.isEmpty {
+                    applyGain(&batch)
+                    try batch.withUnsafeBufferPointer(accept)
+                }
+            }
+        }
     }
 }

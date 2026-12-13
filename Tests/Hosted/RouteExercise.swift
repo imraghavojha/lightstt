@@ -73,6 +73,36 @@ enum RouteExercise {
         }
         check(false, line: line)
     }
+    private final class Token: @unchecked Sendable {
+        @inline(never) func called() { withExtendedLifetime(self) {} }
+    }
+    private final class Witness {
+        weak var retained: Token?
+    }
+
+    /// Drop real observers before a route changes. A successful Remove
+    /// status alone failed to prevent retention with a rebridged block.
+    private static func subscriptions(_ pin: String) async {
+        let queue = DispatchQueue(label: "test.route")
+        var group: [Witness] = []
+        for i in 0..<200 {
+            let id = i.isMultiple(of: 2) ? "" : pin
+            guard let route = try? InputDevice.resolve(id) else {
+                check(false)
+                return
+            }
+            let ticket = Token()
+            let witness = Witness()
+            witness.retained = ticket
+            let owner = RouteMonitor(route: route, queue: queue) { ticket.called() }
+            check(owner.confirmedCount == (route.followsDefault ? 5 : 4))
+            group.append(witness)
+            withExtendedLifetime(owner) {}
+        }
+        await wait { group.allSatisfy { $0.retained == nil } }
+        evidence("retired", [group.count, group.filter { $0.retained != nil }.count])
+    }
+
     static func run(_ app: AppController, menu: MenuBarController) async {
         let env = ProcessInfo.processInfo.environment
         check(env["GITHUB_ACTIONS"] == "true" && env["RUNNER_ENVIRONMENT"] == "github-hosted")
@@ -93,6 +123,7 @@ enum RouteExercise {
             check(false)
             return
         }
+        await subscriptions(initial.id)
         let keys = [""] + inputs.map(\.id)
         let choices = Set(keys)
         await wait { Set(InputCatalogue.shared.choices(for: "").map(\.id)) == choices }

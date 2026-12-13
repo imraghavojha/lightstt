@@ -31,7 +31,7 @@ extension AppController {
     if 'private var retired' in (src/hal).read_text():
         edit(hal,'                retired = true','''                retired = true
                 defer {
-                    CaptureStress.shared.stopped(Self.readUInt(unit,kAudioOutputUnitProperty_IsRunning) == 0)
+                    CaptureStress.shared.stopped(verifiedStopped)
                 }''')
     sys.exit()
 def prop(name):
