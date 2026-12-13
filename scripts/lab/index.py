@@ -1,9 +1,9 @@
 import json, select, subprocess, statistics
 from resources import sample, report
-modes = ['stock', 'previous', 'verified']
-for size,repeats,trials in [(10,3,60),(100,4,40),(500,4,90),(500,100,36),(500,-100,36),(500,0,65)]:
-    for n,mode in enumerate(modes+modes[1:]+modes[::-1]+modes[:0:-1]):
-        p=subprocess.Popen(['./previous' if mode == 'previous' else './study',mode,str(size),str(repeats),str(trials)],stdin=subprocess.PIPE,stdout=subprocess.PIPE)
+modes = ['stock', 'verified']
+for size,repeats,trials in [(10,3,60),(100,4,40),(500,4,40),(500,100,12),(500,-100,12)]:
+    for n,mode in enumerate(modes+modes[::-1]):
+        p=subprocess.Popen(['./study',mode,str(size),str(repeats),str(trials)],stdin=subprocess.PIPE,stdout=subprocess.PIPE)
         try:
             def line():
                 assert select.select([p.stdout],[],[],90)[0]

@@ -27,17 +27,14 @@ final class HistoryIndex {
             // transcription may differ in the exact UTF-8 the user received.
             func exact(_ lhs: String?, _ rhs: String?) -> Bool {
                 guard let lhs, let rhs else { return lhs == nil && rhs == nil }
-                // withUTF8 obtains a contiguous view even when the optional
-                // storage API would fall back to a byte-by-byte iterator.
-                var left = lhs
-                var right = rhs
-                return left.withUTF8 { a in
-                    right.withUTF8 { b in
-                        a.count == b.count
-                            && (a.isEmpty || a.baseAddress == b.baseAddress
-                                || memcmp(a.baseAddress!, b.baseAddress!, a.count) == 0)
-                    }
+                let contiguous = lhs.utf8.withContiguousStorageIfAvailable { left in
+                    rhs.utf8.withContiguousStorageIfAvailable { right in
+                        left.count == right.count
+                            && (left.isEmpty || left.baseAddress == right.baseAddress
+                                || memcmp(left.baseAddress!, right.baseAddress!, left.count) == 0)
+                    } ?? lhs.utf8.elementsEqual(rhs.utf8)
                 }
+                return contiguous ?? lhs.utf8.elementsEqual(rhs.utf8)
             }
             return entry == value && exact(entry.text, value.text)
                 && exact(entry.modelName, value.modelName)

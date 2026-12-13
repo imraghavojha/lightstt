@@ -13,6 +13,8 @@ afconvert "$tmp/regression.aiff" "$tmp/regression.wav" -f WAVE -d LEI16@16000 -c
 result=0
 for name in main candidate; do
     if [[ "$name" == candidate ]]; then
+        git archive HEAD Package.swift | tar -x -C "$src"
+        python3 scripts/lab/check_manifest.py HEAD "$src"
         cmp Package.swift "$src/Package.swift"
         cmp Package.resolved "$src/Package.resolved"
         mv "$src/Sources" "$tmp/baseline-sources"

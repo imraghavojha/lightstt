@@ -267,6 +267,23 @@ extension PasteObservationTests {
 }
 
 extension PasteObservationTests {
+    // Run the simulated editor on its own clock. Darwin can coalesce a
+    // 110 ms Thread.sleep to >250 ms. Such a reply MUST fail to authorize
+    // Return. The hosted receipt-clock experiment retains the sleep control.
+    private static func reply(after milliseconds: Int) {
+        let start = DispatchTime.now()
+        let earliest = start + .milliseconds(milliseconds)
+        let ready = DispatchSemaphore(value: 0)
+        let response = DispatchSource.makeTimerSource(
+            flags: .strict, queue: .global(qos: .userInitiated))
+        response.setEventHandler { ready.signal() }
+        response.schedule(deadline: earliest)
+        response.activate()
+        defer { response.cancel() }
+        XCTAssertEqual(ready.wait(timeout: start + .seconds(2)), .success)
+        XCTAssertGreaterThanOrEqual(DispatchTime.now(), earliest)
+    }
+
     @MainActor
     func testReturnBudgetIncludesTheActualCostOfTheExactRead() async {
         let recorder = Recorder()
@@ -279,7 +296,7 @@ extension PasteObservationTests {
         proof.observe(changed: { true }) { _ in
             _ = recorder.next()
             if DispatchTime.now() < start + .milliseconds(355) { return .unchanged }
-            Thread.sleep(forTimeInterval: 0.110)
+            Self.reply(after: 120)
             return .observed
         }
         let allowed = await ticket.confirmedReturnDeadline()
@@ -293,6 +310,29 @@ extension PasteObservationTests {
 }
 
 extension PasteObservationTests {
+    @MainActor
+    func testExpensiveExactReadAfterDeadlineStillConfirmsButCannotSend() async {
+        let recorder = Recorder()
+        let proof = PasteObservation(duration: .milliseconds(2400)) { recorder.record($0) }
+        let start = DispatchTime.now()
+        let ticket = SubmissionReceipt()
+        ticket.submit(observing: proof)
+        proof.observe(changed: { true }) { _ in
+            _ = recorder.next()
+            if DispatchTime.now() < start + .milliseconds(355) { return .unchanged }
+            Self.reply(after: 205)
+            return .observed
+        }
+        let allowed = await ticket.confirmedReturnDeadline()
+        XCTAssertNil(allowed)
+        let observed = await ticket.observedPaste()
+        XCTAssertTrue(observed)
+        XCTAssertEqual(recorder.results, [true])
+        XCTAssertLessThanOrEqual(recorder.calls, 4)
+        let again = await ticket.confirmedReturnDeadline()
+        XCTAssertNil(again)
+    }
+
     @MainActor
     func testEarlyReservationPreservesLateButTimelyInsertion() async {
         let recorder = Recorder()
@@ -382,5 +422,31 @@ extension PasteObservationTests {
         }
         XCTAssertNil(released)
         XCTAssertNil(owner.takeForRestore(expectedCount: 4, currentCount: 4))
+    }
+}
+
+extension PasteObservationTests {
+    func testPasteWithoutAXRangeProtectsOnlyItsOwnRevision() {
+        let ownership = PasteRestoration<String>()
+        func unwantedClipboardAccess() -> Int {
+            XCTFail("Unexpected IPC before any pending read")
+            return 0
+        }
+        XCTAssertNil(ownership.remaining(for: unwantedClipboardAccess()))
+        let start = DispatchTime(uptimeNanoseconds: 10_000_000_000)
+        for rollback in [false, true] {
+            for change in 1...200 {
+                ownership.published(count: change, original: "before", restore: rollback)
+                ownership.protectUnobserved(count: change, posted: start)
+                XCTAssertNil(ownership.remaining(for: change + 1, now: start))
+                XCTAssertEqual(ownership.remaining(for: change, now: start), 1_500_000_000)
+                XCTAssertEqual(
+                    ownership.remaining(for: change, now: start + .milliseconds(1100)), 400_000_000)
+                XCTAssertNil(ownership.remaining(for: change, now: start + .milliseconds(1500)))
+                XCTAssertNil(ownership.remaining(for: change, now: start + .seconds(2)))
+                XCTAssertEqual(ownership.claim(currentCount: change), rollback ? "before" : nil)
+                XCTAssertNil(ownership.remaining(for: change, now: start))
+            }
+        }
     }
 }

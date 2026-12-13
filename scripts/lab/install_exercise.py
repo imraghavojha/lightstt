@@ -33,8 +33,11 @@ extend('AppController.swift', '''extension AppController {
     var exerciseWarming: String? { modelSession.engine.snapshot.warming?.modelID }
     var exerciseLoaded: String? { modelSession.engine.snapshot.loaded?.modelID }
 }''')
-extend('Views/MenuBar/MenuBarController.swift', '''extension MenuBarController {
+extend('Views/Settings/SettingsWindowPresenter.swift', '''extension SettingsWindowPresenter {
     var exerciseWindow: NSWindow? { window }
+}''')
+extend('Views/MenuBar/MenuBarController.swift', '''extension MenuBarController {
+    var exerciseWindow: NSWindow? { settings.exerciseWindow }
     func exerciseMenu() -> NSMenu {
         menuNeedsUpdate(menu)
         return menu

@@ -40,7 +40,16 @@ enum PickerExercise {
         check(!prefs.bool(forKey: "increaseMicVolume"))
         let clipboard = NSPasteboard.general.changeCount
         let items = controller.history.count
-        await wait { InputCatalogue.shared.choices(for: "").count >= 3 }
+        #if PICKER_SIGNALS
+            let signals = [0, 4, 1, 3, 2, 1, 4, 0, 3, 0, 2, 4]
+            let identifiers = (0..<5).map { "org.lighttts.ci.signal." + String($0) }
+            await wait {
+                let devices = InputCatalogue.shared.choices(for: "").map(\.id)
+                return devices.count == 8 && identifiers.allSatisfy { devices.contains($0) }
+            }
+        #else
+            await wait { InputCatalogue.shared.choices(for: "").count >= 3 }
+        #endif
         let choices = InputCatalogue.shared.choices(for: "")
         check(
             choices[0].id.isEmpty && choices[1].id == InputDevice.systemDefault?.id
@@ -79,7 +88,13 @@ enum PickerExercise {
         }
         defer { for watch in watches { center.removeObserver(watch) } }
         var previous = 0
-        for selection in [1, 2, 0, 2, 1, 0, 1, 0, 2, 0, 2, 1] {
+        #if PICKER_SIGNALS
+            let routeIndices = identifiers.map { uid in choices.firstIndex { $0.id == uid }! }
+            let selections = signals.map { routeIndices[$0] }
+        #else
+            let selections = [1, 2, 0, 2, 1, 0, 1, 0, 2, 0, 2, 1]
+        #endif
+        for (round, selection) in selections.enumerated() {
             await wait { NSApp.isActive && NSApp.keyWindow?.isVisible == true }
             assertCheck(previous)
             emit(1, selection, previous)
@@ -90,14 +105,28 @@ enum PickerExercise {
                 let route = AudioSettings.device(
                     for: choices[selection].id, scope: kAudioDevicePropertyScopeInput)
             else { exit(5) }
+            #if PICKER_SIGNALS
+                let source = signals[round]
+                SignalWitness.shared.arm(source)
+                let silence = source == 4
+                let next = routeIndices[(source + 2) % 5]
+            #else
+                let silence = true
+                let next = (selection + 1) % 3
+            #endif
+            let expected: InputHealth.Signal = silence ? .silent : .receiving
             controller.start()
-            await wait { controller.activeSignal == .silent || controller.state == "error" }
+            await wait { controller.activeSignal == expected || controller.state == "error" }
             check(controller.state == "recording" && controller.recordingPanelVisible)
-            check(controller.activeDevice == route && controller.activeSignal == .silent)
-            check(controller.inputStatus?.contains("Silent samples") == true)
-            emit(2, selection)
+            check(controller.activeDevice == route && controller.activeSignal == expected)
+            let headline = silence ? "Silent samples" : "Receiving audio"
+            check(controller.inputStatus?.contains(headline) == true)
+            #if PICKER_SIGNALS
+                check(SignalWitness.shared.device == route)
+                check(InputDevice.uid(of: route) == identifiers[source])
+            #endif
+            emit(2, selection, silence ? 0 : 1)
             await ready()
-            let next = (selection + 1) % 3
             let live = menu.pickerItems()
             guard
                 let i = live.items.firstIndex(where: {
@@ -106,15 +135,29 @@ enum PickerExercise {
             else { exit(6) }
             live.performActionForItem(at: i)
             assertCheck(next)
-            check(controller.activeDevice == route && controller.activeSignal == .silent)
+            check(controller.activeDevice == route && controller.activeSignal == expected)
             emit(3, next, selection)
             await ready()
-            check(controller.activeDevice == route && controller.activeSignal == .silent)
+            check(controller.activeDevice == route && controller.activeSignal == expected)
+            #if PICKER_SIGNALS
+                // Allow time for at least three independent frequency windows.
+                try! await Task.sleep(nanoseconds: 900_000_000)
+                check(controller.activeDevice == route && controller.activeSignal == expected)
+            #endif
             controller.cancel()
             await wait {
                 controller.activeDevice == nil && controller.state == "idle"
                     && !controller.recordingPanelVisible
             }
+            #if PICKER_SIGNALS
+                await wait { !SignalWitness.shared.measurements.isEmpty }
+                let evidence = SignalWitness.shared.measurements
+                print("LAB picker.samples", evidence)
+                fflush(stdout)
+                check(
+                    evidence.count == 10 && evidence[0] == source && evidence[8] == 1
+                        && evidence[9] == 0)
+            #endif
             previous = next
         }
         check(controller.history.count == items && NSPasteboard.general.changeCount == clipboard)

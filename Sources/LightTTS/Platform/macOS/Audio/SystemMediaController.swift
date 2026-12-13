@@ -5,29 +5,39 @@ import LightTTSRuntime
 /// the duration of the pause claim, including a rapid hand-off between recordings.
 final class SystemMediaController: MediaControlling {
     private let gate: MediaGate
-    private var direct: PlayerMediaController?
+    private var direct: IndependentPlayers?
     private var remote: RemotePlayback?
 
-    init(gate: MediaGate) { self.gate = gate }
+    private let trace: PlaybackTrace
+    init(gate: MediaGate, trace: PlaybackTrace) {
+        self.gate = gate
+        self.trace = trace
+    }
 
-    private func supportedPlayers() -> PlayerMediaController {
+    private func supportedPlayers() -> IndependentPlayers {
         if let direct { return direct }
-        let controller = PlayerMediaController(players: SystemPlayerController(), gate: gate) {
-            Thread.sleep(forTimeInterval: 0.05)
+        let group = IndependentPlayers(running: AutomationPlayers.runningBundles) {
+            [gate, trace] bundle in
+            let controller = PlayerMediaController(
+                players: SystemPlayerController(trace: trace, only: bundle), gate: gate
+            ) {
+                Thread.sleep(forTimeInterval: 0.05)
+            }
+            controller.onPermissionIssue = trace.permission
+            controller.onObservedPause = { [trace] in trace.record(.pauseObserved) }
+            controller.onUnconfirmedResume = { [trace] in trace.record(.resumeUnconfirmed) }
+            controller.onObservedResume = { [trace] in trace.record(.resumeObserved) }
+            return controller
         }
-        controller.onObservedPause = { Diagnostics.shared.record(.pauseObserved) }
-        controller.onUnconfirmedResume = { Diagnostics.shared.record(.resumeUnconfirmed) }
-        controller.onObservedResume = { Diagnostics.shared.record(.resumeObserved) }
-        direct = controller
-        return controller
+        direct = group
+        return group
     }
 
     private func systemPlayer() -> RemotePlayback {
         if let remote { return remote }
         let controller = RemotePlayback(
             client: SystemNowPlaying(), gate: gate, update: { Thread.sleep(forTimeInterval: 0.06) }
-        ) { outcome in
-            let log = Diagnostics.shared
+        ) { [log = trace] outcome in
             switch outcome {
             case .idle: log.record(.playbackIdle)
             case .paused: log.record(.pauseObserved)
@@ -53,7 +63,7 @@ final class SystemMediaController: MediaControlling {
         }
         guard gate.operationIsActive() else { return [] }
         if !directFailed && OutputActivity.snapshot() == .idle {
-            Diagnostics.shared.record(.playbackIdle)
+            trace.record(.playbackIdle)
             return []
         }
         let result = try systemPlayer().pausePlaying()

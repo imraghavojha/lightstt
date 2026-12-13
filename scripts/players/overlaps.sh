@@ -5,5 +5,5 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 ulimit -c 0
 swiftc -O -parse-as-library Sources/LightTTS/MediaPauseSession.swift \
-    scripts/players/Overlaps.swift -o "$tmp/players"
+    Sources/LightTTS/Playback/PlayerPermission.swift Tests/ScriptedPlayers/ImmediatePlayer.swift scripts/players/Overlaps.swift -o "$tmp/players"
 "$tmp/players" "$@"
