@@ -112,7 +112,7 @@ final class HistoryIndex {
         guard damaged || switching || file == absentOnLoad else { return false }
         var info = stat()
         if lstat(file.path, &info) != 0 {
-            if errno == ENOENT && !damaged { return false }
+            if errno == ENOENT { return false }
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
         guard info.st_mode & S_IFMT == S_IFREG else { throw CocoaError(.fileWriteInvalidFileName) }

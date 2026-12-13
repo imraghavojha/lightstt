@@ -34,7 +34,8 @@ extension ConfigurationPageView {
             }
             PageRule()
             ConfigurationApplicationRow(
-                title: "Hold shift to auto-send after paste", help: "Send Return when Shift is held"
+                title: "Hold shift to auto-send after paste",
+                help: "Send Return only when the focused app confirms the pasted text"
             ) {
                 Toggle("", isOn: $sendOnShift).labelsHidden().toggleStyle(
                     ReferenceSwitchStyle(label: "Hold shift to auto-send after paste"))

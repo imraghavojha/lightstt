@@ -330,7 +330,7 @@ import SwiftUI
                     .downloadFinished, .init(model.id), attempt: Diagnostics.outsideTake)
             } catch is CancellationError {
                 Diagnostics.shared.trace(.downloadCancelled, attempt: Diagnostics.outsideTake)
-                message = "Download canceled. You can resume it."
+                message = "Download canceled. Choose Download to try again."
             } catch {
                 Diagnostics.shared.trace(.downloadFailed, attempt: Diagnostics.outsideTake)
                 message = error.localizedDescription

@@ -3,7 +3,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 CONFIG="${LIGHTTTS_BUILD_CONFIGURATION:-release}"
 # Disposable hosted builds pass Swift test flags or a measurement object here.
-if (( $# > 0 )); then [[ ${LIGHTTTS_TEST_ADHOC:-0} == 1 && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]; fi
+if (( $# > 0 )) && [[ ${LIGHTTTS_TEST_ADHOC:-0} != 1 || ${RUNNER_ENVIRONMENT:-} != github-hosted ]]; then
+    echo "Extra build flags are supported only for ad hoc builds on GitHub-hosted runners." >&2
+    exit 64
+fi
 swift build -c "$CONFIG" "$@"
 BIN="$(swift build -c "$CONFIG" --show-bin-path)"
 APP="${LIGHTTTS_APP_OUTPUT:-$PWD/build/LightTTS.app}"

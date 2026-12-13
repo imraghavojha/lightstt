@@ -11,7 +11,7 @@ final class HistoryLibrary {
         Diagnostics.shared.record(.historyFailed)
         self?.warning = "Some old audio files could not be removed. Check the Library folder."
     }
-    private let fixedFolder: URL?
+    private var fixedFolder: URL?
     private let models: ModelSession
     private let recording: () -> Bool
     private let report: (String) -> Void
@@ -217,7 +217,7 @@ final class HistoryLibrary {
         let destination = destination.standardizedFileURL.resolvingSymlinksInPath()
         guard source != destination else { return }
         guard !closed, !loading, !recording(), migration == nil, pending == 0,
-            reprocessingID == nil, !retrying, !needsRetry
+            reprocessingID == nil, !retrying
         else {
             throw NSError(
                 domain: "LightTTS", code: 2,
@@ -246,7 +246,13 @@ final class HistoryLibrary {
             switch result {
             case .success:
                 Diagnostics.shared.trace(.historyMoved, attempt: Diagnostics.outsideTake)
-                UserDefaults.standard.set(destination.path, forKey: "historyFolder")
+                // After the copy, the serial archive still owns unsaved PCM.
+                // Retry it in the new folder along with the in-memory index.
+                if self.fixedFolder != nil {
+                    self.fixedFolder = destination
+                } else {
+                    UserDefaults.standard.set(destination.path, forKey: "historyFolder")
+                }
                 self.save()
             case .failure(let error):
                 Diagnostics.shared.trace(.historyMoveFailed, attempt: Diagnostics.outsideTake)

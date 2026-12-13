@@ -145,3 +145,51 @@ extension HistoryRetryTests {
         XCTAssertEqual(try fm.contentsOfDirectory(atPath: base.path), ["previous"])
     }
 }
+
+extension HistoryRetryTests {
+    func testMissingDamagedFileNoLongerBlocksSaves() throws {
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("history.json")
+        let index = HistoryIndex()
+        index.preserveBeforeWriting(file)
+        let entry = HistoryEntry(text: "new", date: Date())
+        try index.save([entry], to: file)
+        XCTAssertEqual(
+            try JSONDecoder().decode([HistoryEntry].self, from: Data(contentsOf: file)), [entry])
+    }
+
+    func testChangeFolderRetriesUnsavedAudioAndMetadata() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        let source = root.appendingPathComponent("old", isDirectory: true)
+        let destination = root.appendingPathComponent("new", isDirectory: true)
+        try fm.createDirectory(at: destination, withIntermediateDirectories: true)
+        try Data().write(to: source.deletingLastPathComponent().appendingPathComponent("old"))
+        let models = ModelSession(library: ModelLibrary(), onFailure: { _ in XCTFail() })
+        defer { models.shutdown() }
+        let library = HistoryLibrary(
+            models: models, recording: { false }, report: { XCTFail($0) },
+            changed: {}, fixedFolder: source)
+        library.install([])
+        let audio: [Float] = [0, 0.125, -0.25]
+        let entry = HistoryEntry(text: "unsaved", date: Date())
+        library.commit(entry, samples: audio)
+        await library.flush()
+        XCTAssertTrue(library.needsRetry)
+        try fm.removeItem(at: source)
+        try fm.createDirectory(at: source, withIntermediateDirectories: true)
+        try library.changeFolder(destination)
+        await library.flush()
+        XCTAssertFalse(library.needsRetry)
+        XCTAssertEqual(
+            library.url.deletingLastPathComponent().path, destination.resolvingSymlinksInPath().path
+        )
+        let saved = try JSONDecoder().decode(
+            [HistoryEntry].self, from: Data(contentsOf: library.url))
+        XCTAssertEqual(saved.map(\.id), [entry.id])
+        XCTAssertEqual(try AudioFileReader.read(XCTUnwrap(library.audioURL(saved[0]))), audio)
+    }
+}
