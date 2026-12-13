@@ -86,21 +86,29 @@ public final class RecordingLifecycle {
         }
     }
 
+    /// A synchronous observer can stop the same take or start a new one.
+    /// The return value authorizes the caller's *next* effect, such as
+    /// starting a device. Announcing the transition alone cannot grant it.
+    private func notifyCurrent(_ id: Int) -> Bool {
+        let expected = stage
+        let stamp = revision
+        changed(phase)
+        return generation == id && stage == expected && revision == stamp
+    }
+
     public func begin(trigger: RecordingTrigger = .toggle, autoPaste: Bool = true) -> Int? {
         guard let id = session.begin() else { return nil }
         intent = (trigger, autoPaste)
         openedAt = nil
         replace(.opening)
-        changed(phase)
-        return id
+        return notifyCurrent(id) ? id : nil
     }
 
     public func opened(_ id: Int) -> Bool {
         guard session.advance(.recording, for: id) else { return false }
         openedAt = (clock.wallTime, clock.monotonicTime)
         replace(nil)
-        changed(phase)
-        return true
+        return notifyCurrent(id)
     }
 
     public func drain(_ id: Int, fault: InputSession.Failure? = nil) -> Bool {
@@ -110,8 +118,7 @@ public final class RecordingLifecycle {
         case .disconnected: replace(.disconnected)
         default: replace(.draining)
         }
-        changed(phase)
-        return true
+        return notifyCurrent(id)
     }
 
     public func transcribe(_ id: Int) -> Bool {
@@ -126,8 +133,7 @@ public final class RecordingLifecycle {
         guard deadline == .transcribing, next == .loading || next == .processing,
             session.advance(next, for: id)
         else { return false }
-        changed(phase)
-        return true
+        return notifyCurrent(id)
     }
 
     public func claimDelivery(for id: Int) -> Bool {
@@ -143,8 +149,7 @@ public final class RecordingLifecycle {
             session.advance(.done, for: id)
         else { return false }
         replace(copied ? .copied : .confirmation)
-        changed(phase)
-        return true
+        return notifyCurrent(id)
     }
 
     public func invalidate(failed: Bool = false) {

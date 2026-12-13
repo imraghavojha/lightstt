@@ -6,6 +6,10 @@ import sys
 root = Path(sys.argv[1])
 files = [Path(name) for name in sys.argv[2:]]
 changes = [
+    ('LiveCapture.swift', 'if recording(id) { observe(.ready) }',
+     'observe(.ready)', 'event for a replaced recording'),
+    ('RecordingLifecycle.swift', 'return generation == id && stage == expected && revision == stamp',
+     'return true', 'late authorization'),
     ('StoppedTake.swift', 'guard !retired, !saved else', 'guard !retired else',
      'lost or duplicate history'),
     ('TakeProcessor.swift', 'let saved = take.retire(recover: recover)',
