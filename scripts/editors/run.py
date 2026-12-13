@@ -48,6 +48,10 @@ def publish(*args):
                 challenged.append(values)
             if kind == b"EVIDENCE":
                 signals.append(values)
+    if os.getenv("EDITOR_MISS"):
+        n = out.stderr.splitlines().count(b"FAULT injected")
+        report("injected", [n])
+        assert n == 4
     report("publisher", [out.returncode])
     if "--challenge" in args:
         assert challenged == [[int(args[1]), 0, 1]], "Return decision missing or incorrect"

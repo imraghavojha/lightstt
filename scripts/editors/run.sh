@@ -9,6 +9,10 @@ if [[ ${EDITOR_TRACE:-0} == 1 ]]; then
     focus="$tmp/FocusTarget.swift"
     python3 "$root/instrument.py" "$focus"
 fi
+if [[ -n ${EDITOR_MISS:-} ]]; then
+    python3 "$root/fault.py" "$focus" "$tmp/Fault.swift" "$EDITOR_MISS"
+    focus="$tmp/Fault.swift"
+fi
 swiftc -O -parse-as-library -module-name LightTTSRuntime -emit-module -emit-library   $(find Sources/LightTTSRuntime -name '*.swift')   -emit-module-path "$tmp/LightTTSRuntime.swiftmodule" -o "$tmp/libLightTTSRuntime.dylib"
 swiftc -O -parse-as-library -L "$tmp" -I "$tmp" -lLightTTSRuntime -Xlinker -rpath -Xlinker "$tmp"   Sources/LightTTS/Platform/macOS/Insertion/*.swift "$focus"   "$root/Fixtures.swift" "$root/Publisher.swift" -o "$tmp/Publisher"
 cd "$tmp"

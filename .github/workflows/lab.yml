@@ -621,3 +621,20 @@ jobs:
         with:
           persist-credentials: false
       - run: EDITOR_TRACE=1 EDITOR_REPEATS=22 scripts/editors/run.sh textedit
+  focus-readback:
+    if: contains(github.event.head_commit.message, '[focus-readback]')
+    strategy:
+      fail-fast: false
+      matrix:
+        loss: [role, element]
+    env:
+      EDITOR_MISS: ${{ matrix.loss }}
+    runs-on: macos-26
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/editors/run.sh textedit
+      - if: always()
+        run: scripts/lab/focus-changes.sh

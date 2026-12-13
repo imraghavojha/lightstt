@@ -60,6 +60,9 @@ if os.environ.get("TARGET_RACE") == "1":
         record("FocusTarget.swift",anchor,expr)
     record("Insertion/AccessibilityReadback.swift","received = true",'fputs("STAGE received \\(DispatchTime.now().uptimeNanoseconds)\\n", stderr); ')
 PATCH
+if [[ -n ${EDITOR_MISS:-} ]]; then
+    python3 "$root/scripts/editors/fault.py" "$tmp/FocusTarget.swift" "$tmp/FocusTarget.swift" "$EDITOR_MISS"
+fi
 swiftc -O -parse-as-library -L "$tmp" -I "$tmp" -lLightTTSRuntime -Xlinker -rpath -Xlinker "$tmp" \
     "$tmp"/Insertion/*.swift "$tmp/FocusTarget.swift" \
     Tests/Hosted/FocusChanges.swift -o "$tmp/Publisher"
@@ -88,7 +91,7 @@ fi
 cd "$tmp"
 PYTHONPATH="$root/scripts/lab" VIRTUAL_RUNNER=yes python3 - <<'PY'
 from receiver import Receiver
-import re,subprocess,tempfile
+import os,re,subprocess,tempfile
 from pathlib import Path
 log=tempfile.TemporaryFile()
 def start(*args):
@@ -130,6 +133,11 @@ try:
     for p in (a,b):
         p.process.stdin.write(bytes([255]))
         assert p.process.wait(timeout=10)==0
+    if os.environ.get("EDITOR_MISS"):
+        log.seek(0)
+        n=log.read().count(b"FAULT injected")
+        print("LAB focus.injected",n)
+        assert n==96
     assert count==[6]*16
     print("LAB focus.verified",count)
 finally:
