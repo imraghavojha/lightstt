@@ -1,1 +1,1 @@
-model-rotations,source-audit,live-cost,block-capture,block-equivalence,trace-live,live-audio,focus-changes,raw-continuity,delivery,fullscreen,trace-witness,packet-sample,picker-signals
+full
