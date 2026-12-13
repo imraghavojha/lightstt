@@ -11,8 +11,8 @@ changes = [
     ('MediaPauseSession.swift', 'guard ownership[player]?.stage == .paused else { return false }',
      'if ownership[player]?.stage == nil { return true }', 'unowned Play after premature notification'),
 
-    ('RecordingTriggerRouter.swift', 'mouseDownTime = nil\n            mouseSession = nil',
-     'if mouseDownTime != nil { return }\n            mouseSession = nil', 'oracle lifecycle'),
+    ('RecordingTriggerRouter.swift', 'mouse = nil\n            let pressedAt',
+     'if mouse != nil { return }\n            let pressedAt', 'oracle lifecycle'),
     ('RecordingLifecycle.swift', ', self.revision == token else', ' else', 'retired opening timer fired'),
     ('RecordingLifecycle.swift', 'case .delivering: return 8', 'case .delivering: return 330', 'unbounded insertion'),
     ('RecordingLifecycle.swift', 'clock.monotonicTime - openedAt.uptime', 'clock.wallTime.timeIntervalSince(openedAt.wall)', 'wall clock changed take'),

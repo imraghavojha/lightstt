@@ -29,9 +29,10 @@ private final class Simulation: RecordingActions, RuntimeScheduling, FocusCaptur
     {
         fatalError("Unexpected scheduled work")
     }
-    func start(trigger: RecordingTrigger) {
+    @discardableResult func start(trigger: RecordingTrigger) -> SessionID? {
         guard session.begin() != nil else { fatalError("overlapping start") }
         starts += 1
+        return session.snapshot.sessionID
     }
     func stop() {
         precondition(session.advance(.processing, for: session.generation))

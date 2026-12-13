@@ -61,7 +61,7 @@ private final class Fakes: RecordingControlling, CaptureServicing,
             $0.finish()
         }
     }
-    func start(trigger: RecordingTrigger) {}
+    func start(trigger: RecordingTrigger) -> SessionID? { nil }
     func stop() {}
     func cancel() {}
     func dismissResult() {}

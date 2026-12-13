@@ -116,9 +116,11 @@ private final class Subject: RecordingActions, TranscriptClipboard, FocusCapturi
     }
     var snapshot: RecordingSnapshot { session.snapshot }
 
-    func start(trigger: RecordingTrigger) {
+    @discardableResult func start(trigger: RecordingTrigger) -> SessionID? {
         prior = session.generation
-        if session.begin() != nil { starts += 1 }
+        guard session.begin() != nil else { return nil }
+        starts += 1
+        return session.snapshot.sessionID
     }
     func stop() {
         if session.advance(.processing, for: session.generation) { stops += 1 }

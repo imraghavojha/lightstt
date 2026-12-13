@@ -53,14 +53,14 @@ final class Journey: RecordingActions {
             retire(failed: true)
         }
     }
-    func start(trigger: RecordingTrigger) {
+    @discardableResult func start(trigger: RecordingTrigger) -> SessionID? {
         Check.require(trigger == plan.trigger, "wrong shortcut")
         guard
             let id = lifecycle.begin(
                 trigger: trigger, autoPaste: plan.method != 0 || plan.fault == .cancelFocus)
         else {
             Check.require(false, "start blocked")
-            return
+            return nil
         }
         started += 1
         service.select(plan.configuration)
@@ -79,6 +79,7 @@ final class Journey: RecordingActions {
             Check.require(self.lifecycle.generation == id, "stale input")
             self.observe(event, id: id)
         }
+        return SessionID(generation: UInt64(id))
     }
     func observe(_ event: LiveCapture.Event, id: Int) {
         switch event {

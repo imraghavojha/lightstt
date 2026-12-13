@@ -181,8 +181,8 @@ import Darwin
         if down { if state == "recording" { LaunchTrace.mark("hotkey-stop") }; toggleRecording() }
     }
     func toggleRecording() { router.handle(.toggle) }
-    func start(trigger: RecordingTrigger = .toggle) {
-        guard !quitting, state == "idle" || state == "done", historyMigration == nil else { return }
+    @discardableResult func start(trigger: RecordingTrigger = .toggle) -> SessionID? {
+        guard !quitting, state == "idle" || state == "done", historyMigration == nil else { return nil }
         guard recordings.canAcceptRecording else {
             if recordings.needsRetry {
                 recordings.retry()
@@ -190,11 +190,16 @@ import Darwin
             } else {
                 fail("History is still saving. Try recording again in a moment.")
             }
-            return
+            return nil
         }
         copiedToClipboard = false
         let autoPaste = UserDefaults.standard.object(forKey: "autoPaste") as? Bool ?? true
-        guard let current = session.begin(trigger: trigger, autoPaste: autoPaste) else { return }
+        guard let current = session.begin(trigger: trigger, autoPaste: autoPaste) else { return nil }
+        openInput(current)
+        return SessionID(generation: UInt64(current))
+    }
+
+    private func openInput(_ current: Int) {
         recordings.playback.stop()
         Diagnostics.shared.record(.start)
         LaunchTrace.mark("recording-start-request")

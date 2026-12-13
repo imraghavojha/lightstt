@@ -5,9 +5,18 @@ public final class RecordingTriggerRouter {
     private weak var owner: (any RecordingActions)?
     private let scheduler: any RuntimeScheduling
     private let diagnostics: Diagnostics?
-    private var pushSession: SessionID?
-    private var mouseSession: SessionID?
-    private var mouseDownTime: TimeInterval?
+    // Install the contact before asking for a recording. Keep only its
+    // returned ID, never whichever session happens to be current afterward.
+    // A nested release marks this same contact and can then drop the slot.
+    private final class Press {
+        let down: TimeInterval
+        var session: SessionID?
+        var finishRequested = false
+
+        init(at time: TimeInterval) { down = time }
+    }
+    private var push: Press?
+    private var mouse: Press?
 
     public init(
         recording: any RecordingActions, scheduler: any RuntimeScheduling,
@@ -34,44 +43,53 @@ public final class RecordingTriggerRouter {
         case .pushDown:
             if case .error = recording.snapshot.phase { recording.cancel() }
             if [.idle, .done].contains(recording.snapshot.phase) {
-                recording.start(trigger: .pushToTalk)
-                pushSession = recording.snapshot.sessionID
+                let press = Press(at: scheduler.monotonicTime)
+                push = press
+                press.session = recording.start(trigger: .pushToTalk)
+                if press.finishRequested { finishOwned(press.session) }
             }
         case .pushUp:
-            finishOwned(pushSession)
-            pushSession = nil
+            let press = push
+            push = nil
+            release(press)
         case .mouseDown:
             // A cancelled or failed take may never receive its physical mouse-up.
             // Suppress repeats only while that same take still owns the press.
-            if let mouseSession, mouseDownTime != nil,
+            if let mouseSession = mouse?.session,
                 mouseSession == recording.snapshot.sessionID,
                 [.starting, .recording].contains(recording.snapshot.phase)
             {
                 return
             }
-            mouseDownTime = nil
-            mouseSession = nil
+            mouse = nil
+            let pressedAt = scheduler.monotonicTime
             if case .error = recording.snapshot.phase { recording.cancel() }
             if [.idle, .done].contains(recording.snapshot.phase) {
-                recording.start(trigger: .mouse)
-                mouseSession = recording.snapshot.sessionID
-                if mouseSession != nil { mouseDownTime = scheduler.monotonicTime }
+                let press = Press(at: pressedAt)
+                mouse = press
+                press.session = recording.start(trigger: .mouse)
+                if press.finishRequested { finishOwned(press.session) }
             } else if case .recording = recording.snapshot.phase {
-                mouseSession = nil
                 recording.stop()
             }
         case .mouseUp:
-            if let down = mouseDownTime, scheduler.monotonicTime - down >= 0.3 {
-                finishOwned(mouseSession)
+            let press = mouse
+            mouse = nil
+            if let press, scheduler.monotonicTime >= press.down + 0.3 {
+                release(press)
             }
-            mouseSession = nil
-            mouseDownTime = nil
         case .cancel:
             switch recording.snapshot.phase {
             case .starting, .recording, .processing, .done, .error: recording.cancel()
             default: break
             }
         }
+    }
+
+    private func release(_ press: Press?) {
+        guard let press else { return }
+        press.finishRequested = true
+        finishOwned(press.session)
     }
 
     private func finishOwned(_ session: SessionID?) {

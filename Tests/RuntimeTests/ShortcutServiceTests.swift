@@ -32,9 +32,10 @@ private final class EditingRecording: RecordingControlling {
     var snapshot = RecordingSnapshot(phase: .idle, sessionID: nil, startDate: nil, message: nil)
     var stops = 0
     func snapshots() -> AsyncStream<RecordingSnapshot> { AsyncStream { $0.finish() } }
-    func start(trigger: RecordingTrigger) {
+    @discardableResult func start(trigger: RecordingTrigger) -> SessionID? {
         snapshot = RecordingSnapshot(
             phase: .recording, sessionID: SessionID(generation: 1), startDate: nil, message: nil)
+        return snapshot.sessionID
     }
     func stop() {
         stops += 1
