@@ -44,9 +44,7 @@ def prepare(root, kind, options):
     if "LEVELS" in options:
         guarded = (app / "Platform/macOS/Audio/SystemVolume.swift").read_text()
         assert (
-            guarded.count(
-                'uid == "org.lighttts.ci.signal.4" && InputDevice.systemDefault?.id != uid'
-            )
+            guarded.count('uid == "org.lighttts.ci.signal.4" && InputDevice.systemDefault?.id != uid')
             == 1
         )
     parse(root)
@@ -120,9 +118,7 @@ def check():
             [sys.executable, "scripts/lab/prepare_clipboard.py", board], check=True, timeout=30
         )
         prepared = (board / "ClipboardSession.swift").read_text()
-        assert (
-            "board.pasteboardItems" not in prepared and prepared.count("ClipboardRace.items") == 2
-        )
+        assert "board.pasteboardItems" not in prepared and prepared.count("ClipboardRace.items") == 2
         subprocess.run(
             [
                 "swiftc",
@@ -160,12 +156,26 @@ def check():
         parse(root)
         for scratch in [routes, root]:
             app = scratch / "Sources/LightTTS"
-            assert (
-                "await AVCaptureDevice.requestAccess"
-                not in (app / "AppController.swift").read_text()
-            )
+            assert "await AVCaptureDevice.requestAccess" not in (app / "AppController.swift").read_text()
             monitor = (app / "Platform/macOS/Capture/RouteMonitor.swift").read_text()
             assert "LTHALObservation(" in monitor
+
+        for signals in ("0", "1"):
+            picker = copy(latest)
+            subprocess.run(
+                [sys.executable, "scripts/picker/control.py", picker],
+                env=dict(os.environ, PICKER_SIGNALS=signals),
+                check=True,
+                timeout=30,
+            )
+            code = picker / "Sources/LightTTS"
+            assert (
+                "await AVCaptureDevice.requestAccess" not in (code / "AppController.swift").read_text()
+            )
+            observed = "SignalWitness.shared.opened(unit)" in (code / "AudioCapture.swift").read_text()
+            assert observed == (signals == "1") == (code / "SignalWitness.swift").exists()
+            assert observed == (code / "Signature.swift").exists()
+            parse(picker)
 
         for script in ["install_exercise.py", "observe.py"]:
             root = copy(latest)
@@ -178,9 +188,7 @@ def check():
             parse(root)
         for sources, marker in ((prior, "legacy-finished"), (latest, "clipboard-verified")):
             root = copy(sources)
-            subprocess.run(
-                [sys.executable, "scripts/measure/observe.py", root], check=True, timeout=30
-            )
+            subprocess.run([sys.executable, "scripts/measure/observe.py", root], check=True, timeout=30)
             text = (root / "Sources/LightTTS/AppController.swift").read_text()
             assert '"text-inserted"' not in text and text.count(f'"{marker}"') == 1
             assert ('"delivery-finished"' in text) == (sources == latest)

@@ -590,3 +590,22 @@ jobs:
       - run: SOAK_HEAP=1 LIGHTTTS_SOAK=extended scripts/virtual/speech.sh
       - if: always()
         run: python3 scripts/lab/model.py
+  picker-signals:
+    if: contains(github.event.head_commit.message, '[picker-signals]')
+    runs-on: macos-26
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: scripts/virtual/fixture.sh
+      - run: PICKER_SIGNALS=1 scripts/picker/run.sh
+  repeated-capture:
+    if: contains(github.event.head_commit.message, '[repeat-capture]')
+    runs-on: macos-26
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: HAL_EXTENDED=1 scripts/lab/hal-growth.sh

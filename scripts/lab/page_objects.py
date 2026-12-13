@@ -1,5 +1,6 @@
 """Only emit aggregate counters, fixed classes and anonymous in-process groups."""
 
+from collections import Counter
 import ctypes as c
 from functools import lru_cache
 
@@ -104,7 +105,11 @@ def scan(pid, info):
     )
     previous.clear()
     previous.update(groups)
-    if info[0] in (13, 14, 0) or info[1] in (100, 700, 1100, 1500):
+    if (
+        info[0] in (13, 14, 0)
+        or info[1] in (100, 700, 1100, 1500)
+        or (len(info) == 2 and 3 <= info[0] <= 10 and info[1] in (0, 1000))
+    ):
         result = subprocess.run(["/usr/bin/leaks", str(pid)], capture_output=True, timeout=20)
         found = re.findall(rb"(\d+) leaks? for (\d+) total leaked bytes", result.stdout)
         out = result.stdout.decode(errors="ignore")
@@ -118,3 +123,7 @@ def scan(pid, info):
                 [list(map(int, pair)) for pair in found],
             ],
         )
+    observed = Counter()
+    for n, _, word in groups.values():
+        observed[word] += n
+    return observed
