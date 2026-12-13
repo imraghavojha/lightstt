@@ -30,8 +30,8 @@ import AVFoundation
         return bad
     }
     enum Supply { case reused, distinct, scrubbed }
-    static func run(_ hz: Int, _ channels: Int, _ pattern: [Int], _ silent: Bool, _ kind: Supply)
-        -> ([Int], [Float])
+    static func run(_ hz: Int, _ channels: Int, _ pattern: [Int], _ signal: Int, _ kind: Supply)
+        -> ([Int], [Float], [Int])
     {
         let format = AVAudioFormat(
             standardFormatWithSampleRate: Double(hz), channels: UInt32(channels))!
@@ -51,6 +51,7 @@ import AVFoundation
         var pcm = [Float]()
         var offset = 0
         var packet = 0
+        var meter = [Int]()
         while offset < hz * 2 {
             let n = min(pattern[packet % pattern.count], hz * 2 - offset)
             let buffer: AVAudioPCMBuffer
@@ -63,10 +64,18 @@ import AVFoundation
             let planes = buffer.floatChannelData!
             buffer.frameLength = UInt32(n)
             for i in 0..<n {
-                planes[0][i] = silent ? 0 : amplitude(((offset + i) * marks) / (hz * 2))
+                let jitter = Float(((offset + i) * 37) % 311 - 155) / 8192
+                let value = amplitude(((offset + i) * marks) / (hz * 2))
+                switch signal {
+                case 0: planes[0][i] = value
+                case 1: planes[0][i] = 0
+                default: planes[0][i] = 0.25 * (value + jitter)
+                }
             }
             for c in 1..<channels { planes[c].update(from: planes[0], count: n) }
-            _ = offer(buffer, &pcm)
+            let level = offer(buffer, &pcm)
+            meter.append(level.map { Int($0.bitPattern) } ?? -1)
+            meter.append(pcm.count)
             if kind == .scrubbed {
                 for c in 0..<channels { planes[c].update(repeating: 0.9, count: n) }
             }
@@ -81,39 +90,25 @@ import AVFoundation
         precondition(pcm == receipt && late == nil)
         return (
             [
-                pcm.count - total, faults(pcm, silent: silent),
+                pcm.count - total, faults(pcm, silent: signal == 1),
                 (frozen?.failed ?? stream!.failed) ? 1 : 0, packet,
                 total - before,
-            ], pcm
+            ], pcm, meter
         )
     }
-    static func diff(_ first: [Float], _ second: [Float]) -> [Int] {
-        var start = -1
-        var end = -1
-        var errors = 0
-        for i in 0..<min(first.count, second.count)
-        where first[i].bitPattern != second[i].bitPattern {
-            if start < 0 { start = i }
-            end = i
-            errors += 1
-        }
-        return [start, end, errors, first.count - second.count]
-    }
-    static func trial(_ hz: Int, _ channels: Int, _ pattern: [Int], _ silent: Bool) -> [Int] {
-        let (stats, used) = run(hz, channels, pattern, silent, .reused)
-        let (reference, fresh) = run(hz, channels, pattern, silent, .distinct)
-        let (poisoned, invalidated) = run(hz, channels, pattern, silent, .scrubbed)
-        let errors =
-            stats.prefix(3).contains { $0 != 0 } || reference != stats || poisoned != stats
-            || used != fresh || fresh != invalidated
-        if errors {
-            let coords = [hz, channels, pattern[0], silent ? 1 : 0]
-            print(
-                "LAB drain.distinct",
-                coords + stats + reference + poisoned + diff(fresh, used) + diff(fresh, invalidated)
-            )
-        }
-        return stats + [errors ? 1 : 0]
+    static func trial(_ hz: Int, _ channels: Int, _ pattern: [Int], _ signal: Int) -> [Int] {
+        let (stats, used, ticks) = run(hz, channels, pattern, signal, .reused)
+        let (reference, fresh, frozen) = run(hz, channels, pattern, signal, .distinct)
+        let (poisoned, invalidated, last) = run(hz, channels, pattern, signal, .scrubbed)
+        let checks = [
+            reference.prefix(3).contains { $0 != 0 },
+            stats.prefix(3).contains { $0 != 0 } || poisoned.prefix(3).contains { $0 != 0 },
+            !used.elementsEqual(fresh, by: { $0.bitPattern == $1.bitPattern }),
+            !invalidated.elementsEqual(fresh, by: { $0.bitPattern == $1.bitPattern }),
+            ticks != frozen || last != frozen,
+            reference != stats || poisoned != stats,
+        ]
+        return checks.map { $0 ? 1 : 0 }
     }
     static func main() {
         let proof = (0..<total).map { amplitude($0 / span) }
@@ -128,7 +123,7 @@ import AVFoundation
                 Array(proof.dropLast(span)) + Array(proof.suffix(span)).map { -$0 }, silent: false)
                 == 1)
         precondition(faults(proof, silent: true) > 0)
-        let patterns = [
+        var patterns = [
             [80], [128], [512], [1023], [1024], [1025], [2048], [4096], [4800], [16384], [1536],
             [3072], [4095], [7680], [960], [2113], [2880], [1408],
             [1, 5, 7, 3, 80, 131, 191, 647, 1, 1037, 17, 807, 11, 13],
@@ -139,32 +134,47 @@ import AVFoundation
             ],
             [32768, 1025, 16383, 4851, 7, 8, 96, 1],
         ]
+        var seed: UInt64 = 4321
+        for _ in 0..<10 {
+            var varied = [Int]()
+            for _ in 0..<72 {
+                seed = seed &* 6364136223846793005 &+ 1
+                varied.append(Int((seed >> 17) % 8179) + 1)
+            }
+            patterns.append(varied)
+        }
         var failed = 0
+        var sums = [Int](repeating: 0, count: 6)
         var done = 0
         for rate in [
             8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000, 64000, 88200, 96000,
             176400, 192000,
         ] {
             var errors = 0
-            var worst = 0
+            var block = [Int](repeating: 0, count: 6)
             for channels in [1, 2] {
                 for (i, pattern) in patterns.enumerated() {
-                    for silent in [false, true] {
-                        let row = autoreleasepool { trial(rate, channels, pattern, silent) }
+                    for signal in 0...2 {
+                        let row = autoreleasepool { trial(rate, channels, pattern, signal) }
                         done += 1
-                        worst = max(worst, abs(row[4]))
-                        if row.last == 1 {
+                        for i in row.indices {
+                            block[i] += row[i]
+                            sums[i] += row[i]
+                        }
+                        if row.contains(1) {
                             errors += 1
-                            print("LAB drain.fault", [rate, channels, i, silent ? 1 : 0] + row)
+                            if errors <= 2 {
+                                print("LAB drain.fault", [rate, channels, i, signal] + row)
+                            }
                         }
                     }
                 }
             }
             failed += errors
-            print("LAB drain.rate", [rate, patterns.count * 4, errors, worst])
+            print("LAB drain.rate", [rate, patterns.count * 6, errors] + block)
             fflush(stdout)
         }
-        print("LAB drain.all", [done, failed])
+        print("LAB drain.all", [done, failed] + sums)
         if failed > 0 { exit(1) }
     }
 }
