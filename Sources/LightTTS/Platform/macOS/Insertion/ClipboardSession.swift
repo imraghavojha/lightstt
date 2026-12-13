@@ -81,11 +81,15 @@ final class ClipboardSession: TranscriptClipboard {
             let types = item.types
             guard !types.isEmpty else { throw FocusError.clipboardUnavailable }
             return try types.map { type in
-                return try autoreleasepool {
-                    guard let data = item.data(forType: type) else {
+                try autoreleasepool {
+                    guard
+                        let data = item.perform(
+                            #selector(NSPasteboardItem.data(forType:)), with: type.rawValue)?
+                            .takeUnretainedValue() as? NSData
+                    else {
                         throw FocusError.clipboardUnavailable
                     }
-                    return (type, data)
+                    return (type, Data(referencing: data))
                 }
             }
         }

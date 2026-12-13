@@ -12,7 +12,7 @@ for arm in 0 1; do
     if [[ $arm == 0 ]]; then
         # Incumbent implementation, fixed independently of any experiment branch.
         if [[ ${1:-} == --stages || ${1:-} == --pool ]]; then
-            git cat-file blob bfd6da5640267d0b65ac8d72c34f276b59f8e229 > "$tmp/source"
+            git cat-file blob e344edd15f3c08917bc3c2c4e45ed850e4ef410d > "$tmp/source"
         else
             git cat-file blob 9d2e610c454499fb1b134a6b4f39c0068a90ec93 > "$tmp/source"
         fi
