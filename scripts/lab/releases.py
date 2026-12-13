@@ -438,8 +438,20 @@ if external:
     initial=sample(receiver.pid)
     report('endpoint', 'Command-V into separate AppKit receiver')
     try:
-        experiment()
-        assert receiver.count==(24+50+1)*len(names)
+        if os.getenv("LAB_WITNESS") == "1":
+            assert names == ["twin", "candidate"] and os.environ["LAB_DIAGNOSTICS"] == "1"
+            for name in names:
+                app = App(name)
+                try:
+                    app.take()
+                    app.take("brief")
+                    app.unload()
+                finally:
+                    app.quit()
+            assert receiver.count == 4
+        else:
+            experiment()
+            assert receiver.count==(24+50+1)*len(names)
         report('receiver.totals',[receiver.count,delta(initial,sample(receiver.pid))])
         receiver.close()
     finally:

@@ -61,7 +61,8 @@ def manifest(names):
         digest.update(data)
     manifest = Path(__file__).with_name("parakeet-v3.sha256")
     return dict(
-        version=5,
+        version=6,
+        variants={name: Path(name + ".variant").read_text().strip() for name in names},
         helper_policy={name: Path(name + ".policy").read_text().strip() for name in names},
         close=os.environ["LAB_CLOSE"] == "true",
         order=names,
@@ -82,7 +83,13 @@ def validate_manifest(record, names):
     def digest(value, size):
         require(isinstance(value, str) and re.fullmatch(r"[a-f0-9]{%d}" % size, value))
 
-    require(type(record["version"]) is int and record["version"] in (3, 4, 5))
+    require(type(record["version"]) is int and record["version"] in (3, 4, 5, 6))
+    if record["version"] == 6:
+        require(set(record["variants"]) == set(names))
+        for name, variant in record["variants"].items():
+            require(variant == "Standard" or (name == "candidate" and variant == "Diagnostics"))
+    else:
+        require("variants" not in record)
     require(
         record.get("helper_policy")
         == {name: ("uncached" if name in {"candidate", "twin"} else "inherited") for name in names}
@@ -118,6 +125,8 @@ def compare_manifests(records):
     seen = set()
     jobs = {}
     for row in records:
+        if row.get("variants") != records[0].get("variants"):
+            raise ValueError("mismatched release variants")
         if any(
             row[key] != records[0][key]
             for key in ("version", "sources", "input", "model", "close", "helper_policy")

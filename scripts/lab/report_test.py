@@ -25,7 +25,13 @@ class Verification(unittest.TestCase):
             with self.assertRaises((ValueError, KeyError)):
                 report.validate(d)
 
-        if self.data.get("manifest", {}).get("version") == 5:
+        version = self.data.get("manifest", {}).get("version")
+        if version == 6:
+            edit(lambda d: d["manifest"].pop("variants"))
+            edit(lambda d: d["manifest"]["variants"].update(candidate="none"))
+            edit(lambda d: d["manifest"]["variants"].update({self.base: "Diagnostics"}))
+            edit(lambda d: d["manifest"].update(version=5))
+        if version in (5, 6):
             edit(lambda d: d.pop("calibration"))
             edit(lambda d: d["calibration"][-1].__setitem__(2, 0))
             edit(lambda d: d["manifest"].update(version=4))
@@ -81,6 +87,12 @@ class Verification(unittest.TestCase):
             validate_manifest(dict(record, version=4), first["order"])
             validate_manifest(dict(record, version=5), first["order"])
         compare_manifests([first, second])
+        a = dict(first, version=6, variants=dict(main="Standard", candidate="Standard"))
+        b = dict(second, version=6, variants=dict(main="Standard", candidate="Diagnostics"))
+        for record in [a, b]:
+            validate_manifest(record, first["order"])
+        with self.assertRaises(ValueError):
+            compare_manifests([a, b])
         with self.assertRaises(ValueError):
             validate_manifest(dict(first, sources=dict(first["sources"], main="d" * 40)), first["order"])
         with self.assertRaises(ValueError):

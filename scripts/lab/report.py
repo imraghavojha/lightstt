@@ -149,7 +149,7 @@ def validate(data):
             "stop_to_visible",
             "pipe_to_visible",
             "start_to_initial_panel"
-            if data.get("manifest", {}).get("version") in (4, 5)
+            if data.get("manifest", {}).get("version") in (4, 5, 6)
             else "start_to_popup",
             "reply_to_post",
             "post_to_display",
@@ -170,7 +170,7 @@ def validate(data):
     names = sorted(names, key=lambda n: n == "candidate")
     if "manifest" in data:
         validate_manifest(data["manifest"], names)
-        if data["manifest"]["version"] == 5:
+        if data["manifest"]["version"] in (5, 6):
             calibration.check(data["calibration"], data["units"]["cpu_ns"])
         else:
             require("calibration" not in data, "unexpected counter controls")
@@ -481,7 +481,9 @@ def main():
         require(all("manifest" in r[0] for r in pairs), "missing release provenance")
     if args.require_targets:
         require(names[0] == "main", "targets require a pinned main baseline")
-    print(f"# {names[0]} → {names[1]}\n")
+    variants = pairs[0][0].get("manifest", {}).get("variants", {})
+    title = " → ".join(f"{n} {variants[n]}" if variants else n for n in names)
+    print(f"# {title}\n")
     count = "One paired run" if len(pairs) == 1 else f"{len(pairs)} paired runs"
     print(
         f"{count} with 24 cold, 50 warm and one post-idle delivery per version. "

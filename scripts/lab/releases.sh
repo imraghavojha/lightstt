@@ -6,10 +6,15 @@ tmp=$(mktemp -d)
 base=6090f82c45e584e778ac696627fb43e2e1238eeb
 verification=886c66ec04aaa6634c20a275f1dae2ed187683f4
 previous=b2012aa8b7b4486831ee4e6dcfe49cc6db526b74
-export LAB_CLOSE=true
+export LAB_CLOSE=true LAB_DIAGNOSTICS=0
+journal="$HOME/Library/Application Support/LightTTS-Local-Traces"
+[[ ! -e "$journal" && ! -L "$journal" ]]
 case "$1" in
     confirmation) names=(main candidate); revisions=("$base" HEAD); export LAB_VISIBLE=1 LAB_CLOSE=false ;;
     default-series) names=(main candidate); revisions=("$base" HEAD); export LAB_VISIBLE=1 LAB_SERIES=2 LAB_CLOSE=false ;;
+    diagnostic-series) names=(main candidate); revisions=("$base" HEAD); export LAB_VISIBLE=1 LAB_SERIES=2 LAB_CLOSE=false LAB_DIAGNOSTICS=1 ;;
+    overhead-series) names=(twin candidate); revisions=(HEAD HEAD); export LAB_VISIBLE=1 LAB_SERIES=2 LAB_CLOSE=false LAB_DIAGNOSTICS=1 ;;
+    trace-witness) names=(twin candidate); revisions=(HEAD HEAD); export LAB_VISIBLE=1 LAB_CLOSE=false LAB_DIAGNOSTICS=1 LAB_WITNESS=1 ;;
     series) names=(main candidate); revisions=("$base" HEAD); export LAB_VISIBLE=1 LAB_SERIES=2 ;;
     flip) names=(candidate main); revisions=(HEAD "$base"); export LAB_VISIBLE=1 ;;
     watchdog) names=(candidate); revisions=(HEAD); export LAB_ORIGINAL_PACING=1 ;;
@@ -54,7 +59,23 @@ for i in "${!names[@]}"; do
     fi
     python3 scripts/lab/observe.py "$src"
     app="$tmp/$name.app"
-    LIGHTTTS_APP_OUTPUT="$app" LIGHTTTS_TEST_ADHOC=1 "$src/scripts/build-app.sh"
+    variant=Standard
+    if [[ $name == candidate && $LAB_DIAGNOSTICS == 1 ]]; then variant=Diagnostics; fi
+    echo "$variant" > "$tmp/$name.variant"
+    if [[ $name == candidate && ${names[0]} == twin ]]; then
+        # Isolate policy overhead with identical staged code, including the helper.
+        ditto "$tmp/twin.app" "$app"
+        if [[ $variant == Diagnostics ]]; then
+            /usr/libexec/PlistBuddy -c 'Add :LightTTSDiagnostics bool true' "$app/Contents/Info.plist"
+        fi
+    else
+        LIGHTTTS_APP_OUTPUT="$app" LIGHTTTS_TEST_ADHOC=1 LIGHTTTS_VARIANT="$variant" "$src/scripts/build-app.sh"
+    fi
+    if [[ $variant == Diagnostics ]]; then
+        [[ $(/usr/libexec/PlistBuddy -c 'Print :LightTTSDiagnostics' "$app/Contents/Info.plist") == true ]]
+    else
+        ! /usr/libexec/PlistBuddy -c 'Print :LightTTSDiagnostics' "$app/Contents/Info.plist" &>/dev/null || exit 1
+    fi
     if /usr/libexec/PlistBuddy -c 'Print :LightTTSRevision' "$app/Contents/Info.plist" &>/dev/null; then
         # The scratch checkout contributes dependencies only, not the packaged revision.
         /usr/libexec/PlistBuddy -c "Set :LightTTSRevision ${sha:0:12}" "$app/Contents/Info.plist"
@@ -90,11 +111,20 @@ PY
 python3 "$root/scripts/lab/fixtures.py"
 python3 -u "$root/scripts/lab/releases.py" "${names[@]}" | tee "$tmp/aggregate.log"
 files=("$tmp/aggregate.log")
-if [[ $1 == series || $1 == default-series ]]; then
+if [[ ${LAB_SERIES:-1} == 2 ]]; then
     # Reuse the signed binaries, model, controls and exact input bytes.
     # Each half has its own new receiver, apps, histories and helpers.
-    LAB_INDEX=1 python3 -u "$root/scripts/lab/releases.py" candidate main | tee "$tmp/reverse.log"
+    LAB_INDEX=1 python3 -u "$root/scripts/lab/releases.py" candidate "${names[0]}" | tee "$tmp/reverse.log"
     files+=("$tmp/reverse.log")
+fi
+if [[ $LAB_DIAGNOSTICS == 1 ]]; then
+    if [[ $1 == trace-witness ]]; then
+        node "$root/scripts/trace/witness.js" "$journal" 1 2
+        exit 0
+    fi
+    node "$root/scripts/trace/witness.js" "$journal" 48 150
+else
+    [[ ! -e "$journal" && ! -L "$journal" ]]
 fi
 if [[ ${LAB_VISIBLE:-} == 1 ]]; then
     for file in "${files[@]}"; do

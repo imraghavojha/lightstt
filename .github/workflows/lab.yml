@@ -328,6 +328,28 @@ jobs:
         run: scripts/lab/releases.sh "$SERIES"
       - if: always()
         run: python3 scripts/lab/model.py
+  trace-series:
+    if: contains(github.event.head_commit.message, '[rc-suite]') || contains(github.event.head_commit.message, '[trace-witness]')
+    runs-on: macos-26
+    timeout-minutes: 140
+    strategy:
+      fail-fast: false
+      matrix:
+        trial: ${{ fromJSON(contains(github.event.head_commit.message, '[rc-suite]') && '["diagnostic-series","overhead-series"]' || '["trace-witness"]') }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: |
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+          swift --version
+          sysctl hw.memsize hw.ncpu
+          python3 scripts/lab/model.py
+      - run: scripts/lab/releases.sh "${{ matrix.trial }}"
+      - if: always()
+        run: python3 scripts/lab/model.py
   release-confirmation:
     if: contains(github.event.head_commit.message, '[v3-confirmation]')
     runs-on: macos-26

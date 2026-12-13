@@ -372,7 +372,9 @@ import Darwin
             case .success(.noSpeech): self.dismissSilently()
             case .success(.fixture(let count)):
                 print("LIGHTTTS_TEST transcription completed, samples: \(count)")
-                self.session.delivered(current, copied: false)
+                if self.session.delivered(current, copied: false) {
+                    UserDefaults.standard.set("done", forKey: "testRecordingState")
+                }
             case .success(.completed(let outcome)):
                 LaunchTrace.mark(outcome.delivery == .copied ? "clipboard-verified" : "delivery-finished")
                 self.finishDelivery(warning: outcome.warning, copied: outcome.delivery == .copied)
