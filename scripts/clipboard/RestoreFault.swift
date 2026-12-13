@@ -8,6 +8,7 @@ import LightTTSRuntime
         case control, type, denied, write, incomplete, returned, userBefore, userAfter
     }
     static var mode = Test.control
+    static var target = kind
     static var fired = false
     static var writes = 0
     static var rejected = false
@@ -16,7 +17,7 @@ import LightTTSRuntime
     static func stage(
         _ data: Data, on item: NSPasteboardItem, for type: NSPasteboard.PasteboardType
     ) -> Bool {
-        if type == kind && (mode == .denied || (mode == .type && !fired)) {
+        if type == target && (mode == .denied || (mode == .type && !fired)) {
             fired = true
             return false
         }
@@ -92,6 +93,9 @@ import LightTTSRuntime
                         try owner.publish("fixture", allowClipboardHistory: false, capture: snap)
                     }
                     if inherited { try attempt() }
+                    // The second capture now contains our own private text.
+                    // Its pending original must survive a failure to stage that capture.
+                    target = inherited ? .string : kind
                     fired = false
                     mode = fault
                     writes = 0

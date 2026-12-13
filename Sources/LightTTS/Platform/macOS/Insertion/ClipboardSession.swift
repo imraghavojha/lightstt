@@ -11,7 +11,25 @@ final class ClipboardSession: TranscriptClipboard {
         fileprivate let count: Int
         fileprivate let original: Snapshot?
     }
-    fileprivate typealias Snapshot = [[(NSPasteboard.PasteboardType, Data)]]
+    /// Values remain the verification oracle. Build the writer before
+    /// replacing the original, including every custom or private type.
+    /// AppKit can attach a writer to a pasteboard only once.
+    fileprivate struct Snapshot {
+        typealias Item = [(NSPasteboard.PasteboardType, Data)]
+        let values: [Item]
+        let prepared: [NSPasteboardItem]
+        static func prepare(_ values: [Item]) -> [NSPasteboardItem]? {
+            var items = [NSPasteboardItem]()
+            for values in values {
+                let item = NSPasteboardItem()
+                for (type, data) in values {
+                    guard item.setData(data, forType: type) else { return nil }
+                }
+                items.append(item)
+            }
+            return items
+        }
+    }
 
     private let board: NSPasteboard
     private let restoration = PasteRestoration<Snapshot>()
@@ -59,7 +77,7 @@ final class ClipboardSession: TranscriptClipboard {
         // AppKit returns nil for a failed read and an empty array for a
         // successful read with no items. Never replace an unknown original.
         guard let items = board.pasteboardItems else { throw FocusError.clipboardUnavailable }
-        let original: Snapshot = try items.map { item in
+        let original: [Snapshot.Item] = try items.map { item in
             let types = item.types
             guard !types.isEmpty else { throw FocusError.clipboardUnavailable }
             return try types.map { type in
@@ -69,8 +87,11 @@ final class ClipboardSession: TranscriptClipboard {
                 return (type, data)
             }
         }
+        guard let prepared = Snapshot.prepare(original) ?? Snapshot.prepare(original) else {
+            throw FocusError.clipboardUnavailable
+        }
         guard count == board.changeCount else { throw FocusError.superseded }
-        return Capture(count: count, original: original)
+        return Capture(count: count, original: Snapshot(values: original, prepared: prepared))
     }
 
     func write(_ text: String, allowClipboardHistory: Bool) throws {
@@ -159,38 +180,48 @@ final class ClipboardSession: TranscriptClipboard {
     }
 
     private func restore(_ snapshot: Snapshot, expected: Int) {
-        var items = [NSPasteboardItem]()
-        for values in snapshot {
-            let item = NSPasteboardItem()
-            for (type, data) in values {
-                guard item.setData(data, forType: type) else {
-                    Diagnostics.shared.record(.clipboardConflict)
+        var revision = expected
+        for attempt in 0...1 {
+            let next = attempt == 0 ? snapshot.prepared : Snapshot.prepare(snapshot.values)
+            guard let items = next else { break }
+            guard board.changeCount == revision else {
+                Diagnostics.shared.record(.clipboardSuperseded)
+                return
+            }
+            revision = board.clearContents()
+            guard board.changeCount == revision else {
+                Diagnostics.shared.record(.clipboardSuperseded)
+                return
+            }
+            if items.isEmpty || board.writeObjects(items) {
+                if verified(snapshot, at: revision) {
+                    restored = (expected, revision)
+                    Diagnostics.shared.record(.clipboardRestored)
                     return
                 }
             }
-            items.append(item)
+            // A failed write can leave a partly populated pasteboard. Only
+            // our own revision permits a single replay of the original.
+            guard board.changeCount == revision else {
+                Diagnostics.shared.record(.clipboardSuperseded)
+                return
+            }
         }
-        guard board.changeCount == expected else {
-            Diagnostics.shared.record(.clipboardSuperseded)
-            return
+        Diagnostics.shared.record(.clipboardConflict)
+    }
+
+    private func verified(_ snapshot: Snapshot, at revision: Int) -> Bool {
+        guard board.changeCount == revision, let written = board.pasteboardItems,
+            written.count == snapshot.values.count
+        else { return false }
+        for (item, values) in zip(written, snapshot.values) {
+            for (kind, original) in values {
+                guard autoreleasepool(invoking: { item.data(forType: kind) == original }) else {
+                    return false
+                }
+            }
         }
-        let cleared = board.clearContents()
-        guard board.changeCount == cleared, items.isEmpty || board.writeObjects(items) else {
-            Diagnostics.shared.record(.clipboardConflict)
-            return
-        }
-        let count = board.changeCount
-        guard count == cleared, let written = board.pasteboardItems,
-            written.count == snapshot.count,
-            zip(written, snapshot).allSatisfy({ item, values in
-                values.allSatisfy { item.data(forType: $0.0) == $0.1 }
-            }), count == board.changeCount
-        else {
-            Diagnostics.shared.record(.clipboardConflict)
-            return
-        }
-        restored = (expected, count)
-        Diagnostics.shared.record(.clipboardRestored)
+        return board.changeCount == revision
     }
 
     func finish() async { await task?.value }
