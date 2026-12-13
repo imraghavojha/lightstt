@@ -9,7 +9,7 @@ root = Path(sys.argv[1])
 def trial(n, case):
     marker = root / f"marker-{n}"
     cmd = [str(root / "Check"), str(marker)]
-    if case not in ("ok", "reject"):
+    if case not in ("ok", "reject", "crash"):
         cmd.append("stop")
     begin = time.monotonic()
     p = subprocess.Popen(
@@ -44,7 +44,7 @@ def trial(n, case):
 samples = [
     trial(i, c)
     for i, c in enumerate(
-        ["ok", "graceful", "ignore", "reject"] + ["race", "graceful", "ok"] * 24 + ["ignore"]
+        ["ok", "graceful", "ignore", "reject", "crash"] + ["race", "graceful", "ok"] * 24 + ["ignore"]
     )
 ]
 # Child.c checks the actual inherited disposition before installing its own

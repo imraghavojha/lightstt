@@ -16,9 +16,11 @@ public enum HelperDownload {
             .deletingLastPathComponent().appendingPathComponent("LightTTSEngine")
         let file = FileManager.default.isExecutableFile(atPath: bundled.path) ? bundled : sibling
         let manifest = String(decoding: try JSONEncoder().encode(model), as: UTF8.self)
-        let process = try HelperProcess(spawn: {
-            try spawn(file, manifest: manifest, staging: staging)
-        })
+        let process = try HelperProcess(
+            role: .download,
+            spawn: {
+                try spawn(file, manifest: manifest, staging: staging)
+            })
         let ok = await withTaskCancellationHandler(
             operation: { await process.wait() }, onCancel: { process.terminate() })
         try Task.checkCancellation()
