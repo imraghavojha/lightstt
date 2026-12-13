@@ -629,3 +629,13 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - run: scripts/clipboard/cost.sh --stages
+  board-pool:
+    if: contains(github.event.head_commit.message, '[board-pool]')
+    runs-on: macos-26
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: scripts/clipboard/cost.sh --pool
