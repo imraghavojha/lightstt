@@ -108,6 +108,7 @@ final class SystemPlayerController: PlayerControlling {
     func preparePause(_ player: String) {
         // The player can change tracks without a notification while the pause
         // reply is pending. A read after the command cannot establish ownership.
+        intent.begin(player)
         tracks[player] = track(player)
     }
 
@@ -222,14 +223,13 @@ final class SystemPlayerController: PlayerControlling {
             guard let event else { return false }
             switch action {
             case .pause:
-                intent.begin(player)
+                guard intent.claimPause(player) else { return false }
                 let sent = exchange(event) != nil
                 if !sent { intent.cancel(player) }
                 return sent
             case .play:
-                guard intent.valid(player) else { return false }
                 tracks.removeValue(forKey: player)
-                intent.cancel(player)
+                guard intent.claimResume(player) else { return false }
                 trace.record(.resumeRequested)
                 return exchange(event) != nil
             }

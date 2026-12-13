@@ -206,7 +206,7 @@ enum Observe {
             if !ok { errors += 1 }
         }
         #if LOCAL_PORT
-            for trial in 0..<3 {
+            for trial in 0..<5 {
                 first.command("n")
                 let control = MediaGate()
                 let driver = IndependentPlayers(running: AutomationPlayers.runningBundles) {
@@ -218,7 +218,7 @@ enum Observe {
                 var next: Int?
                 var interrupted = 0
                 AddressLookup.interrupt = { command, intent, bundle in
-                    guard command == (trial == 0 ? "Paus" : "Play") else { return }
+                    guard command == ["Paus", "Play", "Play", "Give", "Hold"][trial] else { return }
                     interrupted += 1
                     AddressLookup.interrupt = nil
                     switch trial {
@@ -244,7 +244,7 @@ enum Observe {
                 }
                 direct.end()
                 let final = first.command("?")
-                let expected = trial == 0 ? [1, 0, 0] : [0, 1, 0]
+                let expected = trial == 0 ? [1, 0, 0] : trial == 4 ? [0, 0, 0] : [0, 1, 0]
                 let restored = trial == 1 ? [1, 1, 1] : expected
                 let ok =
                     interrupted == 1 && interim.prefix(3).elementsEqual(expected)

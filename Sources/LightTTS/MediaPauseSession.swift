@@ -1,39 +1,80 @@
 import Foundation
 
-/// Player notifications can include a queued playing update before our pause.
+/// A player can report a manual Pause during the final state lookup or
+/// a manual Play while we prepare to restore. Validate and consume the
+/// matching claim under one lock. IPC always runs outside the lock.
 final class PlayerIntentTracker: @unchecked Sendable {
+    private enum Stage { case checking, awaitingPause, paused }
+    private struct Claim {
+        var stage = Stage.checking
+        var item: Int?
+    }
     private let lock = NSLock()
-    private var ownership: [String: (awaitingPause: Bool, valid: Bool)] = [:]
-    private var items: [String: Int] = [:]
+    private var ownership: [String: Claim] = [:]
+
     func begin(_ player: String) {
-        lock.lock(); defer { lock.unlock() }
-        // A relaunched application cannot inherit the old process's pause claim.
-        if let bundle = player.split(separator: "|").first {
-            let prefix = String(bundle) + "|"
-            ownership = ownership.filter { !$0.key.hasPrefix(prefix) }
-            items = items.filter { !$0.key.hasPrefix(prefix) }
-        }
-        ownership[player] = (true, true)
-    }
-    func cancel(_ player: String) { lock.lock(); ownership.removeValue(forKey: player); items.removeValue(forKey: player); lock.unlock() }
-    func observedPause(_ player: String) {
-        lock.lock(); defer { lock.unlock() }
-        ownership[player]?.awaitingPause = false
-    }
-    func valid(_ player: String) -> Bool { lock.lock(); defer { lock.unlock() }; return ownership[player]?.valid == true && ownership[player]?.awaitingPause == false }
-    func playbackChanged(bundle: String, state: String, item: Int? = nil) {
-        lock.lock(); defer { lock.unlock() }
-        for player in ownership.keys where player.hasPrefix(bundle + "|") {
-            guard var entry = ownership[player], entry.valid else { continue }
-            if let item {
-                if let prior = items[player], prior != item { entry.valid = false }
-                items[player] = item
+        lock.withLock {
+            // A relaunched application cannot inherit the old process's claim.
+            if let bundle = player.firstIndex(of: "|") {
+                let prefix = player[...bundle]
+                ownership = ownership.filter { !$0.key.hasPrefix(prefix) }
             }
-            if entry.awaitingPause {
-                if state == "paused" { entry.awaitingPause = false }
-                else if state != "playing" { entry.valid = false }
-            } else if state != "paused" { entry.valid = false }
-            ownership[player] = entry
+            ownership[player] = Claim()
+        }
+    }
+
+    func claimPause(_ player: String) -> Bool {
+        lock.withLock {
+            guard ownership[player]?.stage == .checking else { return false }
+            ownership[player]?.stage = .awaitingPause
+            return true
+        }
+    }
+
+    func cancel(_ player: String) {
+        lock.withLock { ownership[player] = nil }
+    }
+
+    func observedPause(_ player: String) {
+        lock.withLock {
+            if ownership[player]?.stage == .awaitingPause { ownership[player]?.stage = .paused }
+        }
+    }
+
+    func valid(_ player: String) -> Bool {
+        lock.withLock { ownership[player]?.stage == .paused }
+    }
+
+    func claimResume(_ player: String) -> Bool {
+        lock.withLock {
+            guard ownership[player]?.stage == .paused else { return false }
+            ownership[player] = nil
+            return true
+        }
+    }
+
+    func playbackChanged(bundle: String, state: String, item: Int? = nil) {
+        lock.withLock {
+            let prefix = bundle + "|"
+            for player in ownership.keys where player.hasPrefix(prefix) {
+                guard var entry = ownership[player] else { continue }
+                if let item {
+                    if let prior = entry.item, prior != item {
+                        ownership[player] = nil
+                        continue
+                    }
+                    entry.item = item
+                }
+                switch (entry.stage, state) {
+                case (.checking, "playing"), (.awaitingPause, "playing"), (.paused, "paused"):
+                    break
+                case (.awaitingPause, "paused"): entry.stage = .paused
+                default:
+                    ownership[player] = nil
+                    continue
+                }
+                ownership[player] = entry
+            }
         }
     }
 }
