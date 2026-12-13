@@ -5,7 +5,17 @@ import LightTTSRuntime
 /// through its title, independently of the application's delivery status.
 @main @MainActor
 enum ChromePaste {
-    static func main() async throws {
+    static func main() {
+        let application = NSApplication.shared
+        application.setActivationPolicy(.prohibited)
+        Task { @MainActor in
+            try await run()
+            exit(0)
+        }
+        application.run()
+    }
+
+    static func run() async throws {
         guard ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted",
             AXIsProcessTrusted(), CGPreflightPostEventAccess(),
             let pid = pid_t(CommandLine.arguments[1])
@@ -32,6 +42,12 @@ enum ChromePaste {
         }
         // Chrome can expose a window title before its first navigation settles.
         try await Task.sleep(nanoseconds: 750_000_000)
+        func describe() {
+            let field = read(app, kAXFocusedUIElementAttribute)
+            let role = field.map { read($0 as! AXUIElement, kAXRoleAttribute) as? String }
+            print("Editor", title(), "role", (role ?? nil) ?? "unknown", "active", active())
+        }
+        describe()
         let board = NSPasteboard.general
         board.clearContents()
         precondition(board.setString("original", forType: .string))
@@ -42,6 +58,7 @@ enum ChromePaste {
             active()
         }
         await ClipboardSession.shared.finish()
+        describe()
         print("Chrome delivery", outcome.delivery, outcome.warning ?? "")
         print(
             "active", active(), "received", title().hasPrefix("PASS"),
