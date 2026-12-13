@@ -52,9 +52,7 @@ extension MenuBarController {
         + tag,
     )
     tag = "        try unit.start()"
-    replace(
-        "AudioCapture.swift", tag, tag + "\n        RouteCensus.shared.opened(unit,expected.device)"
-    )
+    replace("AudioCapture.swift", tag, tag + "\n        RouteCensus.shared.opened(unit,expected.device)")
     tag = "        let result = samples.take()"
     replace(
         "AudioCapture.swift",
@@ -78,7 +76,13 @@ from resources import report, rounded, sample
 from page_objects import scan
 
 assert subprocess.check_output(["sysctl", "-n", "hw.model"]).startswith(b"VirtualMac")
-expected = [[phase, i] for phase in range(4) for i in range(0, 1001, 100)]
+extended = os.getenv("HAL_EXTENDED") == "1"
+phases = range(4, 10) if extended else range(4)
+expected = [[phase, i] for phase in phases for i in range(0, 1001, 100)]
+if extended:
+    expected.append([10, 0])
+closures = []
+
 samples = []
 seen = []
 env = dict(os.environ, VIRTUAL_RUNNER="yes", LIGHTTTS_TEST_MODEL="uninstalled")
@@ -105,21 +109,31 @@ try:
         if re.fullmatch(rb"PHASE [0-9]+ [0-9]+ [0-9]+\n", line):
             p, n, count = map(int, line.split()[1:])
             assert [p, n] == expected[len(samples)] and len(seen) == len(samples) + 1
-            assert count == counts[2] == (n + (p - 1) * 1000 if p else 0)
+            target = n + (p - 4) * 1000 if extended else (n + (p - 1) * 1000 if p else 0)
+            assert count == counts[2] == target
         if re.fullmatch(rb"HEAP [0-9]+ [0-9]+ [0-9]+\n", line):
             heap = list(map(int, line.split()[1:]))
             samples.append([p, n])
             report("hal.census", [p, n, *counts, *heap, *rounded(sample(child.pid))])
-            assert (
-                subprocess.run(["pgrep", "-P", str(child.pid)], capture_output=True).returncode == 1
-            )
+            assert subprocess.run(["pgrep", "-P", str(child.pid)], capture_output=True).returncode == 1
             if n in (0, 500, 1000):
-                scan(child.pid, [p, n])
+                by_type = scan(child.pid, [p, n])
+                blocks = by_type["__NSMallocBlock__"]
+                assert blocks > 0
+                closures.append((p, n, blocks))
+                report("hal.blocks", [p, n, blocks])
                 Path("sampled").touch()
     code = child.wait(timeout=20)
     report("hal.quit", [len(samples), code])
     assert code == 0 and samples == expected
-    assert seen[-1][:4] == [2000, 1000, 3000, 0] and seen[-1][-1] > 0
+    target = [6000, 0, 6000, 0] if extended else [2000, 1000, 3000, 0]
+    assert seen[-1][:4] == target and seen[-1][-1] > 0
+    # At least one closure per capture would add 500 by the next sample.
+    # Allow unrelated, transient callbacks, also report every raw count.
+    assert len(closures) == 3 * len(phases) + int(extended)
+    for p in phases:
+        a, b = [blocks for phase, n, blocks in closures if phase == p and n > 0]
+        assert b - a < 50, ("retained blocks", p, b - a)
 finally:
     if child.poll() is None:
         child.kill()
