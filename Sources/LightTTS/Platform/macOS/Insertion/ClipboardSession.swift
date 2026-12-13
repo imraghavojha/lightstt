@@ -77,19 +77,15 @@ final class ClipboardSession: TranscriptClipboard {
         // AppKit returns nil for a failed read and an empty array for a
         // successful read with no items. Never replace an unknown original.
         guard let items = board.pasteboardItems else { throw FocusError.clipboardUnavailable }
-        let original: [Snapshot.Item] = try items.map { item in
+        let original: [Snapshot.Item] = try items.enumerated().map { index, item in
             let types = item.types
             guard !types.isEmpty else { throw FocusError.clipboardUnavailable }
             return try types.map { type in
                 try autoreleasepool {
-                    guard
-                        let data = item.perform(
-                            #selector(NSPasteboardItem.data(forType:)), with: type.rawValue)?
-                            .takeUnretainedValue() as? NSData
-                    else {
+                    guard let data = independent(board.name.rawValue, index, type.rawValue) else {
                         throw FocusError.clipboardUnavailable
                     }
-                    return (type, Data(referencing: data))
+                    return (type, data)
                 }
             }
         }
