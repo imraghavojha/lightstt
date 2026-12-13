@@ -37,6 +37,7 @@ if len(sys.argv) == 2:
         s[:idx]
         + """    override var wantsUpdateLayer: Bool { Backing.mode == 1 || Backing.mode == 2 }
     override func updateLayer() { if !wantsUpdateLayer { super.updateLayer() } }
+    var isMoving: Bool { stroke.animation(forKey: "path") != nil && stroke.path != nil }
     func verify(_ shown: Bool, _ island:Bool) {
         Backing.require(shape.superlayer != nil, 10)
         Backing.require(isIsland == island, 11)
@@ -127,6 +128,18 @@ def test(mode, render):
 
 
 failed = []
+if os.environ.get("HUD_ACTIVE") == "1":
+    for order in [[0, 2, 1], [2, 1, 0], [1, 0, 2], [2, 0, 1]]:
+        for mode in order:
+            result = subprocess.run([exe, str(mode), "2"], capture_output=True, timeout=50)
+            traces = [
+                json.loads(l) for l in result.stdout.splitlines() if re.fullmatch(rb"\[[0-9, ]+\]", l)
+            ]
+            for row in traces:
+                assert len(row) == 16
+                print("LAB backing.motion", json.dumps(row), flush=True)
+            assert result.returncode == 0 and len(traces) == 2, (mode, result.returncode)
+    sys.exit(0)
 for repeat in range(6):
     for order in [0, 1, 5, 2, 4, 3]:
         mode = (order + repeat) % 6

@@ -29,6 +29,11 @@ private func counters(_ pid: Int32, _ values: UnsafeMutablePointer<UInt64>) -> I
         Task { @MainActor in
             await pause(200)
             let popup = PopupPresenter()
+            if CommandLine.arguments[2] == "2" {
+                await animate(popup)
+                NSApp.terminate(nil)
+                return
+            }
             for id in 0..<8 {
                 iteration = id
                 let island = id == 5 || id == 6
@@ -83,6 +88,53 @@ private func counters(_ pid: Int32, _ values: UnsafeMutablePointer<UInt64>) -> I
         }
         app.run()
     }
+    /// Same level schedule and visibility transitions for every renderer.
+    /// Include driver timer cost, track deadline misses and check layer motion.
+    static func animate(_ popup: PopupPresenter) async {
+        let clock = ContinuousClock()
+        for island in [false, true] {
+            UserDefaults.standard.set(island ? "Island" : "Mini", forKey: "recordingWindow")
+            let start = measure()
+            popup.show(state: "starting", message: "", copiedToClipboard: false)
+            popup.refresh(state: "recording", message: "", copiedToClipboard: false)
+            popup.setSignal(.receiving)
+            await pause(450)
+            let ready = measure()
+            let startTime = clock.now
+            var late = 0
+            var moves = 0
+            for tick in 0..<150 {
+                let due = startTime + .milliseconds(tick * 100)
+                try! await clock.sleep(until: due)
+                if clock.now > due + .milliseconds(40) { late += 1 }
+                popup.setLevel(Float((tick * 37) % 101) * 0.01)
+                if popup.view.isMoving { moves += 1 }
+            }
+            try! await clock.sleep(until: startTime + .seconds(15))
+            let active = measure()
+            require(moves > 80, 20)
+            require(popup.visible && popup.onSpace && popup.joinsSpaces && popup.transparent, 21)
+            popup.view.verify(false, island)
+            popup.refresh(state: "processing", message: "", copiedToClipboard: false)
+            await pause(220)
+            popup.view.verify(true, island)
+            popup.refresh(state: "done", message: "", copiedToClipboard: false)
+            await pause(520)
+            popup.hide(animated: true)
+            await pause(610)
+            let end = measure()
+            require(popup.idle, 22)
+            let row = [
+                mode, island ? 1 : 0, late, moves,
+                ready[0] - start[0], active[0] - ready[0], end[0] - active[0], end[0] - start[0],
+                active[1] - ready[1], active[2] - ready[2], active[3] - ready[3],
+                start[4], active[4], end[4], end[5], end[6],
+            ]
+            print(row)
+            fflush(stdout)
+        }
+    }
+
     static func pictures(_ id: Int, _ popup: PopupPresenter) async {
         let names = ["recording", "processing", "done", "done", "error"]
         for i in names.indices {
