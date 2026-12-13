@@ -15,8 +15,8 @@ private final class Ticket: @unchecked Sendable {
 
 private let device = AudioObjectID(kAudioObjectSystemObject)
 private let destination = DispatchQueue(label: "test.listener")
-private typealias Native = @convention(block) (UInt32, UnsafePointer<AudioObjectPropertyAddress>) ->
-    Void
+private typealias Addresses = UnsafePointer<AudioObjectPropertyAddress>
+private typealias Native = @convention(block) (UInt32, Addresses) -> Void
 private let key = AudioObjectPropertyAddress(
     mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal,
     mElement: kAudioObjectPropertyElementMain)

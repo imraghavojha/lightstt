@@ -662,3 +662,15 @@ jobs:
         with:
           persist-credentials: false
       - run: FOLLOW=1 SETTINGS_MODE=passive scripts/settings/run.sh
+  receipt-clock:
+    if: contains(github.event.head_commit.message, '[receipt-clock]')
+    runs-on: macos-26
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          test "$(uname -m)" = arm64
+          swiftc -O -parse-as-library Sources/LightTTSRuntime/Insertion/PasteObservation.swift scripts/lab/ReadCost.swift -o "$RUNNER_TEMP/clock"
+          "$RUNNER_TEMP/clock"
