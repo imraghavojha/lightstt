@@ -17,6 +17,11 @@ def install(root):
         path.write_text(code.replace(before, after))
 
     replace(
+        "Platform/macOS/Capture/HALInput.swift",
+        "        var description = AudioComponentDescription(",
+        '        preconditionFailure("not the direct client")\n        var description = AudioComponentDescription(',
+    )
+    replace(
         "LightTTSApp.swift",
         "delegate?.catalogDidLoad()",
         """delegate?.catalogDidLoad()

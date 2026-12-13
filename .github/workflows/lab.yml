@@ -126,7 +126,7 @@ jobs:
           persist-credentials: false
       - run: scripts/lab/routes.sh
   live-cost:
-    if: contains(github.event.head_commit.message, '[live-cost]')
+    if: contains(github.event.head_commit.message, '[io-client]')
     runs-on: macos-26
     timeout-minutes: 25
     steps:

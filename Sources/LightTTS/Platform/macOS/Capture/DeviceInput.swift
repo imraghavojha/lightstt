@@ -8,6 +8,21 @@ import CoreAudio
 final class DeviceInput {
     private let id: AudioDeviceID
     private let registration: AudioDeviceIOProcID
+    // Benchmark only. Fail the disposable test process if the HAL cannot
+    // unregister before a C callback's retained context must be released.
+    private final class Context {
+        let id: AudioDeviceID
+        let render: (UnsafePointer<AudioBufferList>, UnsafePointer<AudioTimeStamp>) -> Void
+        init(
+            _ id: AudioDeviceID,
+            _ render: @escaping (UnsafePointer<AudioBufferList>, UnsafePointer<AudioTimeStamp>) ->
+                Void
+        ) {
+            self.id = id
+            self.render = render
+        }
+    }
+    private let context: Context
 
     private static func count(_ id: AudioDeviceID, _ scope: AudioObjectPropertyScope) -> Int? {
         var key = AudioObjectPropertyAddress(
@@ -66,14 +81,25 @@ final class DeviceInput {
     ) {
         self.id = id
         var proc: AudioDeviceIOProcID?
-        let code = AudioDeviceCreateIOProcIDWithBlock(&proc, id, nil) { _, input, time, _, _ in
-            render(input, time)
-        }
+        let target = Context(id, render)
+        context = target
+        let code = AudioDeviceCreateIOProcID(
+            id,
+            { id, _, input, time, _, _, context in
+                guard let context else { return kAudio_ParamError }
+                let client = Unmanaged<Context>.fromOpaque(context).takeUnretainedValue()
+                guard id == client.id else { return kAudio_ParamError }
+                client.render(input, time)
+                return noErr
+            }, Unmanaged.passUnretained(target).toOpaque(), &proc)
         guard code == noErr, let proc else { return nil }
         registration = proc
     }
 
-    deinit { AudioDeviceDestroyIOProcID(id, registration) }
+    deinit {
+        precondition(AudioDeviceDestroyIOProcID(id, registration) == noErr)
+        withExtendedLifetime(context) {}
+    }
 
     func start() -> OSStatus { AudioDeviceStart(id, registration) }
     func stop() -> OSStatus { AudioDeviceStop(id, registration) }
