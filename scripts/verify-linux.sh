@@ -32,6 +32,7 @@ check scripts/compare-archive.sh
 check scripts/compare-index.sh
 check scripts/storage/run.sh
 check scripts/worker.sh
+check scripts/trace/run.sh
 check scripts/model-files.sh --mutate
 check scripts/virtual/oracle.sh
 echo 'PASS all Linux checks'

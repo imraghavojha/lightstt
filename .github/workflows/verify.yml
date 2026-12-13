@@ -8,7 +8,7 @@ permissions:
 jobs:
   portable:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v6
         with:
@@ -36,6 +36,7 @@ jobs:
       - run: scripts/compare-index.sh
       - run: scripts/storage/run.sh
       - run: scripts/worker.sh
+      - run: scripts/trace/run.sh
       - run: scripts/model-files.sh --mutate
       - run: scripts/virtual/oracle.sh
       - run: Tests/LightTTSTests/run-checks.sh

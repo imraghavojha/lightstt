@@ -1,4 +1,5 @@
 import AppKit
+import LightTTSRuntime
 import AVFoundation
 import ApplicationServices
 import Foundation
@@ -52,15 +53,21 @@ import Foundation
         }
     }
     func catalogDidLoad() {
+        Diagnostics.shared.trace(.modelCatalogReady, attempt: Diagnostics.outsideTake)
         catalogReady = true
         writeReadyMarker()
     }
+    func applicationWillTerminate(_ notification: Notification) {
+        if LocalTracing.diagnosticBuild { LocalTracing.shared.stop(shutdown: true) }
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard !terminating else { return .terminateLater }
         terminating = true
         controller.beginQuit()
         Task {
             let quit = await controller.resolveQuit(onFailure: unsavedDecision)
+            Diagnostics.shared.trace(quit ? .quitApproved : .quitAborted)
             terminating = false
             if let terminationReply {
                 terminationReply(quit)
@@ -103,6 +110,7 @@ import Foundation
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         LaunchTrace.mark("appkit-ready")
+        LocalTracing.launch()
         if let appearance = ProcessInfo.processInfo.environment["LIGHTTTS_UI_SHOT_APPEARANCE"] {
             app.appearance = NSAppearance(named: appearance == "light" ? .aqua : .darkAqua)
         }

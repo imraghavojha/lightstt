@@ -13,7 +13,7 @@ grep -q 'final class FrozenStream' "$tmp/Frozen.swift"
 # corruption rather than a compiler error, signal or invalid reference.
 git cat-file blob 4bbe65497b11aa44f822bf186cc961455a95dd7c > "$tmp/stream.swift"
 for arm in control candidate; do
-    echo "LAB drain.arm $arm"
+    if [[ $arm == control ]]; then echo "LAB drain.arm [0]"; else echo "LAB drain.arm [1]"; fi
     if [[ $arm == candidate ]]; then cp "$source_path" "$tmp/stream.swift"; fi
     swiftc -O -parse-as-library "$tmp/stream.swift" scripts/lab/DrainCost.swift -o "$tmp/time"
     "$tmp/time"

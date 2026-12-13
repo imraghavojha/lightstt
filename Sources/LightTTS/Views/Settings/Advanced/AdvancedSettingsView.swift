@@ -47,6 +47,11 @@ extension ConfigurationPageView {
                     advancedHeading("Text input")
                     textInputCard
                     advancedHeading("Diagnostics")
+                    if LocalTracing.diagnosticBuild
+                        || FileManager.default.fileExists(atPath: LocalTracing.directory.path)
+                    {
+                        TraceControls()
+                    }
                     Button("Export recent events…") {
                         let panel = NSSavePanel()
                         panel.nameFieldStringValue = "LightTTS-events.json"

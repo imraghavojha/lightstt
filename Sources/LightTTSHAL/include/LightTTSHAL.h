@@ -15,4 +15,12 @@ __attribute__((objc_subclassing_restricted))
     NS_SWIFT_NAME(init(object:property:queue:handler:));
 @end
 
+/// Numeric counters only. The caller still owns the process identity.
+typedef struct {
+    uint64_t cpuUS, footprint, peak, resident, readBytes, writtenBytes;
+    uint64_t wakeups, idleWakeups, energyNJ;
+} LTTraceCounters;
+
+BOOL LTReadCounters(pid_t pid, LTTraceCounters *out);
+
 NS_ASSUME_NONNULL_END

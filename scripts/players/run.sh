@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 ports=(Sources/LightTTS/MediaPauseSession.swift Sources/LightTTS/Playback/{PlayerPermission,PlaybackTrace,IndependentPlayers}.swift
-       Sources/LightTTSRuntime/{Recording/RecordingContracts,Shortcuts/ShortcutsContracts,Support/Diagnostics}.swift)
+       Sources/LightTTSRuntime/{Recording/RecordingContracts,Shortcuts/ShortcutsContracts,Support/Diagnostics,Support/TraceEvent}.swift)
 if [[ ${1:-} == --check-ports ]]; then
     swiftc -typecheck "${ports[@]}"
     exit

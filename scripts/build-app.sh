@@ -51,6 +51,11 @@ revision="$(git rev-parse --verify HEAD 2>/dev/null || true)"
 if [[ $revision =~ ^[a-f0-9]{40}$ ]]; then
     /usr/libexec/PlistBuddy -c "Add :LightTTSRevision string ${revision:0:12}" "$APP/Contents/Info.plist"
 fi
+case "${LIGHTTTS_VARIANT:-Standard}" in
+    Standard) ;;
+    Diagnostics) /usr/libexec/PlistBuddy -c 'Add :LightTTSDiagnostics bool true' "$APP/Contents/Info.plist" ;;
+    *) echo 'Choose Standard or Diagnostics' >&2; exit 64 ;;
+esac
 if [[ "$CONFIG" == "debug" ]]; then
     /usr/libexec/PlistBuddy -c 'Add :CFBundleURLTypes array' "$APP/Contents/Info.plist"
     /usr/libexec/PlistBuddy -c 'Add :CFBundleURLTypes:0 dict' "$APP/Contents/Info.plist"

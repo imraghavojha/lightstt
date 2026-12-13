@@ -53,12 +53,63 @@ public final class Diagnostics: @unchecked Sendable {
     private let start = DispatchTime.now().uptimeNanoseconds
     private var entries: [Entry] = []
     private var sequence: UInt64 = 0
+    private var active: UInt64 = 0
+    private var receiver: (any Receiver)?
+    private var aliases = [Alias: UInt32]()
     private var next = 0
     private var wrapped = false
     private var signals = 0
     private let capacity = 128
 
     public init() {}
+
+    public func attach(_ sink: (any Receiver)?) {
+        lock.withLock {
+            receiver = sink
+            aliases.removeAll(keepingCapacity: false)
+        }
+    }
+
+    public func detach(shutdown: Bool) {
+        lock.withLock {
+            receiver?.enqueue(Observation(step: shutdown ? .shutdown : .traceStopped, take: 0))
+            receiver = nil
+            aliases.removeAll(keepingCapacity: false)
+        }
+    }
+
+    public var tracing: Bool { lock.withLock { receiver != nil } }
+
+    /// Capture ownership before queuing work. An idle operation must not
+    /// acquire a subsequent take when its completion finally arrives.
+    public func context() -> Attempt { lock.withLock { Attempt(serial: active) } }
+    public static let outsideTake = Attempt(serial: 0)
+
+    public func trace(
+        _ step: Step, value: Value? = nil, attempt: Attempt? = nil
+    ) {
+        lock.withLock {
+            receiver?.enqueue(
+                Observation(step: step, take: attempt?.serial ?? active, value: value?.number))
+            if step == .phaseIdle { active = 0 }
+        }
+    }
+
+    public func identify(
+        _ step: Step, _ key: @autoclosure () -> Alias, attempt: Attempt? = nil
+    ) {
+        lock.withLock {
+            guard let receiver else { return }
+            let identity = key()
+            if aliases[identity] == nil && aliases.count < 128 {
+                aliases[identity] = UInt32(aliases.count + 1)
+            }
+            // Zero means the identifier budget was exhausted, never a match.
+            receiver.enqueue(
+                Observation(
+                    step: step, take: attempt?.serial ?? active, value: aliases[identity] ?? 0))
+        }
+    }
 
     public func observe(_ shortcut: ShortcutEvent) {
         switch shortcut {
@@ -78,7 +129,11 @@ public final class Diagnostics: @unchecked Sendable {
     public func record(_ event: Event, attempt: Attempt? = nil) {
         lock.lock()
         defer { lock.unlock() }
-        if event == .start { sequence &+= 1 }
+        if event == .start {
+            sequence &+= 1
+            active = sequence
+        }
+        receiver?.enqueue(Observation(event: event, take: attempt?.serial ?? active))
         let tag: Attempt?
         if event.linksDelivery {
             tag = attempt ?? Attempt(serial: sequence)
