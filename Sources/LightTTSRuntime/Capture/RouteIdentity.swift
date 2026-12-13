@@ -4,6 +4,7 @@ public struct RouteIdentity: Sendable, Equatable {
     public let device: UInt32
     public let followsDefault: Bool
     private let uid: String
+    public var traceAlias: Diagnostics.Alias { .init(uid) }
 
     public init?(selection: String, device: UInt32, uid: String?) {
         guard device != 0, let uid, !uid.isEmpty, selection.isEmpty || selection == uid else {

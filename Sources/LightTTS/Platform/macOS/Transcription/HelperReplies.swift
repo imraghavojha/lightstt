@@ -4,6 +4,9 @@ struct HelperReply: Decodable {
     let id: String
     let text: String?
     let error: String?
+    let readUS: UInt64?
+    let inferenceUS: UInt64?
+    let warmUS: UInt64?
 }
 
 enum ReplyProtocolError: LocalizedError {

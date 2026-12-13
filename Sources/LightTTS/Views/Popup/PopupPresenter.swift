@@ -20,7 +20,13 @@ import LightTTSRuntime
         guard visible else { return }
         Diagnostics.shared.record(.spaceChanged)
         redisplay?()
-        if visible { panel?.orderFrontRegardless() }
+        if visible {
+            panel?.orderFrontRegardless()
+            Diagnostics.shared.trace(.popupRepositioned)
+            Diagnostics.shared.trace(
+                panel?.isVisible == true && panel?.isOnActiveSpace == true
+                    ? .popupVisible : .popupNotVisible)
+        }
     }
 
     func setLevel(_ value: Float) {
@@ -137,9 +143,14 @@ import LightTTSRuntime
         }
         hud.apply(state: state, message: message, copied: copiedToClipboard, appearing: appearing)
         if !p.isVisible {
+            Diagnostics.shared.trace(.popupRequested)
             p.alphaValue = 1
             p.orderFrontRegardless()
             Diagnostics.shared.record(.popupShown)
+            if Diagnostics.shared.tracing {
+                Diagnostics.shared.trace(
+                    p.isVisible && p.isOnActiveSpace ? .popupVisible : .popupNotVisible)
+            }
             LaunchTrace.mark("panel-ordered-front")
         }
     }

@@ -15,7 +15,7 @@ private final class Response<T>: @unchecked Sendable {
 }
 
 @main enum TraceCheck {
-    static let fm = FileManager.default
+    static var fm: FileManager { .default }
     static func expectFailure(_ operation: () throws -> Void) {
         do {
             try operation()

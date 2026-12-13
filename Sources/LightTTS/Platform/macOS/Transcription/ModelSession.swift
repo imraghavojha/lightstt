@@ -79,6 +79,14 @@ final class ModelSession {
 
     func claimAtStop() -> Request? {
         active = selected()
+        if let active {
+            Diagnostics.shared.identify(.modelClaimed, .init(active.model.id))
+            Diagnostics.shared.trace(
+                .claimedDefault,
+                value: .flags(active.model.id == ModelDefaults.selectedModel ? 1 : 0))
+        } else {
+            Diagnostics.shared.trace(.modelMissing)
+        }
         return active
     }
 
@@ -97,6 +105,7 @@ final class ModelSession {
 
     func selectionChanged() {
         guard !closed else { return }
+        Diagnostics.shared.identify(.modelSelected, .init(selectedID))
         engine.select(selected()?.configuration)
     }
 
@@ -130,6 +139,9 @@ final class ModelSession {
                 .doubleValue ?? 300)
         // An unrelated UserDefaults change must never extend a battery idle deadline.
         guard next != phase || nextPolicy != policy else { return }
+        if policy?.onACPower != nextPolicy.onACPower {
+            Diagnostics.shared.trace(nextPolicy.onACPower ? .onAC : .onBattery)
+        }
         phase = next
         policy = nextPolicy
         switch next {

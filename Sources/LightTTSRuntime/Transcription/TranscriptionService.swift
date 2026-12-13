@@ -117,7 +117,8 @@ public final class TranscriptionService: TranscriptionServicing {
         }
         clearLive()
         let token = generation
-        Diagnostics.shared.record(.warming)
+        let owner = Diagnostics.shared.context()
+        Diagnostics.shared.record(.warming, attempt: owner)
         warming = configuration
         publish()
         let factory = self.factory
@@ -132,7 +133,7 @@ public final class TranscriptionService: TranscriptionServicing {
                     throw CancellationError()
                 }
                 self.client = engine
-                Diagnostics.shared.record(.ready)
+                Diagnostics.shared.record(.ready, attempt: owner)
                 self.loaded = configuration
                 self.warming = nil
                 self.warmTask = nil
@@ -149,7 +150,7 @@ public final class TranscriptionService: TranscriptionServicing {
                     self.publish()
                     self.resetTimer()
                     if !(error is CancellationError) {
-                        Diagnostics.shared.record(.engineFailure)
+                        Diagnostics.shared.record(.engineFailure, attempt: owner)
                         self.onFailure(error.localizedDescription)
                     }
                 }
@@ -225,7 +226,8 @@ public final class TranscriptionService: TranscriptionServicing {
             do {
                 try await prepare(configuration)
                 guard let engine = client, generation == token else { throw CancellationError() }
-                Diagnostics.shared.record(.inference)
+                let owner = Diagnostics.shared.context()
+                Diagnostics.shared.record(.inference, attempt: owner)
                 let result = try await withTaskCancellationHandler {
                     try await engine.transcribe(audio)
                 } onCancel: {
@@ -235,7 +237,7 @@ public final class TranscriptionService: TranscriptionServicing {
                 }
                 try Task.checkCancellation()
                 guard generation == token else { throw CancellationError() }
-                Diagnostics.shared.record(.reply)
+                Diagnostics.shared.record(.reply, attempt: owner)
                 if !policy.onACPower && !policy.keepLoaded { clearLive() }
                 return result
             } catch {

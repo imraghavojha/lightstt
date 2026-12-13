@@ -7,6 +7,7 @@ final class AudioCapture: @unchecked Sendable {
     // A HAL unit blocked inside a device driver must not block every future
     // open. This serial lane owns precisely one unit and its route listeners.
     private let io = DispatchQueue(label: "com.lighttts.microphone", qos: .userInitiated)
+    private let attempt = Diagnostics.shared.context()
     private var monitor: RouteMonitor?
     private var broken = false
     private var gap = InputClock.Interval.none
@@ -63,15 +64,17 @@ final class AudioCapture: @unchecked Sendable {
     private func configure(deviceUID: String, disconnected: @escaping @Sendable () -> Void) throws -> InputRoute {
         guard !lock.withLock({ closed }) else { throw CancellationError() }
         let expected = try InputDevice.resolve(deviceUID)
-        let unit = try HALInput(device: expected.device, queue: io, preferDirect: preferDirect) { [weak self] fault in
+        Diagnostics.shared.identify(.selectedRoute, expected.traceAlias, attempt: attempt)
+        let unit = try HALInput(device: expected.device, queue: io, preferDirect: preferDirect, attempt: attempt) { [weak self] fault in
             self?.receive(fault: fault, disconnected: disconnected)
         }
-        guard InputDevice.matches(unit.device, expected: expected), let stream = MicrophoneStream(unit.format) else {
+        guard InputDevice.matches(unit.device, expected: expected, attempt: attempt), let stream = MicrophoneStream(unit.format) else {
             throw SpeechError.audio("The selected microphone is unavailable.")
         }
-        monitor = RouteMonitor(route: expected, queue: io) { [weak self] in
+        monitor = RouteMonitor(route: expected, queue: io, attempt: attempt) { [weak self] in
             guard let self, self.isActive, let unit = self.source else { return }
-            if !unit.healthy || !InputDevice.matches(unit.device, expected: expected) {
+            Diagnostics.shared.trace(.routeNotice, attempt: self.attempt)
+            if !unit.healthy || !InputDevice.matches(unit.device, expected: expected, attempt: self.attempt) {
                 if self.interrupt() { disconnected() }
             }
         }
@@ -83,9 +86,10 @@ final class AudioCapture: @unchecked Sendable {
         }
         guard isActive else { throw CancellationError() }
         try unit.start()
-        guard isActive, unit.healthy, InputDevice.matches(unit.device, expected: expected) else {
+        guard isActive, unit.healthy, InputDevice.matches(unit.device, expected: expected, attempt: attempt) else {
             throw SpeechError.audio("The active microphone does not match the selection.")
         }
+        Diagnostics.shared.trace(.captureOpened, attempt: attempt)
         let label = expected.description(in: inventory, fallback: InputDevice.name(of: expected.device))
         return InputRoute(identity: expected, name: label)
     }
@@ -188,14 +192,14 @@ final class AudioCapture: @unchecked Sendable {
     private func finalSamples() -> PCM16k {
         if let source {
             if monitor?.valid(source, atStop: true) == false {
-                Diagnostics.shared.record(.routeFailed)
+                Diagnostics.shared.record(.routeFailed, attempt: attempt)
                 lock.withLock { broken = true }
             }
             _ = drainBuffers()
         }
         stream?.finish(into: &samples)
         if stream?.failed == true {
-            Diagnostics.shared.record(.conversionFailure)
+            Diagnostics.shared.record(.conversionFailure, attempt: attempt)
             lock.withLock { broken = true }
         }
         let result = samples.take()

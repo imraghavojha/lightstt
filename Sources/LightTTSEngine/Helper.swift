@@ -86,9 +86,18 @@ import LightTTSInference
             }
             trace("helper-received-\(command.action)")
             var response = Reply(id: command.id, text: nil, error: nil)
+            // Only a Diagnostics command requests phase durations. Return
+            // numeric elapsed times on the private reply pipe, never stdout.
+            let measured = command.measure == true
+            func start() -> UInt64? { measured ? DispatchTime.now().uptimeNanoseconds : nil }
+            func elapsed(_ stamp: UInt64?) -> UInt64? {
+                stamp.map { (DispatchTime.now().uptimeNanoseconds - $0) / 1000 }
+            }
             do {
                 switch command.action {
                 case "warm":
+                    let loading = start()
+                    defer { response.warmUS = elapsed(loading) }
                     guard let model = command.model else {
                         throw SpeechError.model("Missing model")
                     }
@@ -112,6 +121,7 @@ import LightTTSInference
                     #endif
                 case "transcribe":
                     guard let engine else { throw SpeechError.model("Engine is not ready") }
+                    let reading = start()
                     trace("helper-pcm-read-start")
                     let samples: [Float]
                     if let frames = command.sharedFrames {
@@ -131,6 +141,9 @@ import LightTTSInference
                         throw SpeechError.audio("Missing PCM data")
                     }
                     trace("helper-pcm-read-end")
+                    response.readUS = elapsed(reading)
+                    let inference = start()
+                    defer { response.inferenceUS = elapsed(inference) }
                     trace("helper-inference-start")
                     response.text = try await engine.transcribe(samples: samples)
                     trace("helper-inference-end")
@@ -154,9 +167,13 @@ struct Command: Codable {
     var audio: String?
     var sharedFrames: Int?
     var language: String?
+    var measure: Bool?
 }
 struct Reply: Codable {
     let id: String
     var text: String?
     var error: String?
+    var readUS: UInt64?
+    var inferenceUS: UInt64?
+    var warmUS: UInt64?
 }

@@ -14,8 +14,13 @@ struct NativeFocusCapture: FocusCapturing {
     func captureAtStop() -> FocusTicket {
         let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
         let receipt = ClipboardSession.shared.receipt()
+        Diagnostics.shared.trace(.focusLookup, attempt: receipt.attempt)
         let task = Task.detached(priority: .userInitiated) {
-            FocusTarget.capture(frontPID: pid, receipt: receipt)
+            let result = FocusTarget.capture(frontPID: pid, receipt: receipt)
+            Diagnostics.shared.trace(
+                result.target != nil && !result.secure ? .focusAcquired : .focusMissing,
+                attempt: receipt.attempt)
+            return result
         }
         return FocusTicket(receipt: receipt) {
             let capture = await task.value

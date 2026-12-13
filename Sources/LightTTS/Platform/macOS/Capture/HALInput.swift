@@ -19,6 +19,7 @@ final class HALInput: @unchecked Sendable {
     private let hardware = NSLock()
     private var running = false
     private var retired = false
+    private let attempt: Diagnostics.Attempt
     private let readback = DispatchGroup()
     private var finalDevice: AudioDeviceID?
 
@@ -31,10 +32,12 @@ final class HALInput: @unchecked Sendable {
 
     init(
         device: AudioDeviceID, queue: DispatchQueue, preferDirect: Bool,
+        attempt: Diagnostics.Attempt = Diagnostics.shared.context(),
         delivered: @escaping @Sendable (Bool) -> Void
     )
         throws
     {
+        self.attempt = attempt
         if preferDirect, let direct = DeviceInput.format(device),
             let reader = try? InputRender(
                 unit: nil, format: direct, queue: queue, delivered: delivered),
@@ -108,26 +111,26 @@ final class HALInput: @unchecked Sendable {
         let status = render.packets.close()
         switch status {
         case .complete: break
-        case .overflow: Diagnostics.shared.record(.renderOverrun)
-        case .failed: Diagnostics.shared.record(.renderFailure)
-        case .timedOut: Diagnostics.shared.record(.renderTimeout)
+        case .overflow: Diagnostics.shared.record(.renderOverrun, attempt: attempt)
+        case .failed: Diagnostics.shared.record(.renderFailure, attempt: attempt)
+        case .timedOut: Diagnostics.shared.record(.renderTimeout, attempt: attempt)
         }
         // A timed-out writer still owns the clock. Never race it.
         if status != .timedOut {
             if render.clock.advanced {
                 LaunchTrace.mark("capture-clock-gap")
-                Diagnostics.shared.record(.inputClockGap)
+                Diagnostics.shared.record(.inputClockGap, attempt: attempt)
             }
             timingGap = render.clock.longest
             switch timingGap {
             case .none: break
-            case .atLeast10ms: Diagnostics.shared.record(.hostGap10ms)
-            case .atLeast100ms: Diagnostics.shared.record(.hostGap100ms)
-            case .atLeast1s: Diagnostics.shared.record(.hostGap1s)
+            case .atLeast10ms: Diagnostics.shared.record(.hostGap10ms, attempt: attempt)
+            case .atLeast100ms: Diagnostics.shared.record(.hostGap100ms, attempt: attempt)
+            case .atLeast1s: Diagnostics.shared.record(.hostGap1s, attempt: attempt)
             }
             if render.clock.reversed {
                 LaunchTrace.mark("capture-clock-reset")
-                Diagnostics.shared.record(.inputClockReset)
+                Diagnostics.shared.record(.inputClockReset, attempt: attempt)
             }
         }
         // Even if draining takes seconds, stop using the device promptly.
@@ -148,9 +151,9 @@ final class HALInput: @unchecked Sendable {
                     let result = stopDevice()
                     if result == noErr { running = false }
                     if result == noErr, verifiedStopped {
-                        Diagnostics.shared.record(.captureClosed)
+                        Diagnostics.shared.record(.captureClosed, attempt: attempt)
                     } else {
-                        Diagnostics.shared.record(.deviceStopFailed)
+                        Diagnostics.shared.record(.deviceStopFailed, attempt: attempt)
                     }
                 }
             }

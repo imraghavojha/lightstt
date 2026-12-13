@@ -39,6 +39,8 @@ final class HistoryLibrary {
     /// of accumulating unbounded PCM or polling a disconnected history volume.
     func retry() {
         guard needsRetry, !retrying, migration == nil else { return }
+        Diagnostics.shared.trace(
+            .historyRetry, value: .count(unsaved), attempt: Diagnostics.outsideTake)
         retrying = true
         queuedWrites &+= 1
         archive.save(entries, to: url, fallback: fallback) { [weak self] result in
@@ -83,6 +85,7 @@ final class HistoryLibrary {
 
     func beginLoading() {
         loading = true
+        Diagnostics.shared.trace(.historyLoading, attempt: Diagnostics.outsideTake)
         archive.beginLoading(from: url, read: Self.read)
     }
 
@@ -99,6 +102,9 @@ final class HistoryLibrary {
                 "Could not read Library. The original index will be preserved before saving new recordings."
         }
         install(initial.entries)
+        if !initial.unreadable {
+            Diagnostics.shared.trace(.historyLoaded, attempt: Diagnostics.outsideTake)
+        }
     }
 
     nonisolated private static func read(from historyURL: URL) throws -> [HistoryEntry] {
@@ -159,7 +165,10 @@ final class HistoryLibrary {
         commit(entry, audio: samples.map(PCM16k.init(samples:)))
     }
 
-    func commit(_ entry: HistoryEntry, audio samples: PCM16k?) {
+    func commit(
+        _ entry: HistoryEntry, audio samples: PCM16k?,
+        owner: Diagnostics.Attempt = Diagnostics.shared.context()
+    ) {
         guard !entries.contains(where: { $0.id == entry.id }) else { return }
         var item = entry
         if samples != nil { item.audioFile = item.id.uuidString + ".wav" }
@@ -171,8 +180,9 @@ final class HistoryLibrary {
         }
         _ = pruneExpired()
         guard let samples, let file = item.audioFile, entries.contains(where: { $0.id == item.id })
-        else { return save() }
+        else { return save(owner: owner) }
         pending += 1
+        Diagnostics.shared.trace(.historyQueued, value: .count(pending), attempt: owner)
         let id = item.id
         queuedWrites &+= 1
         archive.save(
@@ -180,7 +190,7 @@ final class HistoryLibrary {
             recording: .init(id: id, file: file, samples: samples), prepare: preparationHook
         ) { [weak self] result in
             guard let self else { return }
-            self.saved(result)
+            self.saved(result, owner: owner)
             self.pending -= 1
             if let index = self.entries.firstIndex(where: { $0.id == id }) {
                 var item = self.entries[index]
@@ -219,14 +229,17 @@ final class HistoryLibrary {
         let progress = Progress(totalUnitCount: 0)
         progress.isCancellable = true
         migration = progress
+        Diagnostics.shared.trace(.historyMove, attempt: Diagnostics.outsideTake)
         archive.copyFolder(from: source, to: destination, progress: progress) {
             [weak self] result in
             guard let self else { return }
             switch result {
             case .success:
+                Diagnostics.shared.trace(.historyMoved, attempt: Diagnostics.outsideTake)
                 UserDefaults.standard.set(destination.path, forKey: "historyFolder")
                 self.save()
             case .failure(let error):
+                Diagnostics.shared.trace(.historyMoveFailed, attempt: Diagnostics.outsideTake)
                 if !(error is CancellationError) {
                     self.report("Could not change folder: " + error.localizedDescription)
                 }
@@ -246,6 +259,7 @@ final class HistoryLibrary {
         else { return false }
         let removed = entries.filter { $0.date < cutoff }
         guard !removed.isEmpty else { return false }
+        Diagnostics.shared.trace(.historyExpired, attempt: Diagnostics.outsideTake)
         discard(removed)
         entries.removeAll { $0.date < cutoff }
         return true
@@ -268,6 +282,7 @@ final class HistoryLibrary {
     }
 
     func processAgain(_ item: HistoryEntry) {
+        Diagnostics.shared.trace(.reprocessRequested, attempt: Diagnostics.outsideTake)
         guard !closed, reprocessingID == nil, migration == nil,
             entries.contains(where: { $0.id == item.id })
         else { return }
@@ -330,6 +345,7 @@ final class HistoryLibrary {
         guard migration == nil, let index = entries.firstIndex(where: { $0.id == id }) else {
             return
         }
+        Diagnostics.shared.trace(.historyDeleted, attempt: Diagnostics.outsideTake)
         discard([entries.remove(at: index)])
         save()
     }
@@ -361,14 +377,17 @@ final class HistoryLibrary {
         return ModelStore.directory.deletingLastPathComponent()
     }
 
-    func save() {
+    func save(owner: Diagnostics.Attempt = Diagnostics.outsideTake) {
+        Diagnostics.shared.trace(.historyQueued, attempt: owner)
         queuedWrites &+= 1
         archive.save(entries, to: url, fallback: fallback) { [weak self] result in
-            self?.saved(result)
+            self?.saved(result, owner: owner)
         }
     }
 
-    private func saved(_ result: HistoryArchive.SaveResult) {
+    private func saved(
+        _ result: HistoryArchive.SaveResult, owner: Diagnostics.Attempt = Diagnostics.outsideTake
+    ) {
         unsaved = result.outstanding
         unsavedBytes = result.retainedBytes
         needsRetry = result.error != nil
@@ -377,7 +396,9 @@ final class HistoryLibrary {
             && UserDefaults.standard.string(forKey: "historyFolder")
                 == result.url.deletingLastPathComponent().path
         if changedFolder { UserDefaults.standard.removeObject(forKey: "historyFolder") }
-        Diagnostics.shared.record(result.error == nil ? .historySaved : .historyFailed)
+        if result.fellBack { Diagnostics.shared.trace(.historyFallback, attempt: owner) }
+        Diagnostics.shared.record(
+            result.error == nil ? .historySaved : .historyFailed, attempt: owner)
         if let error = result.error {
             warning =
                 "History could not be saved: \(error.localizedDescription). It will be retried on the next save."
@@ -408,11 +429,13 @@ final class HistoryLibrary {
     private func drain(final: Bool) async {
         // A folder move or a late initial read can queue a new snapshot in
         // the main-actor completion of work already ahead of this barrier.
+        Diagnostics.shared.trace(.historyFlush, attempt: Diagnostics.outsideTake)
         var checkpoint: UInt64
         repeat {
             checkpoint = queuedWrites
             await archive.flush(final: final)
         } while queuedWrites != checkpoint
+        Diagnostics.shared.trace(.historyFlushed, attempt: Diagnostics.outsideTake)
     }
 
     func flush() async {
@@ -442,7 +465,9 @@ final class HistoryLibrary {
         while needsRetry {
             switch onFailure() {
             case .stay: return false
-            case .discard: return true
+            case .discard:
+                Diagnostics.shared.trace(.historyDiscarded, attempt: Diagnostics.outsideTake)
+                return true
             case .retry:
                 retry()
                 await drain(final: false)

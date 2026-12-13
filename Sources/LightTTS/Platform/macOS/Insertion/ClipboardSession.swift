@@ -127,7 +127,7 @@ final class ClipboardSession: TranscriptClipboard {
         let cleared = board.clearContents()
         guard board.changeCount == cleared, board.writeObjects([item]) else {
             if let saved, board.changeCount == cleared {
-                restore(saved, expected: cleared)
+                restore(saved, expected: cleared, owner: receipt?.attempt)
             }
             throw FocusError.superseded
         }
@@ -142,11 +142,11 @@ final class ClipboardSession: TranscriptClipboard {
             // A failed read at our own revision is not a takeover. Do not leave
             // a transient transcript behind, including after two rapid pastes.
             if let saved, board.changeCount == cleared {
-                restore(saved, expected: cleared)
+                restore(saved, expected: cleared, owner: receipt?.attempt)
             }
             throw FocusError.superseded
         }
-        Diagnostics.shared.record(.clipboardVerified)
+        Diagnostics.shared.record(.clipboardVerified, attempt: receipt?.attempt)
         previous = receipt
         handingOff = false
         guard capture.original != nil, let saved else { return count }
@@ -174,43 +174,45 @@ final class ClipboardSession: TranscriptClipboard {
                 let original = self.restoration.takeForRestore(
                     expectedCount: count, currentCount: self.board.changeCount)
             else {
-                Diagnostics.shared.record(.clipboardSuperseded)
+                Diagnostics.shared.record(.clipboardSuperseded, attempt: receipt?.attempt)
                 return
             }
-            self.restore(original, expected: count)
+            self.restore(original, expected: count, owner: receipt?.attempt)
         }
         return count
     }
 
-    private func restore(_ snapshot: Snapshot, expected: Int) {
+    private func restore(_ snapshot: Snapshot, expected: Int, owner: Diagnostics.Attempt?) {
+        Diagnostics.shared.trace(.clipboardRestoreRequested, attempt: owner)
         var revision = expected
         for attempt in 0...1 {
             let next = attempt == 0 ? snapshot.prepared : Snapshot.prepare(snapshot.values)
             guard let items = next else { break }
             guard board.changeCount == revision else {
-                Diagnostics.shared.record(.clipboardSuperseded)
+                Diagnostics.shared.record(.clipboardSuperseded, attempt: owner)
                 return
             }
             revision = board.clearContents()
             guard board.changeCount == revision else {
-                Diagnostics.shared.record(.clipboardSuperseded)
+                Diagnostics.shared.record(.clipboardSuperseded, attempt: owner)
                 return
             }
             if items.isEmpty || board.writeObjects(items) {
                 if verified(snapshot, at: revision) {
                     restored = (expected, revision)
-                    Diagnostics.shared.record(.clipboardRestored)
+                    Diagnostics.shared.record(.clipboardRestored, attempt: owner)
                     return
                 }
             }
             // A failed write can leave a partly populated pasteboard. Only
             // our own revision permits a single replay of the original.
             guard board.changeCount == revision else {
-                Diagnostics.shared.record(.clipboardSuperseded)
+                Diagnostics.shared.record(.clipboardSuperseded, attempt: owner)
                 return
             }
         }
-        Diagnostics.shared.record(.clipboardConflict)
+        Diagnostics.shared.trace(.clipboardRestoreFailed, attempt: owner)
+        Diagnostics.shared.record(.clipboardConflict, attempt: owner)
     }
 
     private func verified(_ snapshot: Snapshot, at revision: Int) -> Bool {

@@ -20,6 +20,7 @@ public final class InputSession {
     private let diagnostics: Diagnostics
     private var observe: (@MainActor (Event) -> Void)?
     private var ready: (any ScheduledCancellation)?
+    private var received = false
     private var retry: UInt64 = 0
     private var watch: (any ScheduledCancellation)?
     private var work: Task<Void, Never>?
@@ -48,6 +49,12 @@ public final class InputSession {
         cancel()
         self.observe = observe
         let token = epoch
+        if deviceUID.isEmpty {
+            diagnostics.trace(.requestedRoute, value: .count(0))
+        } else {
+            diagnostics.identify(.requestedRoute, .init(deviceUID))
+        }
+        diagnostics.trace(.permissionQuery)
         work = Task { [weak self] in
             guard !Task.isCancelled else { return }
             let granted = await permission()
@@ -56,6 +63,7 @@ public final class InputSession {
                 self.fail(.denied)
                 return
             }
+            self.diagnostics.trace(.permissionGranted)
             self.diagnostics.record(deviceUID.isEmpty ? .followingDefault : .pinned)
             await self.open(deviceUID, token: token, attempt: 0)
         }
@@ -64,6 +72,7 @@ public final class InputSession {
     private func open(_ uid: String, token: UInt64, attempt: Int) async {
         guard epoch == token else { return }
         do {
+            diagnostics.trace(.captureOpenRequested, value: .count(attempt + 1))
             let active = try await service.open(
                 deviceUID: uid, retrying: attempt > 0,
                 onLevel: { [weak self] level in self?.receive(level) },
@@ -71,6 +80,7 @@ public final class InputSession {
             guard epoch == token else { return }
             route = active
             work = nil
+            if attempt > 0 { diagnostics.trace(.routeRecovered, value: .count(attempt)) }
             diagnostics.record(.routeVerified)
             // Input can arrive before open returns. Keep any real sample
             // observations, but do not present them until route readback succeeded.
@@ -128,6 +138,10 @@ public final class InputSession {
 
     private func publishSignal() {
         guard let signal else { return }
+        if !received, signal != .waiting {
+            received = true
+            diagnostics.trace(.samplesArrived)
+        }
         switch signal {
         case .waiting: diagnostics.record(.waiting)
         case .receiving: diagnostics.record(.receiving)
@@ -179,6 +193,7 @@ public final class InputSession {
         observe = nil
         route = nil
         signal = nil
+        received = false
     }
 
     public func finish(_ completion: @escaping @MainActor (CapturedAudio?) -> Void) {

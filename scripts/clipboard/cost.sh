@@ -19,7 +19,7 @@ for arm in 0 1; do
     else
         cp Sources/LightTTS/Platform/macOS/Insertion/ClipboardSession.swift "$tmp/source"
     fi
-    sed '/private func restore(_ snapshot: Snapshot, expected: Int) {/a\
+    sed '/var revision = expected/a\
         BoardCost.restore = BoardCost.sample(); defer { BoardCost.restore += BoardCost.sample() }
 ' "$tmp/source" >"$tmp/ClipboardSession.swift"
     if [[ ${1:-} == --stages ]]; then

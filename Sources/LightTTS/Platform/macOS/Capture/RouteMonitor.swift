@@ -9,16 +9,19 @@ final class RouteMonitor {
     private let queue: DispatchQueue
     private let listener: AudioObjectPropertyListenerBlock
     private let route: RouteIdentity
+    private let attempt: Diagnostics.Attempt
     private var nextCheck: UInt64?
 
     private var installed: [LTHALObservation] = []
 
     init(
         route: RouteIdentity, queue: DispatchQueue,
+        attempt: Diagnostics.Attempt = Diagnostics.shared.context(),
         changed: @escaping @Sendable () -> Void
     ) {
         self.queue = queue
         self.route = route
+        self.attempt = attempt
         listener = { _, _ in changed() }
         let system = AudioObjectID(kAudioObjectSystemObject)
         listen(system, kAudioHardwarePropertyDevices)
@@ -40,7 +43,7 @@ final class RouteMonitor {
             installed.append(observation)
         } else {
             nextCheck = 0
-            Diagnostics.shared.record(.routeWatchUnavailable)
+            Diagnostics.shared.record(.routeWatchUnavailable, attempt: attempt)
         }
     }
 
@@ -52,11 +55,15 @@ final class RouteMonitor {
         // after every subscription succeeded. Verify the sealed take against
         // its original pin/default rule on the capture queue. The unit may
         // already have stopped, so its running bit is not evidence here.
-        if atStop { return InputDevice.matches(unit.sealedDevice, expected: route) }
+        if atStop {
+            let valid = InputDevice.matches(unit.sealedDevice, expected: route, attempt: attempt)
+            Diagnostics.shared.trace(valid ? .sealVerified : .sealRejected, attempt: attempt)
+            return valid
+        }
         guard let nextCheck else { return true }
         let now = DispatchTime.now().uptimeNanoseconds
         guard now >= nextCheck else { return true }
         self.nextCheck = now &+ 500_000_000
-        return unit.healthy && InputDevice.matches(unit.device, expected: route)
+        return unit.healthy && InputDevice.matches(unit.device, expected: route, attempt: attempt)
     }
 }

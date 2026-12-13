@@ -142,6 +142,11 @@ final class FocusTarget: @unchecked Sendable {
         )
     }
     private func requireSafeFocus(timeout: Float = 0.5) throws {
+        var verified = false
+        defer {
+            Diagnostics.shared.trace(
+                verified ? .focusVerified : .focusChanged, attempt: receipt?.attempt)
+        }
         guard frontmostPID() == pid else { throw FocusError.changed }
         guard !IsSecureEventInputEnabled() else { throw FocusError.secure }
         let app = AXUIElementCreateApplication(pid)
@@ -159,6 +164,7 @@ final class FocusTarget: @unchecked Sendable {
                 throw FocusError.secure
             }
         }
+        verified = true
     }
     // NSWorkspace can lag the Window Server while this app's run loop
     // is occupied. Query the foreground process across the IPC boundary.
@@ -223,7 +229,10 @@ final class FocusTarget: @unchecked Sendable {
         }
         let board = NSPasteboard.general
         guard isCurrent() else { throw FocusError.cancelled }
+        Diagnostics.shared.trace(
+            restoreClipboard ? .clipboardSnapshot : .clipboardSkipped, attempt: receipt?.attempt)
         let snapshot = try ClipboardSession.capture(board, restore: restoreClipboard)
+        Diagnostics.shared.trace(.clipboardPrepared, attempt: receipt?.attempt)
         try requireSafeFocus()
         let source = CGEventSource(stateID: .hidSystemState)
         guard let keyDown = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: true),

@@ -1,6 +1,21 @@
 import Foundation
 
 extension Diagnostics {
+    public func changed(_ phase: RecordingPhase) {
+        switch phase {
+        case .starting:
+            record(.start)
+            trace(.phaseStarting)
+        case .recording: trace(.phaseRecording)
+        case .processing(.loadingModel): trace(.phaseLoading)
+        case .processing(.transcribing): trace(.phaseProcessing)
+        case .processing(.savingHistory): trace(.phaseSaving)
+        case .done: trace(.phaseDone)
+        case .idle: trace(.phaseIdle)
+        case .error: trace(.phaseError)
+        }
+    }
+
     /// Extra observations for the optional local journal. The 128-entry
     /// snapshot and its replay format do not depend on tracing being enabled.
     public enum Step: String, Codable, Sendable, CaseIterable {
@@ -11,7 +26,7 @@ extension Diagnostics {
         case hotkeyInstalled, hotkeyUnavailable, shortcutsSuspended, shortcutsReconfigured
         case phaseIdle, phaseStarting, phaseRecording, phaseLoading, phaseProcessing, phaseSaving
         case phaseDone, phaseError, startRejected, fromMouse, fromPush, fromToggle
-        case configuration, modelChoice, modelPolicy, modelChangedInSettings, inputChoice
+        case configuration, modelChoice, modelPolicy, claimedDefault, inputChoice
         case recordingOptions, playbackOptions, deliveryOptions, shortcutOptions, libraryOptions
         case modelCatalogReady, modelSelected, modelClaimed, modelMissing, modelLoadStarted
         case modelLoadFinished, onBattery, onAC, modelIdleDeadline, modelUnloadRequested
@@ -21,7 +36,8 @@ extension Diagnostics {
         case preprocessingStarted, preprocessingFinished, processedFrames, silenceRemoved
         case helperSpawned, helperLaunchFailed, helperStopping, helperExited, helperExitUnexpected
         case helperSignal, helperKillRequested, helperWaitFailed, helperRequest, helperResponse
-        case helperRequestFailed, helperCancelled, helperPCMWrite, helperPCMWritten
+        case helperRequestFailed, helperProtocolError, helperTimedOut, helperCancelled,
+            helperPCMWrite, helperPCMWritten
         case helperReadUS, helperInferenceUS, helperWarmUS, helperTimingMissing
         case focusLookup, focusAcquired, focusMissing, focusChanged, focusVerified
         case clipboardSnapshot, clipboardPrepared, clipboardRestoreRequested, clipboardRestoreFailed

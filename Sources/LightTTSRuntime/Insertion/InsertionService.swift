@@ -37,7 +37,7 @@ public final class InsertionService: InsertionServicing {
         defer { focus.receipt.endAttempt() }
         func copy(warning: String? = nil) -> InsertionOutcome {
             guard focus.receipt.mayPublish() else {
-                Diagnostics.shared.record(.clipboardConflict)
+                Diagnostics.shared.record(.clipboardConflict, attempt: focus.receipt.attempt)
                 return InsertionOutcome(
                     delivery: .historyOnly,
                     warning: "Clipboard changed. Find the transcript in Library.")
@@ -47,9 +47,10 @@ public final class InsertionService: InsertionServicing {
                     text, allowClipboardHistory: options().allowClipboardHistory, for: focus.receipt
                 )
                 focus.receipt.submit()
+                Diagnostics.shared.trace(.postedCopy, attempt: focus.receipt.attempt)
                 return InsertionOutcome(delivery: .copied, warning: warning)
             } catch {
-                Diagnostics.shared.record(.clipboardConflict)
+                Diagnostics.shared.record(.clipboardConflict, attempt: focus.receipt.attempt)
                 return InsertionOutcome(
                     delivery: .historyOnly,
                     warning: "Clipboard write failed. Find the transcript in Library.")
@@ -125,13 +126,15 @@ public final class InsertionService: InsertionServicing {
                     switch reason {
                     case .cancelled: return InsertionOutcome(delivery: .skipped)
                     case .clipboardUnavailable:
-                        Diagnostics.shared.record(.clipboardConflict)
+                        Diagnostics.shared.record(
+                            .clipboardConflict, attempt: focus.receipt.attempt)
                         return InsertionOutcome(
                             delivery: .historyOnly,
                             warning: "Could not preserve clipboard. Find the transcript in Library."
                         )
                     case .superseded:
-                        Diagnostics.shared.record(.clipboardConflict)
+                        Diagnostics.shared.record(
+                            .clipboardConflict, attempt: focus.receipt.attempt)
                         return InsertionOutcome(
                             delivery: .historyOnly,
                             warning: "Clipboard changed. Find the transcript in Library.")

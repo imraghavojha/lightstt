@@ -1,6 +1,7 @@
 import AppKit
 import CryptoKit
 import LightTTSCore
+import LightTTSRuntime
 import SwiftUI
 
 @MainActor final class ModelProgress: ObservableObject { @Published var value: Double = 0 }
@@ -291,6 +292,8 @@ import SwiftUI
                 if UserDefaults.standard.string(forKey: "selectedModel") == model.id {
                     UserDefaults.standard.set(ModelDefaults.selectedModel, forKey: "selectedModel")
                 }
+                Diagnostics.shared.identify(
+                    .modelRemoved, .init(model.id), attempt: Diagnostics.outsideTake)
                 onInvalidation?(model.id)
             } catch { message = error.localizedDescription }
             removing = nil
@@ -310,6 +313,8 @@ import SwiftUI
         let token = revision
         busyModel = model.id
         modelProgress.value = 0
+        Diagnostics.shared.identify(
+            .downloadRequested, .init(model.id), attempt: Diagnostics.outsideTake)
         downloadTask = Task {
             do {
                 try await transfer(model) { [weak self] value in
@@ -321,8 +326,15 @@ import SwiftUI
                         self.modelProgress.value = min(value, 1)
                     }
                 }
-            } catch is CancellationError { message = "Download canceled. You can resume it." } catch
-            { message = error.localizedDescription }
+                Diagnostics.shared.identify(
+                    .downloadFinished, .init(model.id), attempt: Diagnostics.outsideTake)
+            } catch is CancellationError {
+                Diagnostics.shared.trace(.downloadCancelled, attempt: Diagnostics.outsideTake)
+                message = "Download canceled. You can resume it."
+            } catch {
+                Diagnostics.shared.trace(.downloadFailed, attempt: Diagnostics.outsideTake)
+                message = error.localizedDescription
+            }
             busyModel = nil
             downloadTask = nil
             onChange?()

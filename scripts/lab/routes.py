@@ -64,8 +64,8 @@ extension AppController {
     )
     edit(
         "InputDevices.swift",
-        "guard let device = active, device == expected.device else",
-        "guard !FrameCount.shared.changed, let device = active, device == expected.device else",
+        "guard let device = active else",
+        "guard !FrameCount.shared.changed, let device = active else",
     )
     sys.exit()
 assert os.environ["RUNNER_ENVIRONMENT"] == "github-hosted"

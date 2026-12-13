@@ -140,6 +140,8 @@ final class StoppedTake {
     ) async throws -> (String, Int) {
         let remove = UserDefaults.standard.bool(forKey: "removeSilence")
         let normalize = UserDefaults.standard.bool(forKey: "normalizeAudio")
+        Diagnostics.shared.trace(
+            .preprocessingStarted, value: .frames(original.count), attempt: focus.receipt.attempt)
         LaunchTrace.mark("audio-processing-start")
         let samples: PCM16k
         if remove || normalize {
@@ -152,6 +154,8 @@ final class StoppedTake {
         original = PCM16k(samples: [])
         try check()
         LaunchTrace.mark("audio-processing-end")
+        Diagnostics.shared.trace(
+            .preprocessingFinished, value: .frames(samples.count), attempt: focus.receipt.attempt)
         guard !samples.isEmpty else { return ("", 0) }
         LaunchTrace.mark("inference-start")
         let text = try await engine.transcribe(

@@ -87,12 +87,22 @@ extension InputDeviceDescriptor {
         return route
     }
 
-    static func matches(_ active: AudioDeviceID?, expected: RouteIdentity) -> Bool {
-        guard let device = active, device == expected.device else { return false }
+    static func matches(_ active: AudioDeviceID?, expected: RouteIdentity, attempt: Diagnostics.Attempt? = nil) -> Bool {
+        let log = Diagnostics.shared
+        guard let device = active else {
+            log.trace(.routeMissing, attempt: attempt)
+            return false
+        }
+        if device != expected.device && !log.tracing { return false }
         let current = expected.followsDefault
             ? AudioSettings.device(for: "", scope: kAudioDevicePropertyScopeInput) : nil
-        return expected.matches(active: device, uid: uid(of: device), alive: isAlive(device),
-                                hasInput: isInput(device), systemDefault: current)
+        let observed = uid(of: device)
+        let valid = expected.matches(active: device, uid: observed, alive: isAlive(device),
+                                     hasInput: isInput(device), systemDefault: current)
+        if let observed, !observed.isEmpty { log.identify(.actualRoute, .init(observed), attempt: attempt) }
+        else { log.trace(.routeMissing, attempt: attempt) }
+        log.trace(valid ? .routeMatches : .routeMismatch, attempt: attempt)
+        return valid
     }
 
     static func name(of device: AudioDeviceID) -> String {
@@ -142,7 +152,16 @@ extension InputDeviceDescriptor {
                 let result = await reader.read()
                 guard !pending else { continue }
                 unobserved = result.unobserved
-                if let update = result.inventory, inventory != update { inventory = update }
+                if let update = result.inventory, inventory != update {
+                    if inventory.systemDefault?.id != update.systemDefault?.id {
+                        if let current = update.systemDefault {
+                            Diagnostics.shared.identify(.defaultChanged, .init(current.id))
+                        } else {
+                            Diagnostics.shared.trace(.defaultChanged, value: .count(0))
+                        }
+                    }
+                    inventory = update
+                }
             } while pending
             refreshing = false
         }

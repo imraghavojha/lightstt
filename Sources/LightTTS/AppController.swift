@@ -12,6 +12,7 @@ import Darwin
 @MainActor final class AppController: NSObject, ObservableObject, RecordingActions {
     private lazy var session = RecordingLifecycle(clock: NativeTranscriptionScheduler(), changed: { [weak self] phase in
         guard let self else { return }
+        Diagnostics.shared.changed(phase)
         self.hotkey.setRecording(CancelRegistrationState.isActiveSession(self.state))
         self.modelSession.update(phase: phase)
         self.refreshHUD()
@@ -135,8 +136,8 @@ import Darwin
         DistributedNotificationCenter.default().addObserver(self, selector: #selector(testHIDShortcut(_:)), name: Notification.Name("com.lighttts.test.hid.\(ProcessInfo.processInfo.processIdentifier)"), object: nil)
         #endif
     }
-    @objc private func shortcutsChanged() { if !ShortcutButton.isRecording && !MouseShortcutButton.isRecording { installHotkey() } }
-    @objc private func shortcutCaptureChanged() { if ShortcutButton.isRecording || MouseShortcutButton.isRecording { hotkey.stop() } else { installHotkey() } }
+    @objc private func shortcutsChanged() { Diagnostics.shared.trace(.shortcutsReconfigured); if !ShortcutButton.isRecording && !MouseShortcutButton.isRecording { installHotkey() } }
+    @objc private func shortcutCaptureChanged() { if ShortcutButton.isRecording || MouseShortcutButton.isRecording { Diagnostics.shared.trace(.shortcutsSuspended); hotkey.stop() } else { installHotkey() } }
     @objc private func testAudioToggle(_ notification: Notification) { if state == "recording" { stop() } else if state == "idle" { start() } }
     #if DEBUG
     func testURLToggle() { handleShortcut(true); handleShortcut(false) }
@@ -169,11 +170,13 @@ import Darwin
         hotkey.onMouse = { [weak self] down in self?.router.handle(down ? .mouseDown : .mouseUp) }
         hotkey.onEscape = { [weak self] in self?.router.handle(.cancel) }
         let installed = hotkey.install()
+        Diagnostics.shared.trace(installed && !hotkey.registrationFailed ? .hotkeyInstalled : .hotkeyUnavailable)
         if hotkey.registrationFailed { message = "A shortcut is unavailable. Choose another in Configuration → Keyboard Shortcuts." }
         else if message.contains("shortcut") || message.contains("Accessibility") { message = "" }
         return installed
     }
     func requestPermissions() {
+        Diagnostics.shared.trace(.permissionQuery)
         _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
         installHotkey()
     }
@@ -182,8 +185,12 @@ import Darwin
     }
     func toggleRecording() { router.handle(.toggle) }
     @discardableResult func start(trigger: RecordingTrigger = .toggle) -> SessionID? {
-        guard !quitting, state == "idle" || state == "done", historyMigration == nil else { return nil }
+        guard !quitting, state == "idle" || state == "done", historyMigration == nil else {
+            Diagnostics.shared.trace(.startRejected)
+            return nil
+        }
         guard recordings.canAcceptRecording else {
+            Diagnostics.shared.trace(.historyBacklog)
             if recordings.needsRetry {
                 recordings.retry()
                 fail("Some recordings are unsaved. Retrying now. Check Library and available storage.")
@@ -195,13 +202,17 @@ import Darwin
         copiedToClipboard = false
         let autoPaste = UserDefaults.standard.object(forKey: "autoPaste") as? Bool ?? true
         guard let current = session.begin(trigger: trigger, autoPaste: autoPaste) else { return nil }
+        switch trigger {
+        case .toggle: Diagnostics.shared.trace(.fromToggle)
+        case .pushToTalk: Diagnostics.shared.trace(.fromPush)
+        case .mouse: Diagnostics.shared.trace(.fromMouse)
+        }
         openInput(current)
         return SessionID(generation: UInt64(current))
     }
 
     private func openInput(_ current: Int) {
         recordings.playback.stop()
-        Diagnostics.shared.record(.start)
         LaunchTrace.mark("recording-start-request")
         showPanel()
         modelSession.selectionChanged()
@@ -327,11 +338,13 @@ import Darwin
         }) { [weak self] request, finishedCapture in
             guard let self else { return }
             LaunchTrace.mark("capture-stopped")
+            Diagnostics.shared.trace(.captureSealed)
             if finishedCapture?.interrupted == true {
                 self.interrupted(finishedCapture, from: stop.name, started: context.started, reason: "The audio stream was interrupted.")
                 return
             }
             let rawSamples = file.map(PCM16k.init(samples:)) ?? finishedCapture?.pcm ?? PCM16k(samples: [])
+            Diagnostics.shared.trace(.drainedFrames, value: .frames(rawSamples.count))
             if context.elapsed < 0.5 { self.dismissSilently(); return }
             if let error = AudioProcessing.recordingError(samples: rawSamples, duration: context.elapsed, pushToTalk: context.trigger == .pushToTalk) {
                 self.fail(error)
@@ -346,11 +359,12 @@ import Darwin
 
     private func process(_ current: Int, context: RecordingLifecycle.Capture, request: ModelSession.Request?, focus stopFocus: FocusTicket,
         inputName: String, processingStart: TimeInterval, rawSamples: PCM16k, timingGap: InputClock.Interval) {
+        let owner = stopFocus.receipt.attempt
         let take = StoppedTake(
             request: request, focus: stopFocus, autoPaste: context.autoPaste, inputName: inputName,
             started: context.started, processingStart: processingStart, samples: rawSamples,
             archiveAudio: self.isTestAudio ? nil : rawSamples, timingGap: timingGap
-        ) { [weak self] in self?.recordings.commit($0, audio: $1) }
+        ) { [weak self] in self?.recordings.commit($0, audio: $1, owner: owner) }
         let fixture = isTestAudio && ProcessInfo.processInfo.environment["LIGHTTTS_TEST_PASTE"] != "1"
         processor.submit(take, for: current, fixtureOnly: fixture) { [weak self] result in
             guard let self else { return }

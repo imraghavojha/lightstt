@@ -13,7 +13,7 @@ for code, label in enumerate(
         "guard let prepared = Snapshot.prepare(",
         "return Capture(count: count, original: Snapshot",
         "let cleared = board.clearContents()",
-        "Diagnostics.shared.record(.clipboardVerified)",
+        "Diagnostics.shared.record(.clipboardVerified",
         "var revision = expected",
         "if items.isEmpty || board.writeObjects(items)",
         "if verified(snapshot, at: revision)",

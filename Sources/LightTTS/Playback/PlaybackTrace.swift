@@ -17,6 +17,15 @@ final class PlaybackTrace {
     func record(_ event: Diagnostics.Event) {
         guard let attempt else { return }
         log.record(event, attempt: attempt)
+        switch event {
+        case .pauseObserved: log.trace(.pauseOwnershipAcquired, attempt: attempt)
+        case .resumeRequested: log.trace(.pauseOwnershipReleased, attempt: attempt)
+        case .playbackChanged: log.trace(.pauseOwnershipRevoked, attempt: attempt)
+        case .volumeChanged: log.trace(.volumeOwnershipAcquired, attempt: attempt)
+        case .volumeRestored: log.trace(.volumeOwnershipReleased, attempt: attempt)
+        case .volumeAdjusted: log.trace(.volumeOwnershipRevoked, attempt: attempt)
+        default: break
+        }
     }
 
     func permission(_ decision: PlayerPermission) {
