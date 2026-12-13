@@ -1,0 +1,45 @@
+name: Review packages
+on:
+  push:
+    branches: [cloud/lightstt-unified-dec12]
+    paths-ignore: [VERIFICATION.md, 'docs/evidence/**']
+permissions:
+  contents: read
+jobs:
+  packaging:
+    if: contains(github.event.head_commit.message, '[rc-smoke]') || contains(github.event.head_commit.message, '[review-builds]')
+    runs-on: macos-26
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Package optimized executables and check signatures after extraction
+        run: |
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+          swift --version
+          scripts/candidate/build.sh "$RUNNER_TEMP/out"
+      - name: Run extracted apps with generated speech, interrupted shutdown and switching
+        run: |
+          scripts/ci-model.sh
+          say -v Daniel -r 140 -o "$RUNNER_TEMP/speech.aiff" 'The quick brown fox jumps over the lazy dog.'
+          afconvert "$RUNNER_TEMP/speech.aiff" "$RUNNER_TEMP/candidate.wav" -f WAVE -d LEI16@16000 -c 1
+          swiftc -parse-as-library scripts/candidate/Quit.swift -o "$RUNNER_TEMP/quit"
+          python3 scripts/candidate/smoke.py "$RUNNER_TEMP/out"
+      - if: contains(github.event.head_commit.message, '[review-builds]')
+        uses: actions/upload-artifact@v4
+        with:
+          name: LightTTS-Standard-arm64-${{ github.sha }}
+          path: ${{ runner.temp }}/out/Standard/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 21
+      - if: contains(github.event.head_commit.message, '[review-builds]')
+        uses: actions/upload-artifact@v4
+        with:
+          name: LightTTS-Diagnostics-arm64-${{ github.sha }}
+          path: ${{ runner.temp }}/out/Diagnostics/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 21

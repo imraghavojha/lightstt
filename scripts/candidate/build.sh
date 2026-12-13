@@ -1,0 +1,47 @@
+#!/bin/bash
+# Create two review packages. No keychain, developer account, notarization,
+# installation, model access, microphone use or publication.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+[[ $(uname -s) == Darwin && $(uname -m) == arm64 ]]
+git diff --quiet HEAD --
+[[ -z $(git ls-files --others --exclude-standard -- Sources Package.swift scripts/build-app.sh) ]]
+sha="$(git rev-parse HEAD)"
+export LIGHTTTS_TEST_ADHOC=1 LIGHTTTS_BUILD_CONFIGURATION=release
+output=${1:-"$PWD/build/review"}
+mkdir -p "$output"
+output=$(cd "$output" && pwd)
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+for variant in Standard Diagnostics; do
+    directory="$output/$variant"
+    mkdir "$directory"
+    export LIGHTTTS_VARIANT=$variant
+    export LIGHTTTS_APP_OUTPUT="$scratch/$variant/LightTTS.app"
+    scripts/build-app.sh
+    zip="LightTTS-$variant-arm64-${sha:0:12}.zip"
+    ditto -c -k --keepParent --sequesterRsrc "$LIGHTTTS_APP_OUTPUT" "$directory/$zip"
+    (cd "$directory" && shasum -a 256 "$zip" | tee SHA256SUMS && shasum -a 256 -c SHA256SUMS)
+    mkdir "$scratch/extracted-$variant"
+    ditto -x -k "$directory/$zip" "$scratch/extracted-$variant"
+    app="$scratch/extracted-$variant/LightTTS.app"
+    bundle="$app/Contents"
+    codesign --verify --deep --strict "$app"
+    codesign -dvv "$app" 2>&1 | grep -Fx 'Signature=adhoc'
+    [[ $(/usr/libexec/PlistBuddy -c 'Print :LightTTSRevision' "$bundle/Info.plist") == "${sha:0:12}" ]]
+    [[ $(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$bundle/Info.plist") == com.lighttts.app ]]
+    if [[ $variant == Diagnostics ]]; then
+        [[ $(/usr/libexec/PlistBuddy -c 'Print :LightTTSDiagnostics' "$bundle/Info.plist") == true ]]
+    else
+        ! /usr/libexec/PlistBuddy -c 'Print :LightTTSDiagnostics' "$bundle/Info.plist" &>/dev/null || exit 1
+    fi
+    for file in MacOS/LightTTS Helpers/LightTTSEngine; do
+        [[ -x $bundle/$file && $(lipo -archs "$bundle/$file") == arm64 ]]
+        copy="$scratch/$variant-${file##*/}"
+        cp "$bundle/$file" "$copy"
+        codesign --remove-signature "$copy"
+        if [[ $variant == Diagnostics ]]; then cmp "$scratch/Standard-${file##*/}" "$copy"; fi
+    done
+    printf '%s\n' "LightTTS $variant" "$sha" "Apple Silicon macOS 14.2+. Ad hoc signed, not notarized." > "$directory/BUILD.txt"
+done
+echo "PASS byte-identical unsigned executables, verified packaged signatures and distinct trace defaults at $sha"
