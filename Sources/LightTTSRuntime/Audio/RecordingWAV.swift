@@ -26,16 +26,18 @@ public enum RecordingWAV {
     /// The archive already owns the captured samples. A nonescaping write
     /// lets it stream the same bytes without allocating a second recording.
     public static func write(_ samples: [Float], to file: FileHandle) throws {
+        try samples.withUnsafeBufferPointer { try write($0, to: file) }
+    }
+
+    public static func write(_ samples: UnsafeBufferPointer<Float>, to file: FileHandle) throws {
         guard let size = UInt32(exactly: samples.count * MemoryLayout<Float>.stride),
             size <= UInt32.max - 36
         else { throw CocoaError(.fileWriteOutOfSpace) }
         #if _endian(little)
             try file.write(contentsOf: header(size: size))
-            try samples.withUnsafeBytes { bytes in
-                try file.write(contentsOf: bytes)
-            }
+            try file.write(contentsOf: UnsafeRawBufferPointer(samples))
         #else
-            try file.write(contentsOf: encode(samples))
+            try file.write(contentsOf: encode(Array(samples)))
         #endif
     }
 

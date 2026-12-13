@@ -1,23 +1,14 @@
 import AppKit
-import SwiftUI
 import AVFoundation
 import LightTTSCore
 
-enum SettingsWindowSizing {
-    static let minimum = NSSize(width: 750, height: 508)
-    static func clamped(_ size: NSSize) -> NSSize {
-        NSSize(width: max(minimum.width, size.width), height: max(minimum.height, size.height))
-    }
-}
-
 /// The status item uses a native menu. A menu does not activate LightTTS, so opening it
 /// never raises the Settings window, and the app being dictated into stays frontmost.
-@MainActor final class MenuBarController: NSObject, NSWindowDelegate, NSMenuDelegate {
+@MainActor final class MenuBarController: NSObject, NSMenuDelegate {
     private let app: AppController
     private let status: NSStatusItem
     private let menu = NSMenu()
-    private var window: NSWindow?
-    private var settingsHost: NSHostingView<AnyView>?
+    private lazy var settings = SettingsWindowPresenter(controller: app)
     private let inputs = InputCatalogue.shared
     init(app: AppController) {
         self.app = app
@@ -29,8 +20,6 @@ enum SettingsWindowSizing {
         status.button?.sendAction(on: [.leftMouseDown, .rightMouseDown])
         menu.delegate = self
         menu.autoenablesItems = false
-        NotificationCenter.default.addObserver(self, selector: #selector(applicationDidHide), name: NSApplication.didHideNotification, object: NSApp)
-        NotificationCenter.default.addObserver(self, selector: #selector(applicationDidUnhide), name: NSApplication.didUnhideNotification, object: NSApp)
         if CommandLine.arguments.contains("--settings-window") { openSettingsWindow() }
     }
 
@@ -53,6 +42,7 @@ enum SettingsWindowSizing {
     // MARK: Menu
 
     func menuNeedsUpdate(_ menu: NSMenu) {
+        inputs.presented()
         menu.removeAllItems()
         switch app.state {
         case "recording":
@@ -85,7 +75,7 @@ enum SettingsWindowSizing {
 
     private func modelItem() -> NSMenuItem {
         let selected = UserDefaults.standard.string(forKey: "selectedModel") ?? ModelDefaults.selectedModel
-        let installed = app.models.filter { ModelStore.exists($0) }
+        let installed = app.models.filter { $0.id != app.library.removing && ModelStore.exists($0) }
         let current = installed.first { $0.id == selected }
         let parent = item("Model", detail: current?.name ?? "None", action: nil)
         let submenu = NSMenu()
@@ -173,53 +163,8 @@ enum SettingsWindowSizing {
         InputSelection.current = id
     }
 
-    // MARK: Settings window
-
     func openSettingsWindow() {
-        UITrace.begin("settings-window")
-        NSApp.activate(ignoringOtherApps: true)
-        if let window {
-            if !window.isVisible || window.isMiniaturized { settingsHost?.rootView = settingsRoot }
-            if window.isMiniaturized { window.deminiaturize(nil) }
-            window.makeKeyAndOrderFront(nil)
-        } else {
-            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 750, height: 508), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
-            w.minSize = SettingsWindowSizing.minimum
-            w.title = "LightTTS"
-            w.titleVisibility = .hidden
-            w.titlebarAppearsTransparent = true
-            w.isReleasedWhenClosed = false
-            w.delegate = self
-            window = w
-            let host = NSHostingView(rootView: settingsRoot)
-            settingsHost = host
-            host.sizingOptions = []
-            w.contentView = host
-            let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
-            if let frame = screen?.visibleFrame {
-                let size = NSSize(width: min(750, frame.width), height: min(508, frame.height))
-                w.setFrame(NSRect(x: frame.midX - size.width / 2, y: frame.midY - size.height / 2, width: size.width, height: size.height), display: false)
-            }
-            w.makeKeyAndOrderFront(nil)
-            DispatchQueue.main.async {
-                for (button, x) in [(NSWindow.ButtonType.closeButton, 20.0), (.miniaturizeButton, 43.0), (.zoomButton, 66.0)] {
-                    if let control = w.standardWindowButton(button) {
-                        let shift = control.superview?.isFlipped == true ? 5.0 : -5.0
-                        control.setFrameOrigin(NSPoint(x: x, y: 3 + shift))
-                    }
-                }
-            }
-        }
-        UITrace.end("settings-window")
+        inputs.presented()
+        settings.present()
     }
-    private var settingsRoot: AnyView { AnyView(SettingsView(controller: app).ignoresSafeArea()) }
-
-    @objc private func applicationDidHide() { settingsHost?.rootView = AnyView(EmptyView()) }
-    @objc private func applicationDidUnhide() {
-        if let window, window.isVisible && !window.isMiniaturized { settingsHost?.rootView = settingsRoot }
-    }
-    func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize { SettingsWindowSizing.clamped(frameSize) }
-    func windowWillClose(_ notification: Notification) { settingsHost?.rootView = AnyView(EmptyView()) }
-    func windowDidMiniaturize(_ notification: Notification) { settingsHost?.rootView = AnyView(EmptyView()) }
-    func windowDidDeminiaturize(_ notification: Notification) { settingsHost?.rootView = settingsRoot }
 }

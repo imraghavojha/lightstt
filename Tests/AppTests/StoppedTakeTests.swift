@@ -25,12 +25,15 @@ private final class TakeDriver: EngineClientFactory, EngineClient, InsertionServ
     var stages = [RecordingSession.Stage]()
     var claims = 0
 
-    func make(model: Bool = true, archive: Bool = true) -> StoppedTake {
+    func make(model: Bool = true, archive: Bool = true, timingGap: InputClock.Interval = .none)
+        -> StoppedTake
+    {
         StoppedTake(
             request: model ? request : nil, focus: ticket, autoPaste: true, inputName: "Test",
             started: Date(), processingStart: ProcessInfo.processInfo.systemUptime,
-            samples: raw, archiveAudio: archive ? raw : nil
-        ) { [unowned self] in saved.append(($0, $1)) }
+            samples: PCM16k(samples: raw), archiveAudio: archive ? PCM16k(samples: raw) : nil,
+            timingGap: timingGap
+        ) { [unowned self] in saved.append(($0, $1?.samples)) }
     }
 
     func run(_ take: StoppedTake) async throws -> StoppedTake.Result {
@@ -179,5 +182,46 @@ final class StoppedTakeTests: XCTestCase {
         XCTAssertFalse(driver.make(archive: false).retire(recover: true))
         XCTAssertTrue(driver.saved.isEmpty)
         XCTAssertEqual(driver.claims, 0)
+    }
+}
+
+extension StoppedTakeTests {
+    func testCorroboratedInputGapsSurviveHistoryWithoutAlteringDeliveredContent() async throws {
+        for gap in [InputClock.Interval.none, .atLeast10ms, .atLeast100ms, .atLeast1s] {
+            let driver = TakeDriver()
+            defer { driver.service.shutdown() }
+            _ = try await driver.run(driver.make(timingGap: gap))
+            XCTAssertEqual(driver.submissions, 1)
+            XCTAssertEqual(driver.saved.count, 1)
+            let value = try XCTUnwrap(driver.saved.first)
+            let encoded = try JSONEncoder().encode(value.0)
+            let decoded = try JSONDecoder().decode(HistoryEntry.self, from: encoded)
+            XCTAssertEqual(decoded.inputGapMinimumMS, gap.minimumMilliseconds)
+            XCTAssertEqual(decoded.text, driver.text)
+            XCTAssertEqual(value.1, driver.raw)
+            if gap == .none {
+                XCTAssertFalse(
+                    String(decoding: encoded, as: UTF8.self).contains("inputGapMinimumMS"))
+            }
+        }
+    }
+
+    func testFocusWarningBeforeOrAfterSubmissionKeepsOneFullEntryAndRecording() async throws {
+        for posted in [true, false] {
+            let driver = TakeDriver()
+            defer { driver.service.shutdown() }
+            driver.outcome = InsertionOutcome(
+                delivery: posted ? .posted : .historyOnly, warning: "Focus changed")
+            let take = driver.make()
+            guard case .completed(let result) = try await driver.run(take) else {
+                return XCTFail("Lost delivery outcome")
+            }
+            XCTAssertEqual(result, driver.outcome)
+            XCTAssertEqual(driver.saved.count, 1)
+            XCTAssertEqual(driver.saved.first?.0.text, driver.text)
+            XCTAssertEqual(driver.saved.first?.1, driver.raw)
+            XCTAssertEqual(driver.submissions, posted ? 1 : 0)
+            XCTAssertFalse(take.retire(recover: true))
+        }
     }
 }

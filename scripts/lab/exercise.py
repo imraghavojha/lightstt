@@ -113,11 +113,14 @@ try:
         raw=Path(file).read_bytes()
         record=json.loads(raw)
         assert len(raw)<=32768 and 1<=len(record['events'])<=128
-        assert record['schema']==3 and (file!='failure.json' or record['wrapped'])
+        assert record['schema']==5 and (file!='failure.json' or record['wrapped'])
         events=[row['event'] for row in record['events']]
         assert all(tag in events for tag in required), (file, 'missing event')
         if file=='switch.json':
             assert events.count('submitted')==3
+            assert len(record['takes'])==len(events)
+            tagged=[i for event,i in zip(events,record['takes']) if event=='submitted']
+            assert len(set(tagged))==3 and all(1<=v<=128 for v in tagged)
         for secret in [*expected.values(),'fixture-headset','fixture-internal','LightTTS-Fixture']:
             assert secret.encode('utf8') not in raw
         report('exercise.trace',[len(events),len(raw),record['wrapped']])

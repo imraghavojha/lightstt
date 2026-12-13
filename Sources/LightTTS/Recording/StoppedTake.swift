@@ -16,18 +16,19 @@ final class StoppedTake {
     private let focus: FocusTicket
     private let autoPaste: Bool
     private let processingStart: TimeInterval
-    private let save: (HistoryEntry, [Float]?) -> Void
+    private let save: (HistoryEntry, PCM16k?) -> Void
     private var item: HistoryEntry
-    private var original: [Float]
-    private var archiveAudio: [Float]?
+    private var original: PCM16k
+    private var archiveAudio: PCM16k?
     private var began = false
     private var saved = false
     private var retired = false
 
     init(
         request: ModelSession.Request?, focus: FocusTicket, autoPaste: Bool, inputName: String,
-        started: Date, processingStart: TimeInterval, samples: [Float], archiveAudio: [Float]?,
-        save: @escaping (HistoryEntry, [Float]?) -> Void
+        started: Date, processingStart: TimeInterval, samples: PCM16k, archiveAudio: PCM16k?,
+        timingGap: InputClock.Interval = .none,
+        save: @escaping (HistoryEntry, PCM16k?) -> Void
     ) {
         self.request = request
         self.focus = focus
@@ -41,6 +42,7 @@ final class StoppedTake {
         item.modelName = request?.model.name
         item.recordingDuration = Double(samples.count) / 16_000
         item.mode = "Transcription failed"
+        item.inputGapMinimumMS = timingGap.minimumMilliseconds
     }
 
     private func commit() {
@@ -63,7 +65,7 @@ final class StoppedTake {
         }
         retired = true
         archiveAudio = nil
-        original = []
+        original = PCM16k(samples: [])
         return recoverable
     }
 
@@ -94,30 +96,14 @@ final class StoppedTake {
             guard stage(.processing) else { throw CancellationError() }
             Diagnostics.shared.record(.modelAvailable)
         }
-        let remove = UserDefaults.standard.bool(forKey: "removeSilence")
-        let normalize = UserDefaults.standard.bool(forKey: "normalizeAudio")
-        LaunchTrace.mark("audio-processing-start")
-        let samples: [Float]
-        if remove || normalize {
-            samples = await Task.detached(priority: .userInitiated) { [original] in
-                AudioProcessing.apply(original, removeSilence: remove, normalize: normalize)
-            }.value
-        } else {
-            samples = original
-        }
-        original = []
-        try check()
-        LaunchTrace.mark("audio-processing-end")
-        guard !samples.isEmpty else { return .noSpeech }
-        LaunchTrace.mark("inference-start")
-        let text = try await engine.transcribe(
-            PCM16k(samples: samples), using: configuration, purpose: .live)
-        LaunchTrace.mark("inference-finished")
+        let (text, count) = try await infer(
+            using: engine, configuration: configuration, check: check)
         try check()
         guard !text.isEmpty else { return .noSpeech }
-        if fixtureOnly { return .fixture(samples.count) }
+        if fixtureOnly { return .fixture(count) }
         guard claim() else { throw CancellationError() }
-        Diagnostics.shared.record(.deliveryClaimed)
+        let attempt = focus.receipt.attempt
+        Diagnostics.shared.record(.deliveryClaimed, attempt: attempt)
         item.text = text
         item.mode = "Voice to text"
         item.processingDuration = ProcessInfo.processInfo.systemUptime - processingStart
@@ -126,7 +112,7 @@ final class StoppedTake {
         // cancel can stop Return or readback, but must not erase that delivery.
         focus.receipt.onSubmit = { [weak self] in
             if active() {
-                Diagnostics.shared.record(.submitted)
+                Diagnostics.shared.record(.submitted, attempt: attempt)
                 self?.commit()
             }
         }
@@ -138,9 +124,39 @@ final class StoppedTake {
         guard outcome.delivery != .skipped else {
             throw SpeechError.audio("Could not finish inserting text.")
         }
-        if outcome.delivery == .historyOnly { Diagnostics.shared.record(.historyOnly) }
+        if outcome.delivery == .historyOnly {
+            Diagnostics.shared.record(.historyOnly, attempt: attempt)
+        }
         // History-only fallback has no clipboard or key event to submit.
         commit()
         return .completed(outcome)
+    }
+
+    // Keep transformed PCM and the inference request out of the insertion
+    // continuation. Once the call returns only the archive owns the original.
+    private func infer(
+        using engine: any TranscriptionServicing, configuration: EngineConfiguration,
+        check: () throws -> Void
+    ) async throws -> (String, Int) {
+        let remove = UserDefaults.standard.bool(forKey: "removeSilence")
+        let normalize = UserDefaults.standard.bool(forKey: "normalizeAudio")
+        LaunchTrace.mark("audio-processing-start")
+        let samples: PCM16k
+        if remove || normalize {
+            samples = await Task.detached(priority: .userInitiated) { [original] in
+                AudioProcessing.prepare(original, removeSilence: remove, normalize: normalize)
+            }.value
+        } else {
+            samples = original
+        }
+        original = PCM16k(samples: [])
+        try check()
+        LaunchTrace.mark("audio-processing-end")
+        guard !samples.isEmpty else { return ("", 0) }
+        LaunchTrace.mark("inference-start")
+        let text = try await engine.transcribe(
+            samples, using: configuration, purpose: .live)
+        LaunchTrace.mark("inference-finished")
+        return (text, samples.count)
     }
 }

@@ -6,10 +6,10 @@ import ServiceManagement
 import LightTTSCore
 
 extension SettingsView {
-    var header: some View {
+    var header: StatusHeader {
         StatusHeader(
             title: controller.settingsSelection, dark: dark, signal: controller.signalLabel,
-            devices: devices, selectedInput: selectedInput)
+            devices: devices)
     }
 }
 
@@ -19,36 +19,38 @@ extension SettingsView {
     @Published var value: String?
 }
 
-private struct StatusHeader: View {
+struct StatusHeader: View {
     let title: String
     let dark: Bool
     @ObservedObject var signal: MicrophoneLabel
     @ObservedObject var devices: InputCatalogue
-    let selectedInput: String
+    @AppStorage(InputSelection.key, store: SettingsDefaults.store) private(set) var selectedInput =
+        ""
 
     var body: some View {
+        let choices = devices.choices(for: selectedInput)
         HStack {
             Text(title).font(.system(size: 13, weight: .bold))
             Spacer()
-            if let status = signal.value { Text(status).font(.caption).lineLimit(1) }
+            if let status = signal.value {
+                Text(status).font(.caption).lineLimit(1).accessibilityIdentifier(
+                    "lighttts.inputStatus")
+            }
             Menu {
-                let selected = selectedInput
                 if let status = signal.value {
                     Text(status)
                     Text("Changes apply to the next recording")
                     Divider()
                 }
-                ForEach(devices.choices(for: selected), id: \.id) { device in
-                    Button {
-                        InputSelection.current = device.id
-                    } label: {
-                        if device.id == selected {
-                            Label(device.name, systemImage: "checkmark")
-                        } else {
-                            Text(device.name)
-                        }
+                Picker(
+                    "Microphone",
+                    selection: Binding(
+                        get: { selectedInput }, set: { InputSelection.current = $0 })
+                ) {
+                    ForEach(choices, id: \.id) { device in
+                        Text(device.name).tag(device.id)
                     }
-                }
+                }.pickerStyle(.inline).labelsHidden()
             } label: {
                 Image(systemName: "laptopcomputer").font(.system(size: 14)).foregroundStyle(
                     .secondary)
@@ -61,6 +63,9 @@ private struct StatusHeader: View {
                         endPoint: .bottom), in: Circle()
                 ).overlay(Circle().stroke(Color.primary.opacity(0.16), lineWidth: 0.5)).offset(x: 6)
                 .help("Select microphone")
+                .accessibilityLabel("Select microphone")
+                .accessibilityValue(Text(choices.first { $0.id == selectedInput }?.name ?? ""))
+                .accessibilityIdentifier("lighttts.microphone")
         }.padding(.horizontal, 16).frame(height: 48).background(
             Color(
                 nsColor: dark

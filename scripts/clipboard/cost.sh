@@ -1,0 +1,31 @@
+#!/bin/bash
+set -euo pipefail
+[[ ${RUNNER_ENVIRONMENT:-} == github-hosted && ${GITHUB_ACTIONS:-} == true && $(uname -m) == arm64 ]]
+[[ $(sysctl -n hw.model) == VirtualMac* ]]
+tmp=$(mktemp -d)
+swiftc -O -parse-as-library -module-name LightTTSRuntime -emit-module -emit-library \
+  $(find Sources/LightTTSRuntime -name '*.swift') \
+  -emit-module-path "$tmp/LightTTSRuntime.swiftmodule" -o "$tmp/libLightTTSRuntime.dylib"
+clang -fobjc-arc -O2 -c scripts/lab/resources.m -o "$tmp/resources.o"
+for arm in 0 1; do
+    if [[ $arm == 0 ]]; then
+        # Incumbent implementation, fixed independently of any experiment branch.
+        git cat-file blob 9d2e610c454499fb1b134a6b4f39c0068a90ec93 > "$tmp/source"
+    else
+        cp Sources/LightTTS/Platform/macOS/Insertion/ClipboardSession.swift "$tmp/source"
+    fi
+    sed '/private func restore(_ snapshot: Snapshot, expected: Int) {/a\
+        BoardCost.restore = BoardCost.sample(); defer { BoardCost.restore += BoardCost.sample() }
+' "$tmp/source" >"$tmp/ClipboardSession.swift"
+    grep -q BoardCost.restore "$tmp/ClipboardSession.swift"
+    swiftc -O -parse-as-library -L "$tmp" -I "$tmp" -lLightTTSRuntime -Xlinker -rpath -Xlinker "$tmp" \
+      "$tmp/resources.o" "$tmp/ClipboardSession.swift" scripts/clipboard/BoardCost.swift -o "$tmp/run$arm"
+done
+for trial in {0..7}; do
+    for size in {0..3}; do
+        first=$(((trial + size) % 2))
+        for arm in "$first" "$((1-first))"; do
+            "$tmp/run$arm" "$arm" "$size"
+        done
+    done
+done

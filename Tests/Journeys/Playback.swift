@@ -3,7 +3,7 @@ import Foundation
 /// These ports expose separate command and observed state. A delayed
 /// pause changes only on the third poll. The "ignore" cases acknowledge
 /// the command but never change state.
-private final class Player: PlayerControlling {
+private final class Player: ImmediatePlayer {
     let action: PlayerAction
     let tracker = PlayerIntentTracker()
     var observed: String
@@ -60,7 +60,10 @@ private final class Player: PlayerControlling {
 private final class Levels: OutputVolumeControlling {
     var volume: [UInt32: Float] = [1: 0.5, 2: 1]
     func volumes() -> [(UInt32, Float)] { volume.map { ($0.key, $0.value) } }
-    func setVolume(_ value: Float, channel: UInt32) { volume[channel] = value }
+    func setVolume(_ value: Float, channel: UInt32) -> Bool {
+        volume[channel] = value
+        return true
+    }
 }
 
 @MainActor

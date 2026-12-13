@@ -9,16 +9,24 @@ final class AudioCapture: @unchecked Sendable {
     private let io = DispatchQueue(label: "com.lighttts.microphone", qos: .userInitiated)
     private var monitor: RouteMonitor?
     private var broken = false
+    private var gap = InputClock.Interval.none
+    var timingGap: InputClock.Interval { lock.withLock { gap } }
     var interrupted: Bool { lock.withLock { broken } }
     private var closed = false
     private var source: HALInput?
     private let lock = NSLock()
-    private var samples: [Float] = []
+    private var samples = CaptureStorage()
     private var stream: MicrophoneStream?
     private var active = false
     private var usesTestFile = false
     private let onLevel: (Float) -> Void
-    init(onLevel: @escaping (Float) -> Void) { self.onLevel = onLevel }
+    private let inventory: InputInventory?
+    private let preferDirect: Bool
+    init(inventory: InputInventory? = nil, preferDirect: Bool = true, onLevel: @escaping (Float) -> Void) {
+        self.inventory = inventory
+        self.preferDirect = preferDirect
+        self.onLevel = onLevel
+    }
     func start(deviceUID: String? = nil) throws {
         if let path = ProcessInfo.processInfo.environment["LIGHTTTS_TEST_AUDIO"], !path.isEmpty {
             let file = try AVAudioFile(forReading: URL(fileURLWithPath: path))
@@ -55,7 +63,7 @@ final class AudioCapture: @unchecked Sendable {
     private func configure(deviceUID: String, disconnected: @escaping @Sendable () -> Void) throws -> InputRoute {
         guard !lock.withLock({ closed }) else { throw CancellationError() }
         let expected = try InputDevice.resolve(deviceUID)
-        let unit = try HALInput(device: expected.device, queue: io) { [weak self] fault in
+        let unit = try HALInput(device: expected.device, queue: io, preferDirect: preferDirect) { [weak self] fault in
             self?.receive(fault: fault, disconnected: disconnected)
         }
         guard InputDevice.matches(unit.device, expected: expected), let stream = MicrophoneStream(unit.format) else {
@@ -78,7 +86,8 @@ final class AudioCapture: @unchecked Sendable {
         guard isActive, unit.healthy, InputDevice.matches(unit.device, expected: expected) else {
             throw SpeechError.audio("The active microphone does not match the selection.")
         }
-        return InputRoute(device: expected.device, name: InputDevice.name(of: expected.device))
+        let label = expected.description(in: inventory, fallback: InputDevice.name(of: expected.device))
+        return InputRoute(identity: expected, name: label)
     }
 
     /// Live samples and the converter belong exclusively to the capture queue.
@@ -95,7 +104,11 @@ final class AudioCapture: @unchecked Sendable {
     }
 
     private func receive(fault: Bool, disconnected: @Sendable () -> Void) {
-        guard isActive else { return }
+        guard isActive, let source else { return }
+        if monitor?.valid(source) == false {
+            if interrupt() { disconnected() }
+            return
+        }
         let level = drainBuffers()
         if fault || stream?.failed == true {
             if interrupt() { disconnected() }
@@ -131,7 +144,13 @@ final class AudioCapture: @unchecked Sendable {
         closed = true
         let unit = source
         lock.unlock()
-        if let unit, !unit.seal() { lock.withLock { broken = true } }
+        if let unit {
+            let sealed = unit.seal()
+            lock.withLock {
+                gap = unit.timingGap
+                if !sealed { broken = true }
+            }
+        }
     }
 
     private func claimSamples() -> Bool {
@@ -143,8 +162,8 @@ final class AudioCapture: @unchecked Sendable {
 
     // The file path is already sealed by the append lock. The actual hardware
     // path always runs behind any previously scheduled conversion.
-    @MainActor func finish(_ complete: @escaping @MainActor @Sendable ([Float]) -> Void) {
-        guard claimSamples() else { complete([]); return }
+    @MainActor func finish(_ complete: @escaping @MainActor @Sendable (PCM16k) -> Void) {
+        guard claimSamples() else { complete(PCM16k(samples: [])); return }
         if usesTestFile {
             complete(finalSamples())
         } else {
@@ -157,8 +176,8 @@ final class AudioCapture: @unchecked Sendable {
         }
     }
 
-    func stop() -> [Float] {
-        guard claimSamples() else { return [] }
+    func stop() -> PCM16k {
+        guard claimSamples() else { return PCM16k(samples: []) }
         if usesTestFile { return finalSamples() }
         return io.sync {
             defer { monitor = nil; source = nil }
@@ -166,17 +185,26 @@ final class AudioCapture: @unchecked Sendable {
         }
     }
 
-    private func finalSamples() -> [Float] {
-        if source != nil { _ = drainBuffers() }
+    private func finalSamples() -> PCM16k {
+        if let source {
+            if monitor?.valid(source, atStop: true) == false {
+                Diagnostics.shared.record(.routeFailed)
+                lock.withLock { broken = true }
+            }
+            _ = drainBuffers()
+        }
         stream?.finish(into: &samples)
         if stream?.failed == true {
             Diagnostics.shared.record(.conversionFailure)
             lock.withLock { broken = true }
         }
-        let result = samples
+        let result = samples.take()
         stream = nil
-        samples = []
         LaunchTrace.mark("capture-stop-end")
         return result
     }
+}
+
+extension CaptureStorage: MicrophoneSink {
+    func store(_ frames: UnsafeBufferPointer<Float>) { append(contentsOf: frames) }
 }

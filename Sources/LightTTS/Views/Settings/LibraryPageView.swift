@@ -129,6 +129,11 @@ struct LibraryPageView: View {
                 } label: {
                     Text(item.text.isEmpty ? "\(item.mode ?? "Interrupted recording") · Process again to transcribe" : item.text).lineLimit(expanded ? nil : 2).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }.buttonStyle(.responsive)
+                if let minimum = item.inputGapMinimumMS {
+                    let note = "Input timing gap of at least \(minimum) ms. Check this recording."
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange).help(note).accessibilityLabel(note)
+                }
                 if !expanded && hoveredID == item.id {
                     Menu {
                         Button("Copy") { copy(item) }.disabled(item.text.isEmpty)
@@ -202,6 +207,9 @@ struct LibraryPageView: View {
             VStack(spacing: 12) {
                 HStack { Image(systemName: "mic.fill"); Text(item.mode ?? "Not available").fontWeight(.bold); Spacer(); providerBadge }.padding(.horizontal, 14).frame(height: 49).background(cardColor, in: RoundedRectangle(cornerRadius: 14)).overlay(drawerCardEdge)
                 VStack(spacing: 12) {
+                    if let minimum = item.inputGapMinimumMS {
+                        metadataRow("exclamationmark.triangle", "Input timing gap", "≥ \(minimum) ms", .orange)
+                    }
                     metadataRow("headphones", item.inputName ?? "Not available", item.recordingDuration.map { String(format: "%.1fs", $0) } ?? "—", .pink)
                     metadataRow("provider", item.modelName ?? "Not available", item.processingDuration.map { String(format: "%.0f ms", $0 * 1000) } ?? "—", .purple)
                 }.padding(14).background(cardColor, in: RoundedRectangle(cornerRadius: 14)).overlay(drawerCardEdge)
@@ -239,7 +247,14 @@ struct LibraryPageView: View {
         }.frame(width: 20, height: 20)
     }
     private func duration(_ value: Double) -> String { let seconds = max(0, Int(value)); return String(format: "%d:%02d", seconds / 60, seconds % 60) }
-    private func copy(_ item: HistoryEntry) { if !item.text.isEmpty { writeTranscriptToClipboard(item.text) } }
+    private func copy(_ item: HistoryEntry) {
+        do { try writeTranscriptToClipboard(item.text, using: .shared) }
+        catch {
+            if controller.recordings.warning == nil {
+                controller.recordings.warning = "Could not verify the clipboard. Please copy again."
+            }
+        }
+    }
 }
 private struct HistoryGroup: Identifiable { let date: Date; let entries: [HistoryEntry]; var id: Date { date } }
 

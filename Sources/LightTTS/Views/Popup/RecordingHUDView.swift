@@ -28,7 +28,9 @@ enum RecordingHUDStyle: Equatable {
     private var messageLabel: NSTextField?
     private let closeButton = NSButton()
     private var shapeFrame = NSRect.zero
-    private var level: CGFloat = 0
+    private var motion = MeterMotion()
+    private var level: CGFloat { motion.drawn }
+    private static let linear = CAMediaTimingFunction(name: .linear)
     private var lastLevelTime: CFTimeInterval = 0
 
     private static let miniFill = NSColor(
@@ -109,7 +111,7 @@ enum RecordingHUDStyle: Equatable {
         message = newMessage
         copied = newCopied
         if newState != "recording" && newState != "starting" {
-            level = 0
+            motion = MeterMotion()
             lastLevelTime = 0
             stroke.strokeColor = NSColor.white.cgColor
         }
@@ -120,12 +122,15 @@ enum RecordingHUDStyle: Equatable {
         if appearing {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
+            // The previous state may still have a running spring or spinner
+            // when a confirmation arrives. Start at the collapsed shape.
+            clearAnimations()
             layoutCollapsed()
             CATransaction.commit()
         }
         switch style {
-        case .mini: layoutMini(animated: true)
-        case .island(let metrics): layoutIsland(metrics, animated: true)
+        case .mini: layoutMini(appearing: appearing)
+        case .island(let metrics): layoutIsland(metrics, appearing: appearing)
         }
         setAccessibilityLabel(newState == "error" ? newMessage : newState.capitalized)
     }
@@ -145,17 +150,14 @@ enum RecordingHUDStyle: Equatable {
     /// sample, so the bars move continuously instead of jumping at the capture rate.
     func setLevel(_ value: Float) {
         guard state == "recording" else { return }
-        let target = CGFloat(min(1, max(0, value)))
-        // A flat signal needs no render transaction after the first sample.
-        guard lastLevelTime == 0 || target != level else { return }
-        // Rise quickly, fall gently.
-        level = target > level ? target : level * 0.6 + target * 0.4
+        let changed = motion.update(value, scale: stroke.contentsScale, island: isIsland)
         let now = CACurrentMediaTime()
         let interval = lastLevelTime == 0 ? 0.08 : min(0.15, max(0.04, now - lastLevelTime))
         lastLevelTime = now
+        guard changed else { return }
         CATransaction.begin()
         CATransaction.setAnimationDuration(interval)
-        CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .linear))
+        CATransaction.setAnimationTimingFunction(Self.linear)
         drawMeter(duration: interval)
         if case .island = style { dot.opacity = Float(0.55 + 0.45 * min(1, level * 3)) }
         CATransaction.commit()
@@ -191,7 +193,7 @@ enum RecordingHUDStyle: Equatable {
 
     private var miniCenter: CGPoint { CGPoint(x: bounds.midX, y: bounds.midY + 9.5) }
 
-    private func layoutMini(animated: Bool) {
+    private func layoutMini(appearing: Bool) {
         let center = miniCenter
         var width: CGFloat = 60
         var height: CGFloat = 32
@@ -235,7 +237,8 @@ enum RecordingHUDStyle: Equatable {
         }
         let frame = CGRect(
             x: center.x - width / 2, y: center.y - height / 2, width: width, height: height)
-        animateShape(to: frame, radius: min(height / 2, 18), spring: (420, 30))
+        animateShape(
+            to: frame, radius: min(height / 2, 18), spring: (420, 30), appearing: appearing)
         let fade = state != "idle"
         transition {
             self.shape.opacity = fade ? 1 : 0
@@ -295,7 +298,7 @@ enum RecordingHUDStyle: Equatable {
         setClose(showClose, center: closeCenter, help: state == "error" ? "Dismiss" : "Cancel")
     }
 
-    private func layoutIsland(_ metrics: IslandMetrics, animated: Bool) {
+    private func layoutIsland(_ metrics: IslandMetrics, appearing: Bool) {
         let top = bounds.maxY
         let expanded = state != "idle"
         let isError = state == "error"
@@ -304,7 +307,7 @@ enum RecordingHUDStyle: Equatable {
         let height = notchHeight + (isError ? 40 : 0)
         let frame = CGRect(
             x: bounds.midX - width / 2, y: top - height, width: width, height: height)
-        animateShape(to: frame, radius: isError ? 16 : 11, spring: (300, 24))
+        animateShape(to: frame, radius: isError ? 16 : 11, spring: (300, 24), appearing: appearing)
         transition {
             self.shape.opacity = 1
             self.shape.transform = CATransform3DIdentity
@@ -406,7 +409,7 @@ enum RecordingHUDStyle: Equatable {
             step.fromValue = stroke.presentation()?.path ?? stroke.path
             step.toValue = path
             step.duration = duration
-            step.timingFunction = CAMediaTimingFunction(name: .linear)
+            step.timingFunction = Self.linear
             stroke.add(step, forKey: "path")
         } else {
             stroke.removeAnimation(forKey: "path")
@@ -435,9 +438,10 @@ enum RecordingHUDStyle: Equatable {
 
     /// Springs the shape to a new frame. Bounds, position, radius and shadow move together.
     private func animateShape(
-        to frame: CGRect, radius: CGFloat, spring: (stiffness: CGFloat, damping: CGFloat)
+        to frame: CGRect, radius: CGFloat, spring: (stiffness: CGFloat, damping: CGFloat),
+        appearing: Bool
     ) {
-        let from = shape.presentation() ?? shape
+        let from = appearing ? shape : (shape.presentation() ?? shape)
         let old = (
             bounds: from.bounds, position: from.position, radius: from.cornerRadius,
             shadow: from.shadowPath
@@ -453,6 +457,12 @@ enum RecordingHUDStyle: Equatable {
             ("shadowPath", old.shadow, shape.shadowPath),
         ]
         for (key, fromValue, toValue) in values {
+            // Never elide a retarget of a moving spring.
+            if let old = fromValue as? NSObject, old.isEqual(toValue),
+                shape.animation(forKey: key) == nil
+            {
+                continue
+            }
             let animation = CASpringAnimation(keyPath: key)
             animation.fromValue = fromValue
             animation.toValue = toValue
@@ -509,6 +519,9 @@ enum RecordingHUDStyle: Equatable {
         label.textColor = color
         label.toolTip = state == "error" ? text : nil
         if !text.isEmpty { label.frame = frame }
+        // An alpha-zero NSTextField still wins hit testing over Cancel
+        // after a previous message. Keep inactive content out of the hit tree.
+        label.isHidden = text.isEmpty
         label.alphaValue = text.isEmpty ? 0 : 1
     }
 
@@ -538,19 +551,31 @@ enum RecordingHUDStyle: Equatable {
         label.textColor = .white
         label.maximumNumberOfLines = 3
         label.lineBreakMode = .byTruncatingTail
-        addSubview(label)
+        addSubview(label, positioned: .below, relativeTo: closeButton)
         messageLabel = label
         return label
     }
 
+    private func clearAnimations() {
+        for layer in [shape, barGroup, stroke, icon, badge, dot, spinner] {
+            layer.removeAllAnimations()
+        }
+    }
+
     func didHide() {
-        stopSpinner()
-        stroke.removeAnimation(forKey: "path")
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        clearAnimations()
         lastLevelTime = 0
-        level = 0
+        motion = MeterMotion()
+        messageLabel?.isHidden = true
         messageLabel?.stringValue = ""
         messageLabel?.toolTip = nil
         message = ""
+        copied = false
+        stroke.strokeColor = NSColor.white.cgColor
+        setAccessibilityLabel("Idle")
         state = "idle"
     }
 

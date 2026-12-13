@@ -82,6 +82,9 @@ import ApplicationServices
         mark(1)
         check(AXIsProcessTrusted() && CGPreflightPostEventAccess())
         await eventually { active() }
+        await RecordingHUDView.checkPresentation(island: false)
+        await RecordingHUDView.checkPresentation(island: true)
+        check(active())
         check(app.installTestShortcuts())
         let observer = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.activeSpaceDidChangeNotification,
@@ -97,6 +100,46 @@ import ApplicationServices
             await eventually { app.state == "idle" && !app.recordingPanelVisible }
         }
         mark(3)
+        // Drop just the notification for a physical release. Independently
+        // check the event source while the key is held and after key-up.
+        if env["SPACE_MODE"] != "direct" {
+            HotkeyMonitor.suppressRelease = 2
+            key(64, true)
+            await eventually { app.state == "recording" }
+            await pause(900)
+            let witness = app.probePhysicalKey()
+            let listening = CGPreflightListenEventAccess()
+            check(app.state == "recording")
+            key(64, false)
+            await eventually { HotkeyMonitor.lost == 1 }
+            let off = !app.probePhysicalKey()
+            print("LAB spaces.held", witness ? 1 : 0)
+            print("LAB spaces.up", off ? 1 : 0)
+            print("LAB spaces.trusted", listening ? 1 : 0)
+            fflush(stdout)
+            await pause(1900)
+            print("LAB spaces.stuck", app.state == "recording" ? 1 : 0)
+            fflush(stdout)
+            check(witness && off && app.state == "error" && app.message.contains("silent"))
+            app.cancel()
+            await eventually { app.state == "idle" && !app.recordingPanelVisible }
+            // With a missing toggle-up, the next press must stop this take
+            // instead of being swallowed as an auto-repeat.
+            HotkeyMonitor.suppressRelease = 1
+            key(79, true)
+            await eventually { app.state == "recording" }
+            await pause(550)
+            key(79, false)
+            await eventually { HotkeyMonitor.lost == 2 }
+            await pause(850)
+            check(app.state == "recording")
+            await press(79)
+            await eventually { app.state != "recording" }
+            check(app.state == "error" && app.message.contains("silent"))
+            app.cancel()
+            await eventually { app.state == "idle" && !app.recordingPanelVisible }
+            print("LAB spaces.recovered", HotkeyMonitor.lost)
+        }
         key(64, true)
         await eventually { app.state == "recording" }
         await press(106)

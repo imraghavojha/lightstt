@@ -3,7 +3,15 @@ import Foundation
 /// Advance explicitly. Model a real run loop where invalidating a timer cannot retract
 /// its callback once the callback has been queued to the main actor.
 @MainActor
-final class TestClock: RuntimeScheduling {
+final class TestClock: InputScheduling {
+    private final class Stamp: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = 0.0
+        func read() -> Double { lock.withLock { value } }
+        func write(_ now: Double) { lock.withLock { value = now } }
+    }
+    private let stamp = Stamp()
+    var sampleTime: @Sendable () -> TimeInterval { { [stamp] in stamp.read() } }
     final class Ticket: ScheduledCancellation {
         var cancelled = false
         func cancel() { cancelled = true }
@@ -15,9 +23,10 @@ final class TestClock: RuntimeScheduling {
         let fire: @MainActor () -> Void
     }
 
-    private(set) var monotonicTime = 0.0
+    private(set) var monotonicTime = 0.0 { didSet { stamp.write(monotonicTime) } }
     private(set) var jobs: [Job] = []
-    var wallTime: Date { Date(timeIntervalSince1970: monotonicTime) }
+    var wallOffset: TimeInterval = 0
+    var wallTime: Date { Date(timeIntervalSince1970: monotonicTime + wallOffset) }
 
     func schedule(after delay: TimeInterval, _ action: @escaping @MainActor () -> Void)
         -> any ScheduledCancellation

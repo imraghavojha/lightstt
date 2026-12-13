@@ -9,6 +9,20 @@ final class FrameCount: @unchecked Sendable {
     static let shared = FrameCount()
     private let lock = NSLock()
     private var serial = 0
+    private var subscriptionsOff = false
+    private var wrongDevice = false
+    private var reads = 0
+
+    func rejectSubscriptions(_ reject: Bool) { lock.withLock { subscriptionsOff = reject } }
+    func replaceDevice(_ replace: Bool) { lock.withLock { wrongDevice = replace } }
+    var reject: Bool { lock.withLock { subscriptionsOff } }
+    var changed: Bool {
+        lock.withLock {
+            if subscriptionsOff || wrongDevice { reads += 1 }
+            return wrongDevice
+        }
+    }
+    var checks: Int { lock.withLock { reads } }
     private var frames = 0
     private var streams = 0
     private var readback: AudioDeviceID?
@@ -59,6 +73,36 @@ enum RouteExercise {
         }
         check(false, line: line)
     }
+    private final class Token: @unchecked Sendable {
+        @inline(never) func called() { withExtendedLifetime(self) {} }
+    }
+    private final class Witness {
+        weak var retained: Token?
+    }
+
+    /// Drop real observers before a route changes. A successful Remove
+    /// status alone failed to prevent retention with a rebridged block.
+    private static func subscriptions(_ pin: String) async {
+        let queue = DispatchQueue(label: "test.route")
+        var group: [Witness] = []
+        for i in 0..<200 {
+            let id = i.isMultiple(of: 2) ? "" : pin
+            guard let route = try? InputDevice.resolve(id) else {
+                check(false)
+                return
+            }
+            let ticket = Token()
+            let witness = Witness()
+            witness.retained = ticket
+            let owner = RouteMonitor(route: route, queue: queue) { ticket.called() }
+            check(owner.confirmedCount == (route.followsDefault ? 5 : 4))
+            group.append(witness)
+            withExtendedLifetime(owner) {}
+        }
+        await wait { group.allSatisfy { $0.retained == nil } }
+        evidence("retired", [group.count, group.filter { $0.retained != nil }.count])
+    }
+
     static func run(_ app: AppController, menu: MenuBarController) async {
         let env = ProcessInfo.processInfo.environment
         check(env["GITHUB_ACTIONS"] == "true" && env["RUNNER_ENVIRONMENT"] == "github-hosted")
@@ -79,6 +123,7 @@ enum RouteExercise {
             check(false)
             return
         }
+        await subscriptions(initial.id)
         let keys = [""] + inputs.map(\.id)
         let choices = Set(keys)
         await wait { Set(InputCatalogue.shared.choices(for: "").map(\.id)) == choices }
@@ -97,7 +142,8 @@ enum RouteExercise {
             let checked = menu.realMicrophones().items.filter { $0.state == .on }
             check(checked.count == 1 && checked[0].representedObject as? String == uid)
             check(
-                InputSelection.current == uid && SettingsView(controller: app).selectedInput == uid)
+                InputSelection.current == uid
+                    && SettingsView(controller: app).header.selectedInput == uid)
         }
         let initialHistory = app.history.count
         let firstCount = NSPasteboard.general.changeCount
@@ -254,6 +300,42 @@ enum RouteExercise {
             evidence("recovered", [iteration, elapsed])
         }
         evidence("unplug", [6])
+
+        // A simulated readback fault while the actual VM input continues
+        // to deliver packets. Only this capture's listener registration and
+        // route query result are faulted. Do not touch any system preferences.
+        // Then reproduce a changed identity immediately before Stop while
+        // registration succeeded but no change callback has arrived yet.
+        for step in 0..<7 {
+            let probe = FrameCount.shared
+            probe.rejectSubscriptions(step < 4)
+            choose(keys[step % 3])
+            app.start()
+            await wait { app.state == "recording" && app.observedSignal == .silent }
+            await pause(step < 4 ? 150 : 650)
+            let start = ProcessInfo.processInfo.systemUptime
+            let before = probe.checks
+            probe.replaceDevice(true)
+            if step % 2 == 1 || step >= 4 { app.stop() }
+            await wait { app.state == "error" }
+            let elapsed = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
+            let extra = probe.checks - before
+            evidence("read", [step, extra, app.message.contains("silent") ? 1 : 0])
+            check(extra > 0 && app.observedDevice == nil && elapsed < 2000)
+            check(app.message.contains("interrupted") || app.message.contains("disconnected"))
+            check(
+                probe.value > 0 && app.history.count == initialHistory
+                    && NSPasteboard.general.changeCount == firstCount)
+            probe.replaceDevice(false)
+            probe.rejectSubscriptions(false)
+            app.cancel()
+            choose(keys[(step + 1) % 3])
+            app.start()
+            await wait { app.state == "recording" && app.observedSignal == .silent }
+            app.cancel()
+            check(app.state == "idle" && !app.recordingPanelVisible)
+            evidence("watch", [step, elapsed, extra])
+        }
         RunLoop.main.perform { MainActor.assumeIsolated { NSApp.terminate(nil) } }
     }
 }

@@ -9,7 +9,7 @@
     BOOL playing;
     BOOL stopped;
     unsigned char pauses, resumes, reads, errors, scenario, track;
-    unsigned int generation;
+    unsigned int generation, trackReads;
 }
 - (void)announce {
     if (scenario == 'n') return;
@@ -45,7 +45,7 @@
         stopped = YES; playing = NO; [self announce];
     } else {
         generation++;
-        pauses = resumes = reads = errors = 0;
+        pauses = resumes = reads = errors = trackReads = 0;
         playing = command != 'p'; stopped = NO; track = 1;
         scenario = command;
     }
@@ -63,7 +63,20 @@
                 errors++;
                 return;
             }
-            if (scenario == 'm' && reads >= 4) return;
+            trackReads++;
+            // A user changes the transport during the potentially slow item
+            // query. No distributed notification arrives on these edges.
+            if (trackReads == 1 && (scenario == 'o' || scenario == 'h')) {
+                playing = NO;
+                stopped = scenario == 'h';
+            }
+            if (trackReads == 3 && (scenario == 'g' || scenario == 'y')) {
+                stopped = scenario == 'g';
+                playing = !stopped;
+            }
+            if ((scenario == 'm' && trackReads >= 3) ||
+                (scenario == 'c' && trackReads == 1) ||
+                (scenario == 'w' && trackReads == 2)) return;
             if (scenario == 'k') {
                 [reply setParamDescriptor:[NSAppleEventDescriptor descriptorWithTypeCode:'msng'] forKeyword:keyDirectObject];
                 return;
@@ -84,6 +97,9 @@
                forKeyword:keyErrorNumber];
             return;
         }
+        // Advance silently while the application rechecks the paused state
+        // after looking up the previously owned item.
+        if (scenario == 'x' && trackReads == 3 && !playing && !stopped) track++;
         OSType state = stopped ? 'kPSS' : playing ? 'kPSP' : 'kPSp';
         [reply setParamDescriptor:[NSAppleEventDescriptor descriptorWithEnumCode:state]
                forKeyword:keyDirectObject];
@@ -95,6 +111,8 @@
     unsigned int expected = generation;
     void (^apply)(void) = ^{
         if (expected == self->generation) {
+            // Change the item silently while the pause reply is outstanding.
+            if (!start && self->scenario == 'b') self->track++;
             self->playing = start;
             [self announce];
         }

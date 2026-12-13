@@ -39,21 +39,35 @@ public enum ParakeetVariant {
         switch value { case "ultra": return "parakeet-ultra"; case "redux": return "parakeet-redux"; case "tdt-ctc-110m": return "parakeet-tdt-ctc-110m"; case "ja": return "parakeet-ja"; default: return "parakeet-tdt-0.6b-" + (value ?? "v3") }
     }
 }
-private final class AppleAssetCache: @unchecked Sendable {
-    static let shared = AppleAssetCache()
-    private let lock = NSLock()
-    private var locale = ""
-    private var installed = false
-    func get(_ current: String) -> Bool { lock.lock(); defer { lock.unlock() }; return locale == current && installed }
-    func set(_ current: String, _ value: Bool) { lock.lock(); locale = current; installed = value; lock.unlock() }
-}
 public enum ModelStore {
     public static let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("LightTTS/Models", isDirectory: true)
     public static func path(_ model: Model) -> URL {
         let root = model.engine == "parakeet" && model.id.hasPrefix("custom-") ? directory.appendingPathComponent(model.id, isDirectory: true) : directory
         return root.appendingPathComponent(model.engine == "parakeet" ? ParakeetVariant.folder(model.version) : model.id, isDirectory: model.engine == "parakeet" || model.engine == "sherpa" || model.engine == "canary")
     }
-    public static func exists(_ model: Model) -> Bool { if model.engine == "cloud" { return true }; if model.engine == "apple" { return FileManager.default.fileExists(atPath: directory.appendingPathComponent(".apple-speech-installed").path) }; if model.engine == "parakeet" { return FileManager.default.fileExists(atPath: path(model).appendingPathComponent("Encoder.mlmodelc").path) }; if model.engine == "canary" { return ["Preprocessor", "EncoderInt4", "DecoderInt4", "Projection"].allSatisfy { FileManager.default.fileExists(atPath: path(model).appendingPathComponent($0 + ".mlmodelc").path) } }; if model.engine == "sherpa" { guard let files = model.files, !files.isEmpty else { return false }; return files.allSatisfy { FileManager.default.fileExists(atPath: path(model).appendingPathComponent($0.path).path) } }; return FileManager.default.fileExists(atPath: path(model).path) }
+    public static func path(_ model: Model, staging id: UUID) -> URL {
+        directory.appendingPathComponent(".stage-" + id.uuidString, isDirectory: true)
+            .appendingPathComponent(path(model).lastPathComponent, isDirectory: true)
+    }
+    public static func exists(_ model: Model) -> Bool {
+        if model.engine == "cloud" { return true }
+        if model.engine == "apple" {
+            return FileManager.default.fileExists(atPath: directory.appendingPathComponent(".apple-speech-installed").path)
+        }
+        return complete(model, at: path(model))
+    }
+    static func complete(_ model: Model, at url: URL) -> Bool {
+        switch model.engine {
+        case "parakeet", "canary":
+            return LocalModelAssets.coreML(at: url, engine: model.engine, version: model.version,
+                                           imported: model.id.hasPrefix("custom-"))
+        case "sherpa":
+            guard let files = model.files, !files.isEmpty else { return false }
+            return files.allSatisfy { LocalModelAssets.file(url.appendingPathComponent($0.path, isDirectory: false), bytes: $0.size) }
+        default:
+            return LocalModelAssets.file(url, bytes: model.size)
+        }
+    }
     public static func delete(_ model: Model) throws { if model.engine == "cloud" { try CloudKeychain.remove(id: model.id); return }; if model.engine == "apple" { try? FileManager.default.removeItem(at: directory.appendingPathComponent(".apple-speech-installed")); return }; try FileManager.default.removeItem(at: path(model)) }
     public static func download(_ model: Model, progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -75,11 +89,30 @@ public enum ModelStore {
                 try FileManager.default.moveItem(at: temporary, to: target)
                 completed += file.size
             }
-            try replaceDirectory(stage, destination: path(model)) { exists(model) }
+            try publish(model, from: stage, to: path(model))
             return
         }
 
-        if ["apple", "canary", "parakeet"].contains(model.engine) { try await HelperDownload.run(model); progress(1); return }
+        if model.engine == "apple" {
+            try await HelperDownload.run(model)
+            guard exists(model) else { throw SpeechError.model("Apple speech assets unavailable") }
+            progress(1)
+            return
+        }
+        if ["canary", "parakeet"].contains(model.engine) {
+            // A download must not expose a partial bundle to a recording in progress.
+            // The upstream cache accepts directories even when their contents are missing.
+            if exists(model) { progress(1); return }
+            let id = UUID()
+            let stage = path(model, staging: id)
+            let parent = stage.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: parent) }
+            try await HelperDownload.run(model, staging: id)
+            try publish(model, from: stage, to: path(model))
+            progress(1)
+            return
+        }
 
         guard let url = model.url, url.scheme?.lowercased() == "https", let hash = model.sha256, hash.count == 64, hash.allSatisfy({ $0.isHexDigit }) else { throw SpeechError.model("An HTTPS URL and SHA-256 are required") }
         let staged = try await ModelDownload(resumeURL: directory.appendingPathComponent(".resume-" + model.id), progress: progress).run(url: url)
@@ -89,7 +122,9 @@ public enum ModelStore {
         guard rename(staged.path, path(model).path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
     }
     public static func refreshAppleStatus() async {}
-    private static func replaceDirectory(_ staged: URL, destination: URL, validate: () -> Bool) throws {
+    static func publish(_ model: Model, from staged: URL, to destination: URL) throws {
+        try Task.checkCancellation()
+        guard complete(model, at: staged) else { throw SpeechError.model("Downloaded bundle is missing required files") }
         let fm = FileManager.default
         try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
         let backup = destination.deletingLastPathComponent().appendingPathComponent(".backup-" + UUID().uuidString)
@@ -98,7 +133,7 @@ public enum ModelStore {
         var moved = false
         do {
             try fm.moveItem(at: staged, to: destination); moved = true
-            guard validate() else { throw SpeechError.model("Downloaded bundle is missing required files") }
+            guard complete(model, at: destination) else { throw SpeechError.model("Downloaded bundle is missing required files") }
             if hadOld { try? fm.removeItem(at: backup) }
         } catch {
             if moved { try? fm.removeItem(at: destination) }
