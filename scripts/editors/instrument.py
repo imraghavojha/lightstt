@@ -5,7 +5,7 @@ import sys
 
 assert __debug__
 s = Path("Sources/LightTTS/FocusTarget.swift").read_text()
-key = "        let (role, subrole) = roles(element)"
+key = "        let (role, subrole) = roles(element, atStop: true)"
 assert s.count(key) == 1
 s = s.replace(
     key,
@@ -30,11 +30,11 @@ s = s.replace(
                 }
                 return attribute(element, key)""",
 )
-key = "        let (element, window) = focus(app)"
+key = "        let (element, window) = focus(app, atStop: true)"
 assert s.count(key) == 1
 s = s.replace(
     key,
-    """        let (element, window) = focus(app)
+    """        let (element, window) = focus(app, atStop: true)
         if element == nil {
             let fallback = Self.attribute(app, kAXFocusedUIElementAttribute)
             EditorInput.reply("SINGLE", [fallback == nil ? 0 : 1])
