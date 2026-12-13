@@ -10,16 +10,23 @@ import LightTTSCore
 
 /// Owned by HistoryArchive's serial queue. The existing JSON array remains
 /// readable by older releases. Reuse unchanged rows only when both the value
-/// and a digest of the actual bytes in the old file match. No second copy of
+/// and the digest of the containing page in the file match. No second copy of
 /// the encoded library is kept in memory.
 final class HistoryIndex {
     private typealias Digest = SIMD32<UInt8>
 
-    private struct Row {
-        let index: Int
+    private struct Page {
         let offset: Int
         let count: Int
         let digest: Digest
+    }
+    private var pages: [Page] = []
+
+    private struct Row {
+        let page: Int
+        let index: Int
+        let offset: Int
+        let count: Int
 
         func matches(_ value: HistoryEntry, in snapshot: [HistoryEntry]) -> Bool {
             let entry = snapshot[index]
@@ -67,30 +74,31 @@ final class HistoryIndex {
     /// truncated file or external changes simply cost a fresh JSON encoding.
     private struct Reader {
         let fd: Int32
-        private var start = 0
+        private var current: Int?
+        private var valid = false
         private var bytes = Data()
         init(url: URL, enabled: Bool) {
             fd = enabled ? open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK) : -1
         }
 
-        mutating func append(_ row: Row, to staging: inout Data) -> Bool {
-            guard fd >= 0, row.count <= block else { return false }
-            if row.offset < start || row.offset + row.count > start + bytes.count {
-                start = row.offset
-                bytes.count = block
+        mutating func append(_ row: Row, pages: [Page], to staging: inout Data) -> Bool {
+            guard fd >= 0 else { return false }
+            if current != row.page {
+                current = row.page
+                let page = pages[row.page]
+                bytes.count = page.count
                 let count = bytes.withUnsafeMutableBytes {
-                    pread(fd, $0.baseAddress!, block, off_t(start))
+                    pread(fd, $0.baseAddress!, page.count, off_t(page.offset))
                 }
-                bytes.count = max(0, count)
-                guard count >= row.count else { return false }
+                valid = count == page.count && bytes.withUnsafeBytes(digest) == page.digest
             }
-            return bytes.withUnsafeBytes { buffer in
-                let index = row.offset - start
-                let value = UnsafeRawBufferPointer(rebasing: buffer[index..<(index + row.count)])
-                guard digest(value) == row.digest else { return false }
+            guard valid else { return false }
+            bytes.withUnsafeBytes { buffer in
+                let value = UnsafeRawBufferPointer(
+                    rebasing: buffer[row.offset..<(row.offset + row.count)])
                 staging.append(contentsOf: value)
-                return true
             }
+            return true
         }
     }
 
@@ -130,11 +138,13 @@ final class HistoryIndex {
         let encoder = JSONEncoder()
         var reader = Reader(url: file, enabled: !rows.isEmpty)
         defer { if reader.fd >= 0 { close(reader.fd) } }
+        var nextPages = [Page]()
         var next = [UUID: Row](minimumCapacity: entries.count)
         // On any write failure, release old snapshots including deleted rows.
         var replaced = false
         defer {
             if !replaced {
+                pages.removeAll()
                 rows.removeAll()
                 snapshot.removeAll()
             }
@@ -144,36 +154,46 @@ final class HistoryIndex {
             staging.reserveCapacity(Self.block)
             var offset = 0
             func flush() throws {
+                if !staging.isEmpty {
+                    nextPages.append(
+                        Page(
+                            offset: offset, count: staging.count,
+                            digest: staging.withUnsafeBytes(Self.digest)))
+                }
                 try output.write(contentsOf: staging)
                 offset += staging.count
                 staging.removeAll(keepingCapacity: true)
             }
 
             staging.append(0x5b)
+            func punctuation(_ byte: UInt8) throws {
+                if staging.count == Self.block { try flush() }
+                staging.append(byte)
+            }
             for (i, entry) in entries.enumerated() {
-                if i > 0 { staging.append(0x2c) }
-                let start = offset + staging.count
+                if i > 0 { try punctuation(0x2c) }
                 if let cached = rows[entry.id], cached.matches(entry, in: snapshot) {
                     if staging.count + cached.count > Self.block { try flush() }
-                    if reader.append(cached, to: &staging) {
+                    if reader.append(cached, pages: pages, to: &staging) {
                         next[entry.id] = Row(
-                            index: i, offset: start, count: cached.count, digest: cached.digest)
+                            page: nextPages.count, index: i, offset: staging.count - cached.count,
+                            count: cached.count)
                         continue
                     }
                 }
                 let encoded = try encoder.encode(entry)
                 if staging.count + encoded.count > Self.block { try flush() }
                 if encoded.count <= Self.block {
-                    let hash = encoded.withUnsafeBytes(Self.digest)
                     next[entry.id] = Row(
-                        index: i, offset: start, count: encoded.count, digest: hash)
+                        page: nextPages.count, index: i, offset: staging.count, count: encoded.count
+                    )
                     staging.append(encoded)
                 } else {
                     try output.write(contentsOf: encoded)
                     offset += encoded.count
                 }
             }
-            staging.append(0x5d)
+            try punctuation(0x5d)
             try flush()
             previous = try preserveExisting(file, switching: switching)
         }
@@ -181,6 +201,7 @@ final class HistoryIndex {
         if file == original { original = nil }
         replaced = true
         snapshot = entries
+        pages = nextPages
         rows = next
         return previous
     }
