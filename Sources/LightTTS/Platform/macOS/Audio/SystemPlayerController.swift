@@ -156,6 +156,13 @@ final class SystemPlayerController: PlayerControlling {
     private func send(
         _ eventClass: String, _ eventID: String, player: String, properties: [String] = []
     ) -> NSAppleEventDescriptor? {
+        guard let event = addressed(eventClass, eventID, player: player, properties: properties)
+        else { return nil }
+        return exchange(event)
+    }
+    private func addressed(
+        _ eventClass: String, _ eventID: String, player: String, properties: [String]
+    ) -> NSAppleEventDescriptor? {
         let identity = player.split(separator: "|")
         guard identity.count == 3, let pid = Int32(identity[1]), runningPlayers().contains(player)
         else { return nil }
@@ -178,6 +185,9 @@ final class SystemPlayerController: PlayerControlling {
             object = nested
         }
         if !properties.isEmpty { event.setParam(object, forKeyword: code("----")) }
+        return event
+    }
+    private func exchange(_ event: NSAppleEventDescriptor) -> NSAppleEventDescriptor? {
         guard let response = transport.exchange(event),
             (response.paramDescriptor(forKeyword: code("errn"))?.int32Value ?? 0) == 0
         else { return nil }
@@ -196,18 +206,25 @@ final class SystemPlayerController: PlayerControlling {
         default: return nil
         }
     }
-    func pause(_ player: String) -> Bool {
-        intent.begin(player)
-        let sent = send(eventClass(player), "Paus", player: player) != nil
-        if !sent { intent.cancel(player) }
-        return sent
-    }
-    func resume(_ player: String) -> Bool {
-        guard intent.valid(player) else { return false }
-        tracks.removeValue(forKey: player)
-        intent.cancel(player)
-        trace.record(.resumeRequested)
-        return send(eventClass(player), "Play", player: player) != nil
+    func command(_ action: PlayerCommand, for player: String) -> () -> Bool {
+        let operation = action == .pause ? "Paus" : "Play"
+        let event = addressed(eventClass(player), operation, player: player, properties: [])
+        return { [self] in
+            guard let event else { return false }
+            switch action {
+            case .pause:
+                intent.begin(player)
+                let sent = exchange(event) != nil
+                if !sent { intent.cancel(player) }
+                return sent
+            case .play:
+                guard intent.valid(player) else { return false }
+                tracks.removeValue(forKey: player)
+                intent.cancel(player)
+                trace.record(.resumeRequested)
+                return exchange(event) != nil
+            }
+        }
     }
     private func eventClass(_ player: String) -> String {
         bundle(player) == "com.spotify.client" ? "spfy" : "hook"

@@ -38,7 +38,7 @@ private final class Barrier: @unchecked Sendable {
     var failed: Bool { lock.withLock { expired } }
 }
 
-private final class TwoPlayers: PlayerControlling {
+private final class TwoPlayers: ImmediatePlayer {
     let barrier: Barrier
     let permissionProbe: PlayerPermissionProbe?
     private(set) var pauses = 0
@@ -102,7 +102,7 @@ private final class RestoreChecks: @unchecked Sendable {
     }
 }
 
-private final class RestoringPlayers: PlayerControlling {
+private final class RestoringPlayers: ImmediatePlayer {
     let permissionProbe: PlayerPermissionProbe?
     private let users: [String]
     private(set) var paused = Set<String>()
