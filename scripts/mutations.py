@@ -18,7 +18,7 @@ changes = [
     ('RecordingLifecycle.swift', 'clock.monotonicTime - openedAt.uptime', 'clock.wallTime.timeIntervalSince(openedAt.wall)', 'wall clock changed take'),
     ('InputActivity.swift', 'requireProgress || previous', 'false || previous', 'lost held shortcut progress'),
     ('InputActivity.swift', 'silentUpdates < 32 else', 'true else', 'unbounded queued meter'),
-    ('InputSession.swift', 'guard epoch == take else', 'guard epoch != take || true else', 'previous meter reached a new observer'),
+    ('InputSession.swift', 'publishSignal()\n            // An observer may cancel and reopen a different input synchronously.\n            guard epoch == take else { return }', 'publishSignal()', 'previous meter reached a new observer'),
     ('InputSession.swift', 'retrying: attempt > 0', 'retrying: false', 'failed capture path repeated'),
     ('PlaybackTrace.swift', 'log.record(event, attempt: attempt)', 'log.record(event, attempt: log.currentAttempt())', 'late playback trace lost operation identity'),
     ('Diagnostics.swift', 'if signals == 3 {', 'if false {', 'signal storm evicted recent history'),

@@ -34,7 +34,7 @@ for mode in normal unavailable; do
         Tests/Hosted/ChromePaste.swift -o "$tmp/Publisher"
     "$chrome" --user-data-dir="$tmp/$mode" --disable-background-networking --no-first-run \
         --no-default-browser-check --disable-sync --disable-extensions --disable-component-update \
-        --disable-search-engine-choice-screen --new-window "file://$tmp/editor.html" &
+        --disable-search-engine-choice-screen --force-renderer-accessibility --new-window "file://$tmp/editor.html" &
     pid=$!
     trap 'kill "$pid" 2>/dev/null || true' EXIT
     "$tmp/Publisher" "$pid"

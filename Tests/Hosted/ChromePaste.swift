@@ -9,7 +9,7 @@ enum ChromePaste {
         let application = NSApplication.shared
         application.setActivationPolicy(.prohibited)
         Task { @MainActor in
-            try await run()
+            do { try await run() } catch { exit(7) }
             exit(0)
         }
         application.run()
@@ -40,14 +40,20 @@ enum ChromePaste {
             guard DispatchTime.now() < deadline else { exit(3) }
             try await Task.sleep(nanoseconds: 100_000_000)
         }
-        // Chrome can expose a window title before its first navigation settles.
-        try await Task.sleep(nanoseconds: 750_000_000)
-        func describe() {
-            let field = read(app, kAXFocusedUIElementAttribute)
-            let role = field.map { read($0 as! AXUIElement, kAXRoleAttribute) as? String }
-            print("Editor", title(), "role", (role ?? nil) ?? "unknown", "active", active())
+        // A window title alone does not establish focus in the web page.
+        // Wait for the editor, as opposed to the first-run UI or address bar.
+        func editorFocused() -> Bool {
+            _ = read(app, kAXRoleAttribute)
+            guard let field = read(app, kAXFocusedUIElementAttribute),
+                CFGetTypeID(field) == AXUIElementGetTypeID()
+            else { return false }
+            return read(field as! AXUIElement, kAXRoleAttribute) as? String == "AXTextArea"
         }
-        describe()
+        while !editorFocused() {
+            guard DispatchTime.now() < deadline else { exit(8) }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        guard active(), title().hasPrefix("LightTTS local paste check") else { exit(9) }
         let board = NSPasteboard.general
         board.clearContents()
         precondition(board.setString("original", forType: .string))
@@ -58,7 +64,6 @@ enum ChromePaste {
             active()
         }
         await ClipboardSession.shared.finish()
-        describe()
         print("Chrome delivery", outcome.delivery, outcome.warning ?? "")
         print(
             "active", active(), "received", title().hasPrefix("PASS"),

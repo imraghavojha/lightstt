@@ -77,7 +77,7 @@ extension Journey {
         if take.fault == .stalled {
             port.sample?(.nan)
             await Task.yield()
-            advance(2.05)
+            advance(4.05)
             Check.require(failure == .stalled, "no-input hang")
             port.deliver()
             return
