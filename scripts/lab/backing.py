@@ -38,12 +38,16 @@ if len(sys.argv) == 2:
         + """    override var wantsUpdateLayer: Bool { Backing.mode == 1 || Backing.mode == 2 }
     override func updateLayer() { if !wantsUpdateLayer { super.updateLayer() } }
     func verify(_ shown: Bool, _ island:Bool) {
-        precondition(shape.superlayer != nil && isIsland == island && layer != nil)
-        precondition(closeButton.isHidden == !shown && closeButton.alphaValue == (shown ? 1 : 0))
+        Backing.require(shape.superlayer != nil, 10)
+        Backing.require(isIsland == island, 11)
+        Backing.require(layer != nil, 12)
+        Backing.require(closeButton.isHidden == !shown, 13)
+        Backing.require(closeButton.alphaValue == (shown ? 1 : 0), 14)
         if shown {
             let point = NSPoint(x: closeButton.frame.midX, y:closeButton.frame.midY)
-            precondition(hitTest(point) === closeButton)
-            precondition(closeButton.accessibilityLabel() == closeButton.toolTip)
+            let hit = hitTest(point)
+            Backing.require(hit === closeButton, hit === messageLabel ? 15 : (hit === self ? 16 : (hit == nil ? 17 : 18)))
+            Backing.require(closeButton.accessibilityLabel() == closeButton.toolTip, 19)
         }
     }
 """
@@ -108,6 +112,9 @@ def test(mode, render):
         assert len(row) < 35
         print("LAB backing." + ("render" if render else "cost"), json.dumps(row), flush=True)
     if out.returncode != 0:
+        for line in out.stdout.splitlines():
+            if re.fullmatch(rb"EXPECTED \[[0-9, ]+\]", line):
+                print("LAB backing.expected", json.loads(line.split(b" ", 1)[1]))
         errors = re.findall(rb"Backing.swift:([0-9]+):", out.stderr)
         print(
             "LAB backing.failed",

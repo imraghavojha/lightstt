@@ -6,6 +6,14 @@ private func counters(_ pid: Int32, _ values: UnsafeMutablePointer<UInt64>) -> I
 
 @main @MainActor enum Backing {
     static let mode = Int(CommandLine.arguments[1])!
+    static var iteration = 0
+    static func require(_ ok: Bool, _ code: Int) {
+        if !ok {
+            print("EXPECTED", [mode, iteration, code])
+            fflush(stdout)
+            exit(20 + code)
+        }
+    }
     static func pause(_ ms: Int) async {
         try! await Task.sleep(nanoseconds: UInt64(ms) * 1_000_000)
     }
@@ -22,6 +30,7 @@ private func counters(_ pid: Int32, _ values: UnsafeMutablePointer<UInt64>) -> I
             await pause(200)
             let popup = PopupPresenter()
             for id in 0..<8 {
+                iteration = id
                 let island = id == 5 || id == 6
                 UserDefaults.standard.set(island ? "Island" : "Mini", forKey: "recordingWindow")
                 let before = measure()
@@ -32,8 +41,10 @@ private func counters(_ pid: Int32, _ values: UnsafeMutablePointer<UInt64>) -> I
                 popup.setLevel(0.3)
                 let end = Int((clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - begin) / 1000)
                 await pause(115)
-                precondition(
-                    popup.visible && popup.joinsSpaces && popup.transparent && popup.onSpace)
+                require(popup.visible, 1)
+                require(popup.joinsSpaces, 2)
+                require(popup.transparent, 3)
+                require(popup.onSpace, 4)
                 popup.view.verify(false, island)
                 let active = measure()
                 popup.refresh(state: "processing", message: "", copiedToClipboard: false)
@@ -46,14 +57,14 @@ private func counters(_ pid: Int32, _ values: UnsafeMutablePointer<UInt64>) -> I
                     state: error ? "error" : "done", message: error ? "Oops" : "",
                     copiedToClipboard: id == 3)
                 await pause(170)
-                precondition(
-                    popup.visible && popup.view.accessibilityLabel() == (error ? "Oops" : "Done"))
+                require(popup.visible, 5)
+                require(popup.view.accessibilityLabel() == (error ? "Oops" : "Done"), 6)
                 popup.view.verify(error, island)
                 let finishing = measure()
                 popup.hide(animated: true)
-                precondition(!popup.visible)
+                require(!popup.visible, 7)
                 await pause(island ? 600 : 300)
-                precondition(popup.idle)
+                require(popup.idle, 8)
                 let after = measure()
                 if CommandLine.arguments[2] == "0" {
                     let row = [
@@ -91,7 +102,7 @@ private func counters(_ pid: Int32, _ values: UnsafeMutablePointer<UInt64>) -> I
                 view.layer!.render(in: context)
             }
             let present = bytes.filter { $0 != 0 }.count
-            precondition(present > 100)
+            require(present > 100, 9)
             let fingerprint = bytes.reduce(UInt64(1)) { ($0 &* 65599) ^ UInt64($1) }
             print([mode, id, i, w, h, present, Int(fingerprint >> 1)])
             fflush(stdout)
