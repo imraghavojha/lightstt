@@ -110,3 +110,38 @@ extension HistoryRetryTests {
         XCTAssertEqual(try AudioFileReader.read(XCTUnwrap(library.audioURL(saved[0]))), samples)
     }
 }
+
+extension HistoryRetryTests {
+    func testNoLastChanceWriteAfterExplicitDiscardOnReconnection() async throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: base) }
+        let blocked = base.appendingPathComponent("Recordings")
+        try Data([3]).write(to: blocked)
+        let models = ModelSession(library: ModelLibrary(), onFailure: { _ in XCTFail() })
+        defer { models.shutdown() }
+        let library = HistoryLibrary(
+            models: models, recording: { false }, report: { _ in XCTFail() },
+            changed: {}, fixedFolder: base)
+        library.install([])
+        library.commit(HistoryEntry(text: "unsaved", date: Date()), samples: [0, -0.125, 0.25])
+        var prompted = 0
+        let approved = await library.mayQuit {
+            prompted += 1
+            XCTAssertTrue(library.needsRetry)
+            do {
+                try fm.moveItem(at: blocked, to: base.appendingPathComponent("previous"))
+            } catch {
+                XCTFail("Could not restore storage")
+            }
+            return .discard
+        }
+        XCTAssertTrue(approved)
+        XCTAssertEqual(prompted, 1)
+        library.close()
+        await library.finishApprovedQuit()
+        XCTAssertTrue(library.needsRetry)
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: base.path), ["previous"])
+    }
+}

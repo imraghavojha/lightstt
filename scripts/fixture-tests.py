@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare every audio observer in a scratch tree. Do not run native code here."""
+"""Prepare audio and delivery observers in a scratch tree. Do not run native code here."""
 
 from pathlib import Path
 import os
@@ -9,7 +9,8 @@ import sys
 import tempfile
 from unittest.mock import patch
 
-from lab import live_instrument
+from lab import calibration, live_instrument
+from lab.measurements import require_completion
 from virtual import instrument, packet_trace
 
 BASE = "6090f82c45e584e778ac696627fb43e2e1238eeb"
@@ -43,14 +44,59 @@ def prepare(root, kind, options):
     if "LEVELS" in options:
         guarded = (app / "Platform/macOS/Audio/SystemVolume.swift").read_text()
         assert (
-            guarded.count('uid == "org.lighttts.ci.signal.4" && InputDevice.systemDefault?.id != uid')
+            guarded.count(
+                'uid == "org.lighttts.ci.signal.4" && InputDevice.systemDefault?.id != uid'
+            )
             == 1
         )
     parse(root)
 
 
+def check_delivery_paths():
+    for name in ("main", "verification", "previous", "candidate", "twin"):
+        for visible in (False, True):
+            expected = "delivery-finished" if visible else "clipboard-verified"
+            if name in ("main", "verification"):
+                expected = "legacy-finished"
+            require_completion(["stop-enter", expected], name, visible)
+            wrong = {"delivery-finished", "clipboard-verified", "legacy-finished"} - {expected}
+            for invalid in ([], ["text-inserted"], [expected, expected], *[[x] for x in wrong]):
+                try:
+                    require_completion(invalid, name, visible)
+                except AssertionError as error:
+                    assert str(error) == "missing, duplicate or wrong delivery path"
+                else:
+                    raise AssertionError("incorrect delivery stage counted")
+    print("PASS rejected 50 mismatched, absent, ambiguous or duplicate delivery markers")
+
+
+def check_calibration():
+    rows = [[n, n, (n + 1000) // 40, 0, 0, 0, 0] for n in calibration.TARGETS]
+    calibration.check(rows, 40)
+    assert "no evidence" in calibration.describe(rows, 40)
+    alterations = [
+        (rows[:8], 40),
+        (rows[::-1], 40),
+        (rows[:-1] + [[100_000_000, 100_000_000, 0, 0, 0, 0, 0]], 40),
+        ([([*r[:2], 25, *r[3:]] if r[0] == 10_000 else r) for r in rows], 40),
+        ([[*r[:4], -1, *r[5:]] for r in rows], 40),
+        (rows, 1),
+        (rows, float("nan")),
+        (rows, True),
+    ]
+    for records, unit in alterations:
+        try:
+            calibration.check(records, unit)
+        except ValueError:
+            continue
+        raise AssertionError("invalid calibration accepted")
+    print(f"PASS rejected {len(alterations)} invalid CPU controls")
+
+
 def check():
+    check_calibration()
     assert __debug__
+    check_delivery_paths()
     with tempfile.TemporaryDirectory() as tmp:
         data = Path(tmp)
         prior = data / "prior" / "Sources"
@@ -68,6 +114,28 @@ def check():
             shutil.copytree(sources, root / "Sources")
             return root
 
+        board = data / "board"
+        board.mkdir()
+        subprocess.run(
+            [sys.executable, "scripts/lab/prepare_clipboard.py", board], check=True, timeout=30
+        )
+        prepared = (board / "ClipboardSession.swift").read_text()
+        assert (
+            "board.pasteboardItems" not in prepared and prepared.count("ClipboardRace.items") == 2
+        )
+        subprocess.run(
+            [
+                "swiftc",
+                "-frontend",
+                "-parse",
+                *board.rglob("*.swift"),
+                "Tests/Hosted/ClipboardRace.swift",
+            ],
+            check=True,
+            timeout=30,
+        )
+        print("PASS prepared the clipboard marker, read and replacement faults")
+
         latest = Path("Sources")
         for options in [[], ["PROFILE"], ["PROFILE", "RATE"], ["LEVELS"], ["DUAL"], ["RAW_AUDIT"]]:
             prepare(copy(latest), instrument, options)
@@ -78,6 +146,27 @@ def check():
         root = copy(latest)
         packet_trace.install(root)
         parse(root)
+        routes = copy(latest)
+        subprocess.run([sys.executable, "scripts/lab/routes.py", routes], check=True, timeout=30)
+        parse(routes)
+        observer = data / "census"
+        root = observer / "source"
+        version += 1
+        shutil.copytree(latest, root / "Sources")
+        subprocess.run(
+            [sys.executable, "scripts/lab/hal_growth.py", observer, "patch"], check=True, timeout=30
+        )
+        shutil.copy("scripts/lab/hal_growth.swift", root / "Sources/LightTTS/HALGrowth.swift")
+        parse(root)
+        for scratch in [routes, root]:
+            app = scratch / "Sources/LightTTS"
+            assert (
+                "await AVCaptureDevice.requestAccess"
+                not in (app / "AppController.swift").read_text()
+            )
+            monitor = (app / "Platform/macOS/Capture/RouteMonitor.swift").read_text()
+            assert "LTHALObservation(" in monitor
+
         for script in ["install_exercise.py", "observe.py"]:
             root = copy(latest)
             subprocess.run(
@@ -86,6 +175,15 @@ def check():
                 check=True,
                 timeout=30,
             )
+            parse(root)
+        for sources, marker in ((prior, "legacy-finished"), (latest, "clipboard-verified")):
+            root = copy(sources)
+            subprocess.run(
+                [sys.executable, "scripts/measure/observe.py", root], check=True, timeout=30
+            )
+            text = (root / "Sources/LightTTS/AppController.swift").read_text()
+            assert '"text-inserted"' not in text and text.count(f'"{marker}"') == 1
+            assert ('"delivery-finished"' in text) == (sources == latest)
             parse(root)
         print(f"PASS prepared and syntax-checked {version} disposable builds without running them")
 

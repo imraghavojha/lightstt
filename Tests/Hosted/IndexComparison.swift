@@ -85,6 +85,22 @@ struct Study {
             }
             try roundTrip()
         }
+        // Equal Swift strings can have different serialized bytes. Exercise
+        // inline storage, long buffers and Foundation-bridged substrings.
+        for count in [0, 8, 130, 4000] {
+            let prefix = String(repeating: "a中🙂", count: count)
+            let bridged = (("p" + prefix + "e\u{301}") as NSString).substring(from: 1)
+            let composed = prefix + "é"
+            precondition(composed == bridged && !composed.utf8.elementsEqual(bridged.utf8))
+            for spelling in [composed, bridged, composed] {
+                items[4].text = spelling
+                items[5].modelName = spelling
+                items[6].audioFile = spelling
+                items[7].mode = spelling
+                items[8].inputName = spelling
+                try roundTrip()
+            }
+        }
         for gap: UInt16? in [10, 100, 1000, nil] {
             items[499].inputGapMinimumMS = gap
             try roundTrip()
@@ -290,6 +306,8 @@ struct Study {
             try await rollover()
             try await deferredDelete()
             try await unsafeRemoval()
+            try await FolderCopyTests.run()
+            try await ReconnectedFolderTests.run()
             return
         }
         let count = Int(args[2])!

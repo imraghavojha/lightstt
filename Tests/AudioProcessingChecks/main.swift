@@ -368,3 +368,70 @@ precondition(AudioProcessing.recordingError(samples:hour, duration:3600, pushToT
     == AudioProcessing.recordingError(samples:[0.0], duration:3600, pushToTalk:false))
 precondition(AudioProcessing.recordingError(samples:PCM16k(samples:[]),duration:3600,pushToTalk:false)?.contains("no audio") == true)
 precondition(AudioProcessing.recordingError(samples:PCM16k(samples:[0, .leastNonzeroMagnitude]),duration:3600,pushToTalk:false) == nil)
+
+// A writable left speaker is insufficient proof of mute. A channel can
+// also appear or disappear after the first write in a group.
+final class VariableLayout: OutputVolumeControlling {
+    var levels: [UInt32: Float]
+    var count: UInt32?
+    var reads = 0
+    var writes = 0
+    var afterWrite: ((VariableLayout, UInt32) -> Void)?
+    init(_ n: UInt32) {
+        count = n
+        levels = Dictionary(uniqueKeysWithValues: (1...n).map { ($0, Float(0.5)) })
+    }
+    func read(_ channel: UInt32) -> Float? {
+        reads += 1
+        return levels[channel]
+    }
+    func volumes() -> [(UInt32, Float)] {
+        VolumeLayout.snapshot(read: read, channelCount: { count })
+    }
+    func setVolume(_ value: Float, channel: UInt32) -> Bool {
+        guard levels[channel] != nil else { return false }
+        levels[channel] = value
+        writes += 1
+        afterWrite?(self, channel)
+        return true
+    }
+}
+
+var layoutFailures = [String]()
+for n: UInt32 in [1, 2, 6, 8, 32, VolumeLayout.maximumChannels] {
+    let mixer = VariableLayout(n), mute = OutputVolumeSession(controller: mixer)
+    if !mute.begin(factor: 0) || mixer.levels.values.contains(where: { $0 != 0 }) {
+        layoutFailures.append("partial mute \(n)")
+    }
+    if mute.end() != .restored || mixer.levels.values.contains(where: { $0 != 0.5 }) {
+        layoutFailures.append("failed to restore \(n)")
+    }
+    if mixer.reads > 12 * (Int(n) + 1) { layoutFailures.append("quadratic reads") }
+}
+for count: UInt32? in [nil, 0, 2, 257, .max] {
+    let mixer = VariableLayout(2), session = OutputVolumeSession(controller: mixer)
+    mixer.count = count
+    mixer.levels[2] = nil
+    if session.begin(factor: 0) || mixer.writes != 0 { layoutFailures.append("unknown channel muted") }
+}
+let master = VolumeLayout.snapshot(read: { $0 == 0 ? 0.5 : nil }, channelCount: { fatalError("master needs no scan") })
+precondition(master.count == 1 && master.first?.0 == 0)
+for add in [true, false] {
+    let mixer = VariableLayout(2), mute = OutputVolumeSession(controller: mixer)
+    mixer.afterWrite = { mixer, channel in
+        mixer.afterWrite = nil
+        if add {
+            mixer.count = 3
+            mixer.levels[3] = 0.8
+        } else {
+            mixer.levels[channel == 1 ? 2 : 1] = nil
+        }
+    }
+    if mute.begin(factor: 0) { layoutFailures.append("layout change went unobserved") }
+    _ = mute.end()
+    if mixer.levels.contains(where: { $0.value != ($0.key == 3 ? 0.8 : 0.5) }) {
+        layoutFailures.append("abandoned volume")
+    }
+}
+precondition(layoutFailures.isEmpty, "volume layout: \(layoutFailures)")
+print("PASS whole-device mute, unknown, changing and up to 256-channel layouts")

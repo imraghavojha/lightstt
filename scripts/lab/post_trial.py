@@ -11,7 +11,7 @@ def profile(App, report, usage, receiver, timebase):
         for name in names:
             apps[name] = App(name)
             report(name + ".cost.cold", apps[name].take())
-        plan = ["brief", "short", "brief", "short", "medium"] * 8
+        plan = ["brief", "short", "brief", "short", "medium"] * 12
         for i, key in enumerate(plan):
             for name in names if i % 2 == 0 else names[::-1]:
                 product = apps[name]
@@ -23,28 +23,10 @@ def profile(App, report, usage, receiver, timebase):
                 end = product.sample()
                 with product.log.open("rb") as log:
                     log.seek(offset)
-                    values = [
-                        list(map(int, x))
-                        for x in re.findall(rb"MEASURE (\d+) (\d+) (\d+) (\d+) (\d+) (\d+)", log.read())
-                    ]
-                (anchor,) = [x for x in values if x[0] == 0]
-                assert set(range(21)) - {15} <= set(x[0] for x in values)
-
-                def us(tick):
-                    return round((tick - anchor[1]) * timebase / 1000)
-
-                rows = [
-                    [
-                        code,
-                        us(ts),
-                        us(te),
-                        round(cost / 1000),
-                        round((initial - anchor[4]) / 1000),
-                        round((last - anchor[4]) / 1000),
-                    ]
-                    for code, ts, te, cost, initial, last in values
-                ]
-                report(name + ".cost.parts", [i, timing, usage(before, end), usage(sample, end), rows])
+                    events = log.read()
+                    orders = events.count(b"panel-ordered-front")
+                assert orders == (1 if name == "candidate" else 2)
+                report(name + ".cost.parts", [i, timing, usage(before, end), usage(sample, end), [orders]])
         assert all(app.counter == len(plan) + 1 for app in apps.values())
         assert receiver.count == 2 * (len(plan) + 1)
         report("cost.complete", [receiver.count, 0])

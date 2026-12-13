@@ -26,6 +26,10 @@ jobs:
           test "$(uname -m)" = arm64
           xcodebuild -version
           swift --version
+      - run: |
+          clang -O2 -fobjc-arc -dynamiclib -framework Foundation scripts/lab/resources.m -o "$RUNNER_TEMP/resources.dylib"
+          cd "$RUNNER_TEMP"
+          python3 "$GITHUB_WORKSPACE/scripts/lab/calibration.py"
       - run: scripts/ci-model.sh
       - run: scripts/portable.sh
       - run: scripts/journeys.sh

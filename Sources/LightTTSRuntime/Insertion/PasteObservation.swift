@@ -4,6 +4,7 @@ import Foundation
 /// A slow editor may need time to consume the clipboard. That extra time never
 /// authorizes sending Return to an editor the user might now be typing in.
 public final class PasteObservation: @unchecked Sendable {
+    static let readGrace: DispatchTimeInterval = .milliseconds(1500)
     public enum Result: Sendable { case observed, pending, unchanged, rejected }
     private enum Purpose { case evidence, restoration, nextWrite, send }
     private typealias Waiter = CheckedContinuation<Bool, Never>
@@ -29,7 +30,7 @@ public final class PasteObservation: @unchecked Sendable {
         self.record = record
         let posted = DispatchTime.now()
         deadline = posted + duration
-        deferredCheck = posted + .milliseconds(1500)
+        deferredCheck = posted + Self.readGrace
         reservedSendCheck = posted + .milliseconds(356)
         finalSendCheck = posted + .milliseconds(470)
         sendDeadline = min(deadline, posted + .milliseconds(550))

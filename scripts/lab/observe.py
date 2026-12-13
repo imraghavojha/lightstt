@@ -100,4 +100,3 @@ if os.getenv('LAB_VISIBLE') == '1':
             && NSWorkspace.shared.frontmostApplication?.processIdentifier == self.pid)
         LaunchTrace.mark("fixture-post")
         ''' + anchor))
-    controller.write_text(controller.read_text().replace('"delivery-finished"','"text-inserted"'))
