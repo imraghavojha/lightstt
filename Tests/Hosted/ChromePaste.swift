@@ -54,6 +54,9 @@ enum ChromePaste {
             try await Task.sleep(nanoseconds: 100_000_000)
         }
         guard active(), title().hasPrefix("LightTTS local paste check") else { exit(9) }
+        // Allow a fresh browser profile to finish its startup work before the take.
+        try await Task.sleep(nanoseconds: 2_000_000_000)
+        guard active(), editorFocused() else { exit(9) }
         let board = NSPasteboard.general
         board.clearContents()
         precondition(board.setString("original", forType: .string))
@@ -62,6 +65,12 @@ enum ChromePaste {
         try await Task.sleep(nanoseconds: 350_000_000)
         let outcome = await service.deliver("LightTTS paste check", to: ticket, autoPaste: true) {
             active()
+        }
+        // Key delivery, the DOM input event, and Chrome publishing its new
+        // window title can all happen at different times. Never resend.
+        let acknowledgement = DispatchTime.now() + .seconds(3)
+        while active(), !title().hasPrefix("PASS"), DispatchTime.now() < acknowledgement {
+            try await Task.sleep(nanoseconds: 50_000_000)
         }
         await ClipboardSession.shared.finish()
         print("Chrome delivery", outcome.delivery, outcome.warning ?? "")
