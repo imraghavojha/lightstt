@@ -390,13 +390,16 @@ import Darwin
     }
 
     private func finishDelivery(warning: String?, copied: Bool) {
-        popup.hide()
-        copiedToClipboard = copied
-        if let warning { fail(warning) }
-        else if UserDefaults.standard.bool(forKey: "closeAfterTranscription") { hide() }
-        else {
-            session.delivered(generation, copied: copied)
-            showPanel()
+        if warning != nil || UserDefaults.standard.bool(forKey: "closeAfterTranscription") {
+            popup.hide()
+            copiedToClipboard = copied
+            if let warning { fail(warning) } else { hide() }
+        } else {
+            popup.presentConfirmation {
+                copiedToClipboard = copied
+                session.delivered(generation, copied: copied)
+                showPanel()
+            }
         }
         recordings.resumeIfReady()
         if isTestAudio { UserDefaults.standard.set("done", forKey: "testRecordingState") }
