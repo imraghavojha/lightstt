@@ -60,6 +60,8 @@ private func heap(_ output: UnsafeMutablePointer<UInt64>)
         precondition(child.terminationStatus == 0)
     }
     @MainActor private static func exercise(_ board: NSPasteboard) async throws -> [[UInt64]] {
+        // A missing callback cannot reuse the previous cycle's samples.
+        restore = []
         let owner = ClipboardSession(board: board, delay: 100_000_000)
         let start = sample()
         let capture = try await Task.detached(priority: .userInitiated) {

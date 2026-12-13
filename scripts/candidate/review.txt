@@ -1,1 +1,1 @@
-full
+board-heap,board-stages

@@ -9,6 +9,7 @@ import sys
 import tempfile
 from unittest.mock import patch
 
+from clipboard import steps
 from lab import calibration
 from lab.measurements import require_completion
 from virtual import instrument
@@ -91,6 +92,33 @@ def check_calibration():
     print(f"PASS rejected {len(alterations)} invalid CPU controls")
 
 
+def check_board_probes(data):
+    target = data / "ClipboardSession.swift"
+    for mode, control in (("--repeat", "before-preparation"), ("--stages", "before-pool")):
+        assert steps.source("0", mode) == Path(f"Tests/Controls/ClipboardSession.{control}.txt").read_text()
+        for arm in ("0", "1"):
+            prepared = subprocess.check_output(
+                [sys.executable, "scripts/clipboard/steps.py", arm, mode], text=True, timeout=30
+            )
+            assert prepared.count("BoardCost.restore = BoardCost.sample()") == 1
+            assert prepared.count("BoardCost.restore += BoardCost.sample()") == 1
+            assert prepared.count("BoardCost.stage(") == (10 if mode == "--stages" else 0)
+            target.write_text(prepared)
+            subprocess.run(
+                ["swiftc", "-frontend", "-parse", target, "scripts/clipboard/BoardCost.swift"],
+                check=True,
+                timeout=30,
+            )
+    for broken in ("", "private func restore() {}\n" * 2):
+        try:
+            steps.instrument(broken, False)
+        except ValueError as error:
+            assert "expected one clipboard restore method" in str(error)
+        else:
+            raise AssertionError("missing or ambiguous restore instrumentation accepted")
+    print("PASS clipboard heap and stage probes on both frozen controls and current source")
+
+
 def check():
     check_calibration()
     assert __debug__
@@ -147,23 +175,7 @@ def check():
             check=True,
             timeout=30,
         )
-        for arm in ["current", "bfd6da5640267d0b65ac8d72c34f276b59f8e229"]:
-            steps = data / arm / "ClipboardSession.swift"
-            steps.parent.mkdir()
-            if arm == "current":
-                shutil.copyfile(
-                    "Sources/LightTTS/Platform/macOS/Insertion/ClipboardSession.swift", steps
-                )
-            else:
-                steps.write_bytes(subprocess.check_output(["git", "cat-file", "blob", arm], timeout=30))
-            subprocess.run([sys.executable, "scripts/clipboard/steps.py", steps], check=True, timeout=30)
-            assert steps.read_text().count("BoardCost.stage(") == 10
-            subprocess.run(
-                ["swiftc", "-frontend", "-parse", steps, "scripts/clipboard/BoardCost.swift"],
-                check=True,
-                timeout=30,
-            )
-        print("PASS clipboard capture, publication and restoration measurement sites")
+        check_board_probes(data)
         observer = data / "FocusTarget.swift"
         subprocess.run(
             [sys.executable, "scripts/editors/instrument.py", observer], check=True, timeout=30
