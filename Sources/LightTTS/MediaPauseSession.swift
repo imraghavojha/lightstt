@@ -250,9 +250,9 @@ final class MediaGate: @unchecked Sendable {
     private var active = false
     private var operation = 0
     func setOperation(_ token: Int) { lock.lock(); operation = token; lock.unlock() }
-    // Only one preflight can be waiting on the serial session queue. Wake
-    // it on retirement without waiting for an unrelated OS permission reply.
-    private var preflight: DispatchSemaphore?
+    // Each active player may be waiting for a separate OS permission.
+    // Retire all of them before releasing a new generation.
+    private var preflights: [DispatchSemaphore] = []
     enum Phase { case pause, resume }
 
     private func matches(_ phase: Phase) -> Bool {
@@ -265,20 +265,20 @@ final class MediaGate: @unchecked Sendable {
 
     func watch(_ phase: Phase, _ signal: DispatchSemaphore) -> Bool {
         lock.withLock {
-            guard matches(phase), preflight == nil else { return false }
-            preflight = signal
+            guard matches(phase) else { return false }
+            preflights.append(signal)
             return true
         }
     }
     func forget(_ signal: DispatchSemaphore) {
-        lock.withLock { if preflight === signal { preflight = nil } }
+        lock.withLock { preflights.removeAll { $0 === signal } }
     }
     func start() -> Int {
         lock.withLock {
             generation += 1
             active = true
-            preflight?.signal()
-            preflight = nil
+            for preflight in preflights { preflight.signal() }
+            preflights.removeAll()
             return generation
         }
     }
@@ -288,8 +288,8 @@ final class MediaGate: @unchecked Sendable {
             let token = generation
             generation += 1
             active = false
-            preflight?.signal()
-            preflight = nil
+            for preflight in preflights { preflight.signal() }
+            preflights.removeAll()
             return token
         }
     }

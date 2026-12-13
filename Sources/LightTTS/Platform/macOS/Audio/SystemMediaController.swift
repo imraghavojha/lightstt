@@ -5,7 +5,7 @@ import LightTTSRuntime
 /// the duration of the pause claim, including a rapid hand-off between recordings.
 final class SystemMediaController: MediaControlling {
     private let gate: MediaGate
-    private var direct: PlayerMediaController?
+    private var direct: IndependentPlayers?
     private var remote: RemotePlayback?
 
     private let trace: PlaybackTrace
@@ -14,19 +14,23 @@ final class SystemMediaController: MediaControlling {
         self.trace = trace
     }
 
-    private func supportedPlayers() -> PlayerMediaController {
+    private func supportedPlayers() -> IndependentPlayers {
         if let direct { return direct }
-        let controller = PlayerMediaController(
-            players: SystemPlayerController(trace: trace), gate: gate
-        ) {
-            Thread.sleep(forTimeInterval: 0.05)
+        let group = IndependentPlayers(running: AutomationPlayers.runningBundles) {
+            [gate, trace] bundle in
+            let controller = PlayerMediaController(
+                players: SystemPlayerController(trace: trace, only: bundle), gate: gate
+            ) {
+                Thread.sleep(forTimeInterval: 0.05)
+            }
+            controller.onPermissionIssue = trace.permission
+            controller.onObservedPause = { [trace] in trace.record(.pauseObserved) }
+            controller.onUnconfirmedResume = { [trace] in trace.record(.resumeUnconfirmed) }
+            controller.onObservedResume = { [trace] in trace.record(.resumeObserved) }
+            return controller
         }
-        controller.onPermissionIssue = trace.permission
-        controller.onObservedPause = { [trace] in trace.record(.pauseObserved) }
-        controller.onUnconfirmedResume = { [trace] in trace.record(.resumeUnconfirmed) }
-        controller.onObservedResume = { [trace] in trace.record(.resumeObserved) }
-        direct = controller
-        return controller
+        direct = group
+        return group
     }
 
     private func systemPlayer() -> RemotePlayback {

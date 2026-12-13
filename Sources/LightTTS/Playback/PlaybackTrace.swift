@@ -2,9 +2,10 @@
     import LightTTSRuntime
 #endif
 
-/// Owned exclusively by the serial audio session queue. Capture the take on
-/// Start, before entering that queue. The OS may still be answering an earlier
-/// Pause or Play when the next shortcut arrives.
+/// The session queue changes the attempt only between joined player batches.
+/// Concurrent callbacks only read the attempt and append to the locked log.
+/// Capture the take before entering the queue, since a late answer can
+/// arrive after another shortcut.
 final class PlaybackTrace {
     private let log: Diagnostics
     private var attempt: Diagnostics.Attempt?

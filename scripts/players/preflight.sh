@@ -18,7 +18,7 @@ if [[ ${1:-} == --mutate ]]; then
                 Sources/LightTTS/MediaPauseSession.swift | sed 's/permissionProbe.visit(ids/permissionProbe!.visit(ids/' >"$tmp/Adapter.swift"
             status=45
         else
-            sed '/preflight?.signal()/d' Sources/LightTTS/MediaPauseSession.swift >"$tmp/Adapter.swift"
+            sed '/preflight.signal()/d' Sources/LightTTS/MediaPauseSession.swift >"$tmp/Adapter.swift"
             status=44
         fi
         swiftc -O -parse-as-library "$tmp/Adapter.swift" Sources/LightTTS/Playback/PlayerPermission.swift Tests/ScriptedPlayers/ImmediatePlayer.swift \
