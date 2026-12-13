@@ -67,7 +67,7 @@ private let records: [String: Set<String>] = [
     "Entry": ["letms:UInt64", "letevent:Event", "letattempt:Attempt?"],
     "ExportEntry": ["letms:UInt64", "letevent:Event"],
     "Report": [
-        "letschema=4", "letwrapped:Bool", "letversion:String", "letbuild:String",
+        "letschema=5", "letwrapped:Bool", "letversion:String", "letbuild:String",
         "letrevision:String?", "letevents:[ExportEntry]", "lettakes:[UInt8]",
     ],
 ]
@@ -156,7 +156,7 @@ for (before, after, reason) in [
         "writer.wait(timeout: .now())", "writer.wait(timeout: .distantFuture)",
         "CapturePackets.append blocking wait"
     ),
-    ("let schema = 4", "let schema = 4; let raw: String", "diagnostic fields Report"),
+    ("let schema = 5", "let schema = 5; let raw: String", "diagnostic fields Report"),
     ("let attempt: Attempt?", "let attempt: Attempt?; let raw: Data", "diagnostic fields Entry"),
 ] {
     let changed = sources.map { $0.replacingOccurrences(of: before, with: after) }

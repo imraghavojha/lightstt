@@ -70,6 +70,45 @@ struct DiagnosticReplay {
         }
     }
 
+    /// A late player reply belongs to the queue operation that initiated
+    /// it. One pause policy can cover several players. Each observed Play
+    /// needs a separate command. A missing prefix cannot establish ownership.
+    private struct Playback {
+        var requests = Set<UInt8>()
+        var outstanding = [UInt8: Int]()
+        var pauses = 0
+        var plays = 0
+        var accessIssues = 0
+        var incomplete = 0
+
+        mutating func accept(_ entry: Step, started: Set<UInt8>, truncated: Bool) throws {
+            guard let id = entry.take else { return }
+            guard started.contains(id) else {
+                guard truncated else { throw Problem.malformed }
+                incomplete += 1
+                return
+            }
+            switch entry.event {
+            case .pauseRequested:
+                guard requests.insert(id).inserted else { throw Problem.repeatedSubmission }
+            case .pauseObserved:
+                guard requests.contains(id) else { throw Problem.impossibleReadback }
+                pauses += 1
+            case .resumeRequested: outstanding[id, default: 0] += 1
+            case .resumeObserved:
+                guard let pending = outstanding[id], pending > 0 else {
+                    throw Problem.impossibleReadback
+                }
+                outstanding[id] = pending - 1
+                plays += 1
+            case .playerAccessDenied, .playerConsentNeeded, .playerAccessUnknown:
+                accessIssues += 1
+            default: break
+            }
+        }
+    }
+
+    private var media = Playback()
     private(set) var edges = [Interaction]()
     private(set) var accepted = [Interaction]()
     private(set) var truncated = false
@@ -87,14 +126,14 @@ struct DiagnosticReplay {
             let entries = fields["events"] as? [[String: Any]],
             entries.count <= 128, entries.count == report.events.count,
             entries.allSatisfy({ Set($0.keys) == ["ms", "event"] }),
-            (report.schema == 4) == fields.keys.contains("takes"),
-            (report.schema == 4) == (report.takes != nil),
+            (report.schema >= 4) == fields.keys.contains("takes"),
+            (report.schema >= 4) == (report.takes != nil),
             report.takes.map({ $0.count == report.events.count }) ?? true,
             fields.keys.allSatisfy({
                 ["version", "build", "revision", "schema", "events", "wrapped", "takes"].contains(
                     $0)
             }),
-            (2...4).contains(report.schema),
+            (2...5).contains(report.schema),
             (report.schema >= 3) == (report.wrapped != nil),
             [report.version, report.build].allSatisfy({ value in
                 (1...32).contains(value.utf8.count)
@@ -119,12 +158,19 @@ struct DiagnosticReplay {
         var deliveries = Deliveries()
         for (index, var entry) in report.events.enumerated() {
             if let tag = report.takes?[index] {
-                guard tag <= 128, (tag > 0) == entry.event.linksDelivery else {
+                let attached =
+                    entry.event.linksDelivery || (report.schema >= 5 && entry.event.linksPlayback)
+                guard tag <= 128, (tag > 0) == attached else {
                     throw Problem.malformed
                 }
                 if tag > 0 { entry.take = tag }
             }
-            try deliveries.accept(entry, truncated: truncated, claimed: claimed, pending: pending)
+            if entry.event.linksPlayback {
+                try media.accept(entry, started: deliveries.started, truncated: truncated)
+            } else {
+                try deliveries.accept(
+                    entry, truncated: truncated, claimed: claimed, pending: pending)
+            }
             guard entry.ms >= now else { throw Problem.malformed }
             now = entry.ms
             switch entry.event {
@@ -215,13 +261,77 @@ struct DiagnosticReplay {
             "PASS diagnostic projections, edges", edges.count, "resolved", accepted.count,
             "truncated", truncated, "fault markers", faultCount,
             "submissions", submissions, "posted", posted, "observed", observed,
-            "has route verification", verifiedRoute, "has sample observations", samples)
+            "has route verification", verifiedRoute, "has sample observations", samples,
+            "observed pauses", media.pauses, "observed plays", media.plays,
+            "access issues", media.accessIssues, "media events with missing prefix",
+            media.incomplete)
         // Only the closed, synthetic event codes can leave the process.
         for steps in [edges, accepted] where !steps.isEmpty {
             print(
                 "scripts/portable.sh --trace "
                     + (steps + Replay.recover).map { String($0.rawValue) }.joined(separator: ","))
         }
+    }
+
+    private static func checkPlayback() throws {
+        let log = Diagnostics()
+        log.record(.start)
+        let first = PlaybackTrace(log: log)
+        first.begin(log.currentAttempt())
+        first.record(.pauseRequested)
+        log.record(.cancel)
+        log.record(.start)
+        let next = PlaybackTrace(log: log)
+        next.begin(log.currentAttempt())
+        // Reorder two real queue operations. The later shortcut cannot
+        // take credit for a command or confirmation issued by the first.
+        first.record(.pauseObserved)
+        next.record(.pauseRequested)
+        first.record(.resumeRequested)
+        let pending = try log.export()
+        first.record(.resumeObserved)
+        next.record(.pauseUnconfirmed)
+        for decision in [PlayerPermission.allowed, .notRequested, .denied, .unavailable] {
+            next.permission(decision)
+        }
+        first.record(.volumeAdjusted)
+        let report = try log.export()
+        let result = try JSONSerialization.jsonObject(with: report) as! [String: Any]
+        let ids = result["takes"] as! [Int]
+        precondition(
+            ids == [1, 1, 0, 2, 1, 2, 1, 1, 2, 2, 2, 2, 1],
+            "late playback trace lost operation identity")
+        let waiting = try DiagnosticReplay(pending)
+        precondition(waiting.media.pauses == 1 && waiting.media.plays == 0)
+        let checks = try DiagnosticReplay(report)
+        precondition(checks.media.plays == 1 && checks.media.accessIssues == 3)
+        let messages = result["events"] as! [[String: Any]]
+        precondition(
+            messages.compactMap { $0["event"] as? String }.suffix(4) == [
+                "playerConsentNeeded", "playerAccessDenied", "playerAccessUnknown",
+                "volumeAdjusted",
+            ])
+        for tag in [0, 2, 3] {
+            var bad = result
+            var tags = ids
+            tags[7] = tag
+            bad["takes"] = tags
+            do {
+                _ = try DiagnosticReplay(JSONSerialization.data(withJSONObject: bad))
+                preconditionFailure("unowned Play evidence")
+            } catch let error as Problem {
+                precondition(error == (tag == 2 ? .impossibleReadback : .malformed))
+            }
+        }
+        first.record(.resumeObserved)
+        do {
+            _ = try DiagnosticReplay(log.export())
+            preconditionFailure("double-counted a player confirmation")
+        } catch let error as Problem { precondition(error == .impossibleReadback) }
+        for _ in 0..<128 { next.record(.volumeAdjusted) }
+        let wrapped = try DiagnosticReplay(log.export())
+        precondition(
+            wrapped.truncated && wrapped.media.incomplete == 128 && wrapped.media.plays == 0)
     }
 
     @MainActor static func check() async throws {
@@ -267,6 +377,7 @@ struct DiagnosticReplay {
             } catch let error as Problem { precondition(error == expected) }
         }
         try checkLateReceipts()
+        try checkPlayback()
         var fields = compactFields
         fields["extra"] = "blocked"
         let malformed = try JSONSerialization.data(withJSONObject: fields)
@@ -335,11 +446,11 @@ struct DiagnosticReplay {
         }
         reject(try interrupted.export(), .impossibleSubmission)
 
-        // Already-exported reports still support both prior versions.
-        for schema in 2...3 {
+        // Already-exported reports still support all prior versions.
+        for schema in 2...4 {
             var legacy = try JSONSerialization.jsonObject(with: inFlight) as! [String: Any]
             legacy["schema"] = schema
-            legacy["takes"] = nil
+            if schema < 4 { legacy["takes"] = nil }
             if schema == 2 { legacy["wrapped"] = nil }
             legacy["events"] = (legacy["events"] as! [[String: Any]]).map { row in
                 row.filter { $0.key != "take" }
