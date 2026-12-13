@@ -8,19 +8,56 @@
 #include <string>
 
 namespace {
-class Input final : public aspl::IORequestHandler {
+class Input final : public aspl::IORequestHandler, public aspl::ControlRequestHandler {
     const double scale;
     const UInt32 channels;
+#if LIGHTTTS_RAW
+    std::atomic_uint32_t starts{0}, reads{0}, jumps{0}, framesRead{0};
+    std::atomic_int64_t first{0}, next{0}, lastJump{0}, lastDelta{0};
+#endif
 
 public:
     Input(UInt32 hz, UInt32 rate, UInt32 count)
         : scale(2 * M_PI * hz / rate), channels(count) {}
+#if LIGHTTTS_RAW
+    OSStatus OnStartIO() override {
+        ++starts;
+        reads.store(0);
+        jumps.store(0);
+        framesRead.store(0);
+        first.store(0);
+        next.store(0);
+        lastJump.store(0);
+        lastDelta.store(0);
+        return kAudioHardwareNoError;
+    }
+    CFStringRef evidence() const {
+        return CFStringCreateWithFormat(kCFAllocatorDefault, nullptr,
+            CFSTR("%u %u %u %u %lld %lld %lld %lld"),
+            starts.load(), reads.load(), framesRead.load(), jumps.load(),
+            (long long)first.load(), (long long)next.load(),
+            (long long)lastJump.load(), (long long)lastDelta.load());
+    }
+#endif
 
     void OnReadClientInput(const std::shared_ptr<aspl::Client>&,
         const std::shared_ptr<aspl::Stream>&, Float64, Float64 timestamp,
         void* data, UInt32 length) override {
         auto* samples = static_cast<SInt16*>(data);
         const UInt32 frames = length / sizeof(SInt16) / channels;
+#if LIGHTTTS_RAW
+        // Before writing any samples, record the exact position requested
+        // by the server. The generated tone still uses the unmodified clock.
+        auto clock = static_cast<int64_t>(timestamp);
+        auto expected = next.exchange(clock + frames);
+        if (reads++ == 0) first.store(clock);
+        else if (clock != expected) {
+            jumps++;
+            lastJump.store(clock);
+            lastDelta.store(clock - expected);
+        }
+        framesRead.fetch_add(frames);
+#endif
         for (UInt32 n = 0; n < frames; n++) {
             auto x = static_cast<SInt16>(std::sin((timestamp + n) * scale) * 8192);
             for (UInt32 c = 0; c < channels; ++c) *samples++ = x;
@@ -121,7 +158,12 @@ std::shared_ptr<aspl::Driver> makeFixture() {
         } else
 #endif
         {
-            device->SetIOHandler(std::make_shared<Input>(hz, rate, count));
+            auto input = std::make_shared<Input>(hz, rate, count);
+#if LIGHTTTS_RAW
+            device->RegisterCustomProperty(0x6c747261, [input]() { return input->evidence(); });
+            device->SetControlHandler(input);
+#endif
+            device->SetIOHandler(input);
         }
         plugin->AddDevice(device);
         return device;

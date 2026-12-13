@@ -85,6 +85,11 @@ if levels:
 if os.getenv("RAW_AUDIT") == "1":
     import json
 
+    sources = [
+        json.loads(line.split(maxsplit=2)[2]) for line in rows if line.startswith(b"LAB signals.source ")
+    ]
+    rows = [line for line in rows if not line.startswith(b"LAB signals.source ")]
+    assert len(sources) == 40 and all(len(s) == 13 and min(s[5:8]) > 0 for s in sources)
     audit = [
         json.loads(line.split(maxsplit=2)[2]) for line in rows if line.startswith(b"LAB signals.raw ")
     ]
@@ -93,6 +98,7 @@ if os.getenv("RAW_AUDIT") == "1":
     takes = [
         json.loads(line.split(maxsplit=2)[2]) for line in rows if line.startswith(b"LAB signals.take ")
     ]
+    assert all(a[0] == s[0] and s[7] >= a[2] for a, s in zip(audit, sources))
     assert len(takes) == 40 and all(a[0] == t[5] and a[2] == t[6] for a, t in zip(audit, takes))
 if os.getenv("DUAL") == "1":
     refused = [line for line in rows if line == b"LAB signals.refused [1]"]
