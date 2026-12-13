@@ -10,10 +10,13 @@ private func heap(_ output: UnsafeMutablePointer<UInt64>)
 // Never inspect the general pasteboard. The seeder and independent reader
 // run outside the publishing process's measurement window.
 @main enum BoardCost {
-    private static let kind = NSPasteboard.PasteboardType("test.lighttts.private.data")
+    private static func kind(_ index: Int) -> NSPasteboard.PasteboardType {
+        NSPasteboard.PasteboardType("test.lighttts.private.data.\(index)")
+    }
     private static let arguments = CommandLine.arguments
     private static let group = Int(arguments[2])!
-    private static let items = [1, 1, 4, 16][group]
+    private static let items = 1
+    private static let types = [1, 1, 4, 16][group]
     private static let bytes = [4096, 8 << 20, 4 << 20, 2 << 20][group]
     private static func data(_ index: Int) -> Data {
         Data(repeating: UInt8(index + 1), count: bytes - index)
@@ -37,7 +40,7 @@ private func heap(_ output: UnsafeMutablePointer<UInt64>)
             let writers = (0..<items).map { index -> NSPasteboardItem in
                 let item = NSPasteboardItem()
                 precondition(item.setString("seed-\(index)", forType: .string))
-                precondition(item.setData(data(index), forType: kind))
+                for i in 0..<types { precondition(item.setData(data(i), forType: kind(i))) }
                 return item
             }
             board.clearContents()
@@ -47,7 +50,7 @@ private func heap(_ output: UnsafeMutablePointer<UInt64>)
         let copied = board.pasteboardItems!
         precondition(copied.count == items)
         for (index, item) in copied.enumerated() {
-            precondition(item.data(forType: kind) == data(index))
+            for i in 0..<types { precondition(item.data(forType: kind(i)) == data(i)) }
             precondition(item.string(forType: .string) == "seed-\(index)")
         }
     }
