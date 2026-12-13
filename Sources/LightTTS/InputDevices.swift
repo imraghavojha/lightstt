@@ -153,9 +153,9 @@ extension InputDeviceDescriptor {
                 guard !pending else { continue }
                 unobserved = result.unobserved
                 if let update = result.inventory, inventory != update {
-                    if inventory.systemDefault?.id != update.systemDefault?.id {
-                        if let current = update.systemDefault {
-                            Diagnostics.shared.identify(.defaultChanged, .init(current.id))
+                    if inventory.defaultAlias != update.defaultAlias {
+                        if let current = update.defaultAlias {
+                            Diagnostics.shared.identify(.defaultChanged, current)
                         } else {
                             Diagnostics.shared.trace(.defaultChanged, value: .count(0))
                         }

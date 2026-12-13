@@ -13,6 +13,9 @@ final class InputInventoryTests: XCTestCase {
         for order in [[a, b, extra], [extra, b, a], [b, extra, a, b]] {
             for chosen in [a, b, extra] {
                 let view = InputInventory(available: order, systemDefault: chosen)
+                XCTAssertEqual(view.defaultAlias, Diagnostics.Alias(chosen.id))
+                XCTAssertEqual(view.defaultAlias == pin.traceAlias, chosen == a)
+                XCTAssertEqual(view.defaultAlias == following.traceAlias, chosen == b)
                 let options = view.choices(for: a.id)
                 XCTAssertEqual(options.map(\.id).first, "")
                 XCTAssertEqual(options[1].id, chosen.id)
@@ -39,6 +42,7 @@ final class InputInventoryTests: XCTestCase {
         let arriving = InputInventory(available: [a], systemDefault: b)
         XCTAssertEqual(arriving.choices(for: b.id)[1], Device(id: b.id, name: "Pin Headset"))
         let empty = InputInventory(available: [], systemDefault: nil)
+        XCTAssertNil(empty.defaultAlias)
         XCTAssertEqual(empty.choices(for: b.id).map(\.id), ["", b.id])
     }
 

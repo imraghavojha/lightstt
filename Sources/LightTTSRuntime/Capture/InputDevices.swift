@@ -14,11 +14,13 @@ public struct InputDeviceDescriptor: Equatable, Sendable, Identifiable {
 public struct InputInventory: Sendable, Equatable {
     private let options: [InputDeviceDescriptor]
     private let names: [String: String]
+    public let defaultAlias: Diagnostics.Alias?
 
     public init(available: [InputDeviceDescriptor], systemDefault: InputDeviceDescriptor?) {
         var seen = Set<String>()
         var devices = available.filter { !$0.id.isEmpty && seen.insert($0.id).inserted }
         let current = systemDefault.flatMap { $0.id.isEmpty ? nil : $0 }
+        defaultAlias = current.map { .init($0.id) }
         if let current {
             if let index = devices.firstIndex(where: { $0.id == current.id }) {
                 devices[index] = current
