@@ -16,6 +16,8 @@ enum RecordingHUDStyle: Equatable {
     private var state = "idle"
     private var message = ""
     private var copied = false
+    /// What the view displays now, so a replacement window can continue from it.
+    var shown: (state: String, message: String, copied: Bool) { (state, message, copied) }
 
     private let canvas = NSView()
     private let shape = CALayer()

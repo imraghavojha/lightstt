@@ -15,18 +15,37 @@ import LightTTSRuntime
     var joinsSpaces: Bool {
         panel?.collectionBehavior.contains([.canJoinAllSpaces, .fullScreenAuxiliary]) == true
     }
+    /// The collection behavior is only a request. This is what the window server did.
+    var onActiveSpace: Bool { visible && panel?.isOnActiveSpace == true }
+    var windowNumber: Int? { panel?.windowNumber }
 
     @objc private func spaceChanged() {
         guard visible else { return }
         Diagnostics.shared.record(.spaceChanged)
         redisplay?()
         if visible {
+            // Without an owner to redisplay it, continue from what the view shows.
+            if panel?.isOnActiveSpace == false, let shown = hud?.shown {
+                show(state: shown.state, message: shown.message, copiedToClipboard: shown.copied)
+            }
             panel?.orderFrontRegardless()
             Diagnostics.shared.trace(.popupRepositioned)
-            Diagnostics.shared.trace(
-                panel?.isVisible == true && panel?.isOnActiveSpace == true
-                    ? .popupVisible : .popupNotVisible)
+            Diagnostics.shared.trace(onActiveSpace ? .popupVisible : .popupNotVisible)
         }
+    }
+
+    /// The window server can leave the panel attached to one Space while it still reports
+    /// that it joins all of them. This was observed after sleep and wake. Ordering the panel
+    /// front again does not move it, so the popup stays invisible on every other Space until
+    /// the app restarts. A new window joins every Space.
+    private func discardPanel() {
+        panelHide?.cancel()
+        panelHide = nil
+        panel?.orderOut(nil)
+        panel = nil
+        hud = nil
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        NotificationCenter.default.removeObserver(self)
     }
 
     func setLevel(_ value: Float) {
@@ -119,8 +138,43 @@ import LightTTSRuntime
             hide()
             return
         }
+        guard
+            var p = arrange(
+                style: style, state: state, message: message, copied: copiedToClipboard)
+        else { return }
+        let ordering = !p.isVisible
+        if ordering {
+            Diagnostics.shared.trace(.popupRequested)
+            p.alphaValue = 1
+            p.orderFrontRegardless()
+        }
+        // Also covers a panel that is still visible, or collapsing after the previous take.
+        if !p.isOnActiveSpace {
+            discardPanel()
+            guard
+                let fresh = arrange(
+                    style: style, state: state, message: message, copied: copiedToClipboard)
+            else { return }
+            p = fresh
+            p.orderFrontRegardless()
+            Diagnostics.shared.trace(.popupRepositioned)
+        }
+        if ordering {
+            Diagnostics.shared.record(.popupShown)
+            if Diagnostics.shared.tracing {
+                Diagnostics.shared.trace(
+                    p.isVisible && p.isOnActiveSpace ? .popupVisible : .popupNotVisible)
+            }
+            LaunchTrace.mark("panel-ordered-front")
+        }
+    }
+
+    /// Sizes the panel for the style and lays out the state, without ordering it front.
+    private func arrange(
+        style: String, state: String, message: String, copied: Bool
+    ) -> RecordingPanel? {
         preparePanel()
-        guard let p = panel, let hud else { return }
+        guard let p = panel, let hud else { return nil }
         presentation &+= 1
         let wasHiding = panelHide != nil
         panelHide?.cancel()
@@ -141,17 +195,7 @@ import LightTTSRuntime
             }
             hud.setStyle(.mini)
         }
-        hud.apply(state: state, message: message, copied: copiedToClipboard, appearing: appearing)
-        if !p.isVisible {
-            Diagnostics.shared.trace(.popupRequested)
-            p.alphaValue = 1
-            p.orderFrontRegardless()
-            Diagnostics.shared.record(.popupShown)
-            if Diagnostics.shared.tracing {
-                Diagnostics.shared.trace(
-                    p.isVisible && p.isOnActiveSpace ? .popupVisible : .popupNotVisible)
-            }
-            LaunchTrace.mark("panel-ordered-front")
-        }
+        hud.apply(state: state, message: message, copied: copied, appearing: appearing)
+        return p
     }
 }
