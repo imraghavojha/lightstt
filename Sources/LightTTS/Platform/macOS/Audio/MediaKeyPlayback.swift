@@ -11,11 +11,21 @@ enum MediaKeyPlayback {
         const path = request.localNowPlayingPlayerPath;
         const client = (!path || path.isNil()) ? null : path.client;
         const item = request.localNowPlayingItem;
+        const info = (!item || item.isNil()) ? null : item.nowPlayingInfo;
+        const read = (key) => {
+            if (!info || info.isNil()) return '';
+            const value = info.objectForKey('kMRMediaRemoteNowPlayingInfo' + key);
+            return (!value || value.isNil()) ? '' : ObjC.unwrap(value.description);
+        };
         (!client || client.isNil()) ? '{}' : JSON.stringify({
             playing: request.localIsPlaying,
             bundle: ObjC.unwrap(client.parentApplicationBundleIdentifier) || ObjC.unwrap(client.bundleIdentifier),
             pid: client.processIdentifier,
-            item: (!item || item.isNil()) ? '' : ObjC.unwrap(item.identifier)
+            item: (!item || item.isNil()) ? '' : ObjC.unwrap(item.identifier),
+            unique: read('UniqueIdentifier'),
+            title: read('Title'),
+            artist: read('Artist'),
+            album: read('Album')
         });
         """
 
@@ -24,6 +34,21 @@ enum MediaKeyPlayback {
         let pid: Int32
         let playing: Bool
         let item: String
+        var unique: String?
+        var title: String?
+        var artist: String?
+        var album: String?
+
+        var metadata: NSDictionary {
+            let values = [
+                "ContentItemIdentifier": item, "UniqueIdentifier": unique, "Title": title,
+                "Artist": artist, "Album": album,
+            ]
+            let known = values.compactMap { key, value in
+                value.map { ("kMRMediaRemoteNowPlayingInfo" + key, $0) }
+            }
+            return Dictionary(uniqueKeysWithValues: known) as NSDictionary
+        }
     }
 
     static func decode(_ data: Data, identity: (String) -> [String]?) -> PlayerSnapshot {
@@ -32,7 +57,7 @@ enum MediaKeyPlayback {
         else { return .unavailable }
         return PlayerSnapshot.readback(
             process: process + ["media-key", String(state.pid)], playing: state.playing,
-            metadata: ["kMRMediaRemoteNowPlayingInfoContentItemIdentifier": state.item])
+            metadata: state.metadata)
     }
 
     static func snapshot(identity: (String) -> [String]?) -> PlayerSnapshot {

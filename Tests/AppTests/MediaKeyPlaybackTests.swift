@@ -26,4 +26,21 @@ final class MediaKeyPlaybackTests: XCTestCase {
             XCTAssertEqual(decode(invalid), .unavailable)
         }
     }
+
+    func testNewContentIdentifierKeepsTheSameTrack() {
+        func decode(_ item: String, playing: Bool, title: String = "Song") -> PlayerSnapshot {
+            let json =
+                #"{"bundle":"player","pid":42,"playing":\#(playing),"item":"\#(item)","#
+                + #""unique":"","title":"\#(title)","artist":"Artist","album":""}"#
+            return MediaKeyPlayback.decode(Data(json.utf8)) { [$0, "42", "launch"] }
+        }
+        guard case .player(let identity, true) = decode("before", playing: true) else {
+            return XCTFail()
+        }
+        XCTAssertEqual(
+            decode("after", playing: false), .player(identity: identity, playing: false))
+        XCTAssertNotEqual(
+            decode("before", playing: false, title: "Next"),
+            .player(identity: identity, playing: false))
+    }
 }
