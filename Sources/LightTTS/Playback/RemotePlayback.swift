@@ -63,29 +63,32 @@ enum PlayerSnapshot: Equatable {
     case unavailable, idle
     case player(identity: [String], playing: Bool)
 
-    /// Bind a system-wide command to an item *and* a process. Read only
-    /// opaque IDs into a randomized, in-memory comparison token. Never use
-    /// artwork, titles or descriptions to infer identity. An unknown playing
-    /// item follows the normal unconfirmed pause path (owned attenuation).
+    /// Bind a system-wide command to an item *and* a process. Spotify and
+    /// Chrome provide no unique ID, and macOS gives them a new content item
+    /// ID on every metadata update, including our own pause. Comparing it
+    /// would lose the claim on each recording. Prefer the track description
+    /// and use the content item ID only when there is nothing else. The
+    /// values go into a randomized, in-memory comparison token and are never
+    /// stored or logged. An unknown playing item follows the normal
+    /// unconfirmed pause path (owned attenuation).
     static func readback(process: [String], playing: Bool, metadata: NSDictionary?) -> Self {
         guard !process.isEmpty else { return .unavailable }
-        for key in [
-            "kMRMediaRemoteNowPlayingInfoContentItemIdentifier",
-            "kMRMediaRemoteNowPlayingInfoUniqueIdentifier",
+        for keys in [
+            ["UniqueIdentifier"], ["Title", "Artist", "Album"], ["ContentItemIdentifier"],
         ] {
-            let value = metadata?[key]
-            let opaque: String
-            if let text = value as? String {
-                opaque = text
-            } else if let number = value as? NSNumber, number.uint64Value > 0 {
-                opaque = number.stringValue
-            } else {
-                continue
+            let values = keys.map { key -> String in
+                let value = metadata?["kMRMediaRemoteNowPlayingInfo" + key]
+                if let text = value as? String { return text == "0" ? "" : text }
+                if let number = value as? NSNumber, number.uint64Value > 0 {
+                    return number.stringValue
+                }
+                return ""
             }
-            guard !opaque.isEmpty, opaque != "0" else { continue }
+            // An artist or album alone does not identify a track.
+            guard let first = values.first, !first.isEmpty else { continue }
             var hash = Hasher()
-            hash.combine(key)
-            hash.combine(opaque)
+            hash.combine(keys)
+            for opaque in values { hash.combine(opaque) }
             return .player(identity: process + [String(hash.finalize())], playing: playing)
         }
         return playing ? .unavailable : .idle

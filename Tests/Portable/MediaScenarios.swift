@@ -3,6 +3,10 @@ import Foundation
 private final class PlaybackFixture: NowPlayingClient {
     var identity = ["one", "1", "launch"]
     var item: Int? = 1
+    /// Spotify and Chrome supply a description and a content ID that changes
+    /// with each metadata update, but no unique ID.
+    var title: String?
+    var contentID = 0
     var playing = true
     var available = true
     var observer: MediaIntentTracker?
@@ -20,6 +24,15 @@ private final class PlaybackFixture: NowPlayingClient {
         defer { afterProbe?() }
         onProbe?()
         guard available else { return .unavailable }
+        if let title {
+            contentID += 1
+            return .readback(
+                process: identity, playing: playing,
+                metadata: [
+                    "kMRMediaRemoteNowPlayingInfoTitle": title,
+                    "kMRMediaRemoteNowPlayingInfoContentItemIdentifier": "\(contentID)",
+                ])
+        }
         return .readback(
             process: identity, playing: playing,
             metadata: item.map { ["kMRMediaRemoteNowPlayingInfoUniqueIdentifier": $0] })
@@ -338,10 +351,34 @@ func checkMediaScenarios() throws {
     precondition(!layout.begin(factor: 0), "claimed mute on a new channel")
     precondition(layout.end() == .restored)
     precondition(changedLayout.levels.map { $0.1 } == [0.5, 0.25, 0.4])
+    try checkRemoteVolatileItem()
     try checkRemoteHandoff()
     try checkRemoteLostReply()
     try checkRemoteStaleSnapshot()
     print("PASS simulated system players, callbacks, track replacement and volume ownership")
+}
+
+/// The content ID is different in every reply. The same track must resume
+/// after each recording, and a track changed while paused must stay paused.
+private func checkRemoteVolatileItem() throws {
+    let gate = MediaGate()
+    let player = PlaybackFixture()
+    player.title = "first"
+    let session = MediaPauseSession(
+        controller: RemotePlayback(client: player, gate: gate, update: {}, report: { _ in }))
+    for changed in [false, false, true] {
+        player.commands = []
+        gate.setOperation(gate.start())
+        do { try session.begin() } catch {
+            preconditionFailure("volatile item ID lost the pause claim")
+        }
+        if changed { player.title = "second" }
+        gate.setOperation(gate.stop())
+        session.end()
+        precondition(
+            player.commands == (changed ? [false] : [false, true]),
+            changed ? "resumed a different track" : "volatile item ID lost the pause claim")
+    }
 }
 
 private func checkRemoteHandoff() throws {
